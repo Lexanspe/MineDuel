@@ -1,0 +1,267 @@
+import { describe, expect, it } from 'vitest';
+import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import type { PublicCellState } from '@minesweeper/protocol';
+import {
+  BoardAnimationController,
+  CHASE_URGENCY_MS,
+  computeChaseDrainRatio,
+  createConfettiSpecs,
+  getChaseUrgency,
+  sampleEloTick,
+  sampleMineSweepCell,
+} from '../../apps/web/src/canvas/boardAnimations';
+import { AuthBarController } from '../../apps/web/src/views/authBar';
+import { formatQueueClock } from '../../apps/web/src/views/format';
+
+describe('BoardAnimationController cosmetic micro-animations', () => {
+  it('does not trigger animations on initial sync or boardKey change', () => {
+    const ctrl = new BoardAnimationController();
+    const cells: PublicCellState[] = ['hidden', 'hidden', 'revealed', 'hidden'];
+
+    ctrl.syncBoard('m1:r1', cells, 1000);
+    expect(ctrl.hasActive(1000)).toBe(false);
+    expect(ctrl.getCellAnim(2, 1000)).toBeNull();
+
+    // Switching boardKey resets baseline cleanly without spurious animations.
+    const nextBoard: PublicCellState[] = ['revealed', 'flagged', 'mine_hit', 'revealed'];
+    ctrl.syncBoard('m1:r2', nextBoard, 1100);
+    expect(ctrl.hasActive(1100)).toBe(false);
+    expect(ctrl.getBoardEffect(1100)).toEqual({ shakeX: 0, shakeY: 0, flashAlpha: 0 });
+  });
+
+  it('animates cell reveals (~100ms) and expires cleanly', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.syncBoard('m1:r1', ['hidden', 'hidden', 'hidden'], 1000);
+    ctrl.syncBoard('m1:r1', ['revealed', 'revealed', 'hidden'], 1010);
+
+    expect(ctrl.hasActive(1010)).toBe(true);
+    const a0 = ctrl.getCellAnim(0, 1010);
+    const a1 = ctrl.getCellAnim(1, 1060);
+    expect(a0?.type).toBe('reveal');
+    expect(a0?.raw).toBe(0);
+    expect(a1?.type).toBe('reveal');
+    expect(a1!.progress).toBeGreaterThan(0.5);
+    expect(ctrl.getCellAnim(2, 1010)).toBeNull();
+
+    // Expired after 100ms
+    expect(ctrl.getCellAnim(0, 1110)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1110)).toBeNull();
+    expect(ctrl.hasActive(1110)).toBe(false);
+  });
+
+  it('animates flag place and flag remove independently', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.syncBoard('m1:r1', ['hidden', 'flagged'], 100);
+    ctrl.syncBoard('m1:r1', ['flagged', 'hidden'], 200);
+
+    expect(ctrl.getCellAnim(0, 220)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(1, 220)?.type).toBe('flag_remove');
+
+    // Flag remove finishes at 90ms (290ms); flag place finishes at 110ms (310ms).
+    expect(ctrl.getCellAnim(1, 295)).toBeNull();
+    expect(ctrl.getCellAnim(0, 295)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(0, 315)).toBeNull();
+    expect(ctrl.hasActive(315)).toBe(false);
+  });
+
+  it('triggers cell animation, micro-shake, and red flash on mine hit and decays to zero', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.syncBoard('m1:r1', ['hidden', 'hidden'], 500);
+    ctrl.syncBoard('m1:r1', ['mine_hit', 'hidden'], 600);
+
+    expect(ctrl.getCellAnim(0, 620)?.type).toBe('mine_hit');
+    const blastEarly = ctrl.getMineBlast(640);
+    expect(blastEarly?.cellIndex).toBe(0);
+    expect(blastEarly!.progress).toBeGreaterThan(0);
+    expect(blastEarly!.raw).toBeLessThan(1);
+    const fxEarly = ctrl.getBoardEffect(620);
+    expect(fxEarly.flashAlpha).toBeGreaterThan(0);
+    expect(Math.abs(fxEarly.shakeX) + Math.abs(fxEarly.shakeY)).toBeGreaterThan(0);
+    expect(Math.abs(fxEarly.shakeX)).toBeLessThanOrEqual(3.5);
+    expect(Math.abs(fxEarly.shakeY)).toBeLessThanOrEqual(2.2);
+
+    // Shake stops at 180ms (780ms), flash stops at 220ms (820ms), cell anim stops at 260ms (860ms), blast stops at 340ms (940ms).
+    const fxMid = ctrl.getBoardEffect(790);
+    expect(fxMid.shakeX).toBe(0);
+    expect(fxMid.shakeY).toBe(0);
+    expect(fxMid.flashAlpha).toBeGreaterThan(0);
+
+    expect(ctrl.getBoardEffect(830)).toEqual({ shakeX: 0, shakeY: 0, flashAlpha: 0 });
+    expect(ctrl.getMineBlast(870)).not.toBeNull();
+    expect(ctrl.getMineBlast(940)).toBeNull();
+    expect(ctrl.hasActive(945)).toBe(false);
+  });
+
+  it('suppresses and immediately clears all animations when disabled', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.syncBoard('m1:r1', ['hidden', 'hidden'], 100);
+    ctrl.syncBoard('m1:r1', ['mine_hit', 'flagged'], 200);
+    expect(ctrl.hasActive(210)).toBe(true);
+
+    ctrl.setEnabled(false);
+    expect(ctrl.hasActive(210)).toBe(false);
+    expect(ctrl.getCellAnim(0, 210)).toBeNull();
+    expect(ctrl.getMineBlast(210)).toBeNull();
+    expect(ctrl.getBoardEffect(210)).toEqual({ shakeX: 0, shakeY: 0, flashAlpha: 0 });
+
+    // Further transitions while disabled do not queue animations.
+    ctrl.syncBoard('m1:r1', ['mine_hit', 'revealed'], 300);
+    expect(ctrl.hasActive(310)).toBe(false);
+  });
+
+  it('tracks countdown start snap for 140ms and suppresses it when disabled', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.triggerStartSnap(1000);
+    expect(ctrl.hasActive(1000)).toBe(true);
+    expect(ctrl.getStartSnapProgress(1000)).toBe(0);
+    expect(ctrl.getStartSnapProgress(1070)!).toBeGreaterThan(0.5);
+    expect(ctrl.getStartSnapProgress(1140)).toBeNull();
+    expect(ctrl.hasActive(1140)).toBe(false);
+
+    ctrl.setEnabled(false);
+    ctrl.triggerStartSnap(2000);
+    expect(ctrl.getStartSnapProgress(2010)).toBeNull();
+    expect(ctrl.hasActive(2010)).toBe(false);
+  });
+
+  it('formats queue wait clock as MM:SS', () => {
+    expect(formatQueueClock(0)).toBe('00:00');
+    expect(formatQueueClock(1000)).toBe('00:01');
+    expect(formatQueueClock(59999)).toBe('00:59');
+    expect(formatQueueClock(65000)).toBe('01:05');
+  });
+
+  it('tracks round-finish frame pulse and mine sweep delay for win, loss, and draw', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.triggerRoundFinish('win', 1000);
+    expect(ctrl.hasActive(1000)).toBe(true);
+    const winStart = ctrl.getRoundFinish(1065);
+    expect(winStart?.outcome).toBe('win');
+    expect(winStart!.frameAlpha).toBeGreaterThan(0.8);
+    expect(winStart!.mineSweepProgress).toBeGreaterThan(0);
+    expect(ctrl.getRoundFinish(1400)).toBeNull();
+    expect(ctrl.hasActive(1400)).toBe(false);
+
+    // Loss delays the mine overlay sweep by 110ms so hit flash/shake leads cleanly.
+    ctrl.triggerRoundFinish('loss', 2000);
+    const lossEarly = ctrl.getRoundFinish(2050);
+    expect(lossEarly?.outcome).toBe('loss');
+    expect(lossEarly!.frameAlpha).toBeGreaterThan(0.5);
+    expect(lossEarly!.mineSweepProgress).toBe(0);
+    const lossMid = ctrl.getRoundFinish(2220);
+    expect(lossMid!.mineSweepProgress).toBeGreaterThan(0);
+    expect(lossMid!.mineSweepProgress).toBeLessThan(1);
+    expect(ctrl.getRoundFinish(2500)).toBeNull();
+
+    // Draw also completes and clears.
+    ctrl.triggerRoundFinish('draw', 3000);
+    expect(ctrl.getRoundFinish(3040)?.outcome).toBe('draw');
+    expect(ctrl.getRoundFinish(3400)).toBeNull();
+
+    // Disabling animations suppresses and immediately clears round finish feedback.
+    ctrl.triggerRoundFinish('win', 4000);
+    ctrl.setEnabled(false);
+    expect(ctrl.getRoundFinish(4020)).toBeNull();
+    expect(ctrl.hasActive(4020)).toBe(false);
+  });
+
+  it('sweeps post-round mine overlay monotonically across the board diagonal', () => {
+    expect(sampleMineSweepCell(0, 0, 0, 8, 8)).toBe(0);
+    expect(sampleMineSweepCell(1, 7, 7, 8, 8)).toBe(1);
+
+    const a = sampleMineSweepCell(0.45, 0, 0, 8, 8);
+    const b = sampleMineSweepCell(0.45, 4, 4, 8, 8);
+    const c = sampleMineSweepCell(0.45, 7, 7, 8, 8);
+    expect(a).toBeGreaterThan(b);
+    expect(b).toBeGreaterThanOrEqual(c);
+  });
+
+  it('interpolates Elo count-up and count-down cleanly within bounds', () => {
+    expect(sampleEloTick(1200, 1216, 0, 380)).toBe(1200);
+    expect(sampleEloTick(1200, 1216, 190, 380)).toBeGreaterThan(1200);
+    expect(sampleEloTick(1200, 1216, 190, 380)).toBeLessThanOrEqual(1216);
+    expect(sampleEloTick(1200, 1216, 380, 380)).toBe(1216);
+
+    expect(sampleEloTick(1200, 1184, 0, 380)).toBe(1200);
+    expect(sampleEloTick(1200, 1184, 150, 380)).toBeLessThan(1200);
+    expect(sampleEloTick(1200, 1184, 150, 380)).toBeGreaterThanOrEqual(1184);
+    expect(sampleEloTick(1200, 1184, 500, 380)).toBe(1184);
+  });
+
+  it('keeps the top bar decluttered without Elo badges, ANIM toggle, or Logout', () => {
+    const authBar = new AuthBarController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+    );
+    const snap: ClientSnapshot = {
+      connectionStatus: 'CONNECTED',
+      token: 'tok',
+      user: {
+        userId: 'u1',
+        username: 'Alice',
+        isGuest: false,
+        noGuessElo: 1234,
+        classicElo: 1188,
+        noGuessWins: 1,
+        noGuessLosses: 0,
+        noGuessDraws: 0,
+        classicWins: 0,
+        classicLosses: 1,
+        classicDraws: 0,
+        createdAtMs: 0,
+      },
+      queueMode: null,
+      queueRanked: null,
+      queueJoinedAtMs: null,
+      queueSize: 0,
+      room: null,
+      match: null,
+      lastError: null,
+      serverClockOffsetMs: 0,
+    };
+    const html = authBar.render(snap);
+    expect(html).not.toContain('id="topbar-elo-ng"');
+    expect(html).not.toContain('id="topbar-elo-cl"');
+    expect(html).not.toContain('id="btn-toggle-anim"');
+    expect(html).not.toContain('id="btn-logout"');
+    expect(html).toContain('id="btn-open-profile"');
+    expect(html).toContain('Live');
+  });
+
+  it('computes clamped chase drain ratios and low-time urgency cues', () => {
+    expect(computeChaseDrainRatio(10000, 10000)).toBe(1);
+    expect(computeChaseDrainRatio(15000, 10000)).toBe(1);
+    expect(computeChaseDrainRatio(2500, 10000)).toBeCloseTo(0.25, 5);
+    expect(computeChaseDrainRatio(0, 10000)).toBe(0);
+    expect(computeChaseDrainRatio(-500, 10000)).toBe(0);
+    expect(computeChaseDrainRatio(1000, 0)).toBe(0);
+
+    expect(CHASE_URGENCY_MS).toBe(5000);
+    expect(getChaseUrgency(5001, true)).toEqual({ isUrgent: false, tickSecond: 6 });
+    expect(getChaseUrgency(5000, true)).toEqual({ isUrgent: true, tickSecond: 5 });
+    expect(getChaseUrgency(2100, true)).toEqual({ isUrgent: true, tickSecond: 3 });
+    expect(getChaseUrgency(100, true)).toEqual({ isUrgent: true, tickSecond: 1 });
+    expect(getChaseUrgency(0, true)).toEqual({ isUrgent: false, tickSecond: 0 });
+    expect(getChaseUrgency(2500, false)).toEqual({ isUrgent: false, tickSecond: 3 });
+  });
+
+  it('generates deterministic flat-palette confetti burst specs lasting 1.0–1.55s', () => {
+    const a = createConfettiSpecs(28);
+    const b = createConfettiSpecs(28);
+    expect(a).toHaveLength(28);
+    expect(a).toEqual(b);
+
+    const allowedColors = new Set(['#81b64c', '#93c55f', '#5c9ce6', '#d6a64f', '#f0f0ed']);
+    for (const p of a) {
+      expect(allowedColors.has(p.color)).toBe(true);
+      expect(p.xPct).toBeGreaterThanOrEqual(0);
+      expect(p.xPct).toBeLessThanOrEqual(100);
+      expect(p.durationMs).toBeGreaterThanOrEqual(1050);
+      expect(p.durationMs).toBeLessThanOrEqual(1400);
+      expect(p.delayMs + p.durationMs).toBeLessThanOrEqual(1550);
+    }
+  });
+});

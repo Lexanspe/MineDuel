@@ -1,0 +1,164 @@
+import type {
+  EloHistoryPoint,
+  MatchSummaryRecord,
+  SoloRunRecord,
+  StoredReplay,
+  UserProfile,
+  UserSettings,
+} from '@minesweeper/protocol';
+
+export const DEFAULT_USER_SETTINGS: UserSettings = Object.freeze({
+  soundPreset: 'mat_tok',
+  soundVolume: 0.55,
+  enableAnimations: true,
+  leftClickChord: true,
+  isProfilePublic: true,
+});
+
+export function resolveUserSettings(user: StoredUser): UserSettings {
+  const s = user.settings;
+  return {
+    soundPreset: s?.soundPreset ?? DEFAULT_USER_SETTINGS.soundPreset,
+    soundVolume:
+      typeof s?.soundVolume === 'number' && Number.isFinite(s.soundVolume)
+        ? Math.max(0, Math.min(1, s.soundVolume))
+        : DEFAULT_USER_SETTINGS.soundVolume,
+    enableAnimations:
+      typeof s?.enableAnimations === 'boolean'
+        ? s.enableAnimations
+        : DEFAULT_USER_SETTINGS.enableAnimations,
+    leftClickChord:
+      typeof s?.leftClickChord === 'boolean'
+        ? s.leftClickChord
+        : DEFAULT_USER_SETTINGS.leftClickChord,
+    isProfilePublic: user.isProfilePublic !== false,
+  };
+}
+
+export interface StoredModeStats {
+  readonly matchesPlayed: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly draws: number;
+  readonly bestClearTimeMs: number | null;
+  readonly totalClearTimeMs: number;
+  readonly clearCount: number;
+  readonly totalMistakes: number;
+  readonly totalPenaltyMs: number;
+  readonly roundsPlayed: number;
+  readonly peakElo?: number;
+}
+
+export interface StoredUser extends UserProfile {
+  readonly noGuessElo: number;
+  readonly classicElo: number;
+  readonly noGuessWins: number;
+  readonly noGuessLosses: number;
+  readonly noGuessDraws: number;
+  readonly classicWins: number;
+  readonly classicLosses: number;
+  readonly classicDraws: number;
+  readonly isProfilePublic?: boolean;
+  readonly settings?: UserSettings;
+  readonly rankedStats?: {
+    readonly no_guess: StoredModeStats;
+    readonly classic: StoredModeStats;
+  };
+  readonly unrankedStats?: {
+    readonly no_guess: StoredModeStats;
+    readonly classic: StoredModeStats;
+  };
+  readonly eloHistory?: {
+    readonly no_guess: readonly EloHistoryPoint[];
+    readonly classic: readonly EloHistoryPoint[];
+  };
+  readonly passwordHash: string | null;
+  readonly passwordSalt: string | null;
+}
+
+export function createEmptyModeStats(initialPeakElo?: number): StoredModeStats {
+  return {
+    matchesPlayed: 0,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    bestClearTimeMs: null,
+    totalClearTimeMs: 0,
+    clearCount: 0,
+    totalMistakes: 0,
+    totalPenaltyMs: 0,
+    roundsPlayed: 0,
+    ...(initialPeakElo !== undefined ? { peakElo: initialPeakElo } : {}),
+  };
+}
+
+export interface StoredSession {
+  readonly token: string;
+  readonly userId: string;
+  readonly createdAtMs: number;
+}
+
+export type AnomalyType = 'HIGH_CLICK_RATE' | 'ULTRA_LOW_CLICK_INTERVAL' | 'HIGH_3BV_PER_SEC' | 'RATE_LIMITED';
+
+export interface AnomalyLogEntry {
+  readonly id: string;
+  readonly type: AnomalyType;
+  readonly userId: string;
+  readonly username: string;
+  readonly matchId?: string;
+  readonly roundNumber?: number;
+  readonly value: number;
+  readonly threshold: number;
+  readonly detail: string;
+  readonly timestampMs: number;
+}
+
+export interface StorageRepository {
+  getUserById(userId: string): Promise<StoredUser | null>;
+  getUserByUsername(username: string): Promise<StoredUser | null>;
+  saveUser(user: StoredUser): Promise<void>;
+  listUsers(): Promise<StoredUser[]>;
+
+  saveSession(session: StoredSession): Promise<void>;
+  getSession(token: string): Promise<StoredSession | null>;
+  deleteSession(token: string): Promise<void>;
+
+  saveMatch(match: MatchSummaryRecord): Promise<void>;
+  listRecentMatches(limit: number, userId?: string): Promise<MatchSummaryRecord[]>;
+
+  saveReplay(replay: StoredReplay): Promise<void>;
+  getReplay(replayId: string): Promise<StoredReplay | null>;
+
+  appendAnomaly(entry: AnomalyLogEntry): Promise<void>;
+  listAnomalies(limit: number): Promise<AnomalyLogEntry[]>;
+
+  saveSoloRun(userId: string, run: SoloRunRecord): Promise<void>;
+  listSoloRuns(userId: string): Promise<SoloRunRecord[]>;
+  deleteSoloRun(userId: string, runId: string): Promise<boolean>;
+}
+
+export function toPublicUser(user: StoredUser): UserProfile {
+  if (user.isGuest) {
+    return {
+      userId: user.userId,
+      username: user.username,
+      isGuest: true,
+      createdAtMs: user.createdAtMs,
+    };
+  }
+  return {
+    userId: user.userId,
+    username: user.username,
+    isGuest: false,
+    noGuessElo: user.noGuessElo,
+    classicElo: user.classicElo,
+    noGuessWins: user.noGuessWins,
+    noGuessLosses: user.noGuessLosses,
+    noGuessDraws: user.noGuessDraws,
+    classicWins: user.classicWins,
+    classicLosses: user.classicLosses,
+    classicDraws: user.classicDraws,
+    isProfilePublic: user.isProfilePublic !== false,
+    createdAtMs: user.createdAtMs,
+  };
+}

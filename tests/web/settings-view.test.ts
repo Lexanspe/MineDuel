@@ -1,0 +1,162 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ClientSnapshot } from '@minesweeper/client-sdk';
+import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
+import {
+  SOUND_PREVIEW_ITEMS,
+  SettingsViewController,
+} from '../../apps/web/src/views/settingsView';
+
+function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']>> | null): ClientSnapshot {
+  return {
+    connectionStatus: 'CONNECTED',
+    token: userOverrides === null ? null : 'tok',
+    user:
+      userOverrides === null
+        ? null
+        : {
+            userId: 'u1',
+            username: 'AlicePro',
+            isGuest: false,
+            noGuessElo: 1200,
+            classicElo: 1200,
+            noGuessWins: 0,
+            noGuessLosses: 0,
+            noGuessDraws: 0,
+            classicWins: 0,
+            classicLosses: 0,
+            classicDraws: 0,
+            isProfilePublic: true,
+            createdAtMs: 0,
+            ...userOverrides,
+          },
+    queueMode: null,
+    queueRanked: null,
+    queueJoinedAtMs: null,
+    queueSize: 0,
+    room: null,
+    match: null,
+    lastError: null,
+    serverClockOffsetMs: 0,
+  };
+}
+
+function makeController(sound: SoundEngine, opts?: { anim?: boolean; chord?: boolean }) {
+  return new SettingsViewController({
+    sound,
+    isAnimationsEnabled: () => opts?.anim ?? true,
+    getLeftClickChord: () => opts?.chord ?? true,
+    onChangeSoundPreset: () => {},
+    onChangeSoundVolume: () => {},
+    onToggleAnimations: () => {},
+    onToggleLeftClickChord: () => {},
+    onToggleProfileVisibility: () => {},
+    onBackToLobby: () => {},
+  });
+}
+
+describe('SettingsViewController', () => {
+  it('renders presets, volume slider, all 8 preview buttons, and toggles for registered users', () => {
+    const sound = new SoundEngine({ preset: 'thock', volume: 0.65, contextFactory: () => null });
+    const ctrl = makeController(sound, { anim: true, chord: false });
+    const html = ctrl.render(makeSnapshot());
+
+    expect(html).toContain('Synced to account');
+    for (const label of ['Off', 'Mat / Tok', 'Thock', 'Soft Drop', 'Muted Retro']) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain('data-settings-preset="thock" aria-pressed="true"');
+    expect(html).toContain('id="settings-sound-volume"');
+    expect(html).toContain('value="65"');
+    expect(html).toContain('>65%</span>');
+
+    for (const item of SOUND_PREVIEW_ITEMS) {
+      expect(html).toContain(`data-preview="${item.key}"`);
+      expect(html).toContain(`>${item.label}</button>`);
+    }
+
+    expect(html).toContain('id="btn-settings-anim"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('id="btn-settings-chord"');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('id="btn-settings-visibility"');
+    expect(html).toContain('>Public</button>');
+    expect(html).toContain('id="settings-account-heading"');
+    expect(html).toContain('id="btn-settings-logout"');
+    expect(html).toContain('Registered account');
+  });
+
+  it('disables preview triggers when preset is off or volume is 0%, and guards guest/signed-out visibility', () => {
+    const offSound = new SoundEngine({ preset: 'off', volume: 0.55, contextFactory: () => null });
+    const offCtrl = makeController(offSound);
+    const offHtml = offCtrl.render(makeSnapshot({ isGuest: true, username: 'Guest-1234' }));
+
+    expect(offHtml).toContain('Local only (Guest)');
+    expect(offHtml).toContain('Registered account required');
+    expect(offHtml).toContain('id="btn-settings-logout"');
+    expect(offHtml).toContain('Guest session');
+    expect(offHtml).not.toContain('id="btn-settings-visibility"');
+    expect(offHtml).toMatch(/id="settings-sound-volume"[^>]*disabled/);
+    const offMatches = offHtml.match(/class="btn btn-sm sound-preview-btn"[^>]*disabled/g) ?? [];
+    expect(offMatches).toHaveLength(SOUND_PREVIEW_ITEMS.length);
+
+    const zeroSound = new SoundEngine({ preset: 'mat_tok', volume: 0, contextFactory: () => null });
+    const zeroCtrl = makeController(zeroSound);
+    const zeroHtml = zeroCtrl.render(makeSnapshot(null));
+
+    expect(zeroHtml).toContain('Local device');
+    expect(zeroHtml).toContain('Not signed in');
+    expect(zeroHtml).not.toContain('id="btn-settings-logout"');
+    expect(zeroHtml).not.toMatch(/id="settings-sound-volume"[^>]*disabled/);
+    const zeroMatches = zeroHtml.match(/class="btn btn-sm sound-preview-btn"[^>]*disabled/g) ?? [];
+    expect(zeroMatches).toHaveLength(SOUND_PREVIEW_ITEMS.length);
+  });
+
+  it('dispatches exact SoundEngine events and fatal flags for every preview trigger', () => {
+    const sound = new SoundEngine({ preset: 'soft_drop', volume: 0.5, contextFactory: () => null });
+    const unlockSpy = vi.spyOn(sound, 'unlock').mockReturnValue(true);
+    const playSpy = vi.spyOn(sound, 'play').mockReturnValue(true);
+    const ctrl = makeController(sound);
+
+    for (const item of SOUND_PREVIEW_ITEMS) {
+      expect(ctrl.triggerPreview(item.key)).toBe(true);
+    }
+
+    expect(unlockSpy).toHaveBeenCalledTimes(SOUND_PREVIEW_ITEMS.length);
+    expect(playSpy.mock.calls).toEqual([
+      ['reveal', { force: true }],
+      ['cascade', { force: true }],
+      ['flag', { force: true }],
+      ['unflag', { force: true }],
+      ['chord', { force: true }],
+      ['mineHit', { fatal: false, force: true }],
+      ['mineHit', { fatal: true, force: true }],
+      ['win', { force: true }],
+    ]);
+
+    sound.setPreset('off');
+    expect(ctrl.triggerPreview('reveal')).toBe(false);
+    sound.setPreset('mat_tok');
+    sound.setVolume(0);
+    expect(ctrl.triggerPreview('win')).toBe(false);
+  });
+
+  it('closes Settings via brand navigation without altering unrelated decisions', () => {
+    expect(
+      decideBrandNavigation({
+        viewingReplay: false,
+        viewingSettings: true,
+        hasActiveMatch: false,
+        hasEndedMatch: false,
+        hasRoom: false,
+        inQueue: false,
+      }),
+    ).toEqual({
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeSettings: true,
+      clearMatch: false,
+      leaveRoom: false,
+    });
+  });
+});

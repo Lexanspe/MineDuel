@@ -1,0 +1,114 @@
+import { isSoundPresetId } from '../audio/presets';
+import { DEFAULT_SOUND_PRESET, DEFAULT_SOUND_VOLUME } from '../audio/soundEngine';
+import type { SoundPresetId } from '../audio/types';
+
+const ANIM_STORAGE_KEY = 'ms_comp_anim';
+const INPUT_MODE_STORAGE_KEY = 'ms_comp_input_mode';
+const SOUND_PRESET_STORAGE_KEY = 'ms_comp_sound_preset';
+const SOUND_VOLUME_STORAGE_KEY = 'ms_comp_sound_volume';
+const LEFT_CHORD_STORAGE_KEY = 'ms_comp_left_chord';
+
+export type BoardInputMode = 'reveal' | 'flag';
+
+export function loadSoundPreset(): SoundPresetId {
+  try {
+    const stored = window.localStorage.getItem(SOUND_PRESET_STORAGE_KEY);
+    if (isSoundPresetId(stored)) return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_SOUND_PRESET;
+}
+
+export function saveSoundPreset(preset: SoundPresetId): void {
+  try {
+    window.localStorage.setItem(SOUND_PRESET_STORAGE_KEY, preset);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadSoundVolume(): number {
+  try {
+    const raw = window.localStorage.getItem(SOUND_VOLUME_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.max(0, Math.min(1, parsed));
+      }
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_SOUND_VOLUME;
+}
+
+export function saveSoundVolume(volume: number): void {
+  try {
+    const clamped = Math.max(0, Math.min(1, volume));
+    window.localStorage.setItem(SOUND_VOLUME_STORAGE_KEY, String(clamped));
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadInputMode(): BoardInputMode {
+  try {
+    const stored = window.localStorage.getItem(INPUT_MODE_STORAGE_KEY);
+    if (stored === 'flag' || stored === 'reveal') return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return 'reveal';
+}
+
+export function saveInputMode(mode: BoardInputMode): void {
+  try {
+    window.localStorage.setItem(INPUT_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadAnimationsEnabled(): boolean {
+  try {
+    const stored = window.localStorage.getItem(ANIM_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function saveAnimationsEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(ANIM_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadLeftClickChord(): boolean {
+  try {
+    const stored = window.localStorage.getItem(LEFT_CHORD_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return true;
+}
+
+export function saveLeftClickChord(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(LEFT_CHORD_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}

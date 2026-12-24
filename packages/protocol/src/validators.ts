@@ -1,0 +1,271 @@
+import {
+  C2S_EVENTS,
+  CUSTOM_BOARD_LIMITS,
+  ERROR_CODES,
+  GAME_MODES,
+  SERIES_LENGTHS,
+  type BoardConfig,
+  type C2SEventName,
+  type C2SPayloadMap,
+  type ErrorCode,
+  type GameMode,
+  type SeriesLength,
+} from './contract';
+
+export type ValidationResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly code: ErrorCode; readonly message: string };
+
+const C2S_EVENT_SET = new Set<string>(Object.values(C2S_EVENTS));
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isNonNegInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && Number.isSafeInteger(v);
+}
+
+function isPosInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && Number.isSafeInteger(v);
+}
+
+function isNonEmptyString(v: unknown, maxLen = 128): v is string {
+  return typeof v === 'string' && v.trim().length > 0 && v.length <= maxLen;
+}
+
+function isOptionalSeq(v: unknown): v is number | undefined {
+  return v === undefined || isNonNegInt(v);
+}
+
+export function isGameMode(v: unknown): v is GameMode {
+  return typeof v === 'string' && (GAME_MODES as readonly string[]).includes(v);
+}
+
+export function isSeriesLength(v: unknown): v is SeriesLength {
+  return typeof v === 'number' && (SERIES_LENGTHS as readonly number[]).includes(v);
+}
+
+export function validateCustomBoardConfig(input: unknown): ValidationResult<BoardConfig> {
+  if (!isPlainObject(input)) {
+    return { ok: false, code: ERROR_CODES.INVALID_BOARD_CONFIG, message: 'Board config must be an object' };
+  }
+  const { width, height, mines } = input;
+  if (!isPosInt(width) || !isPosInt(height) || !isPosInt(mines)) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_BOARD_CONFIG,
+      message: 'width, height, and mines must be positive integers',
+    };
+  }
+  if (
+    width < CUSTOM_BOARD_LIMITS.minWidth ||
+    width > CUSTOM_BOARD_LIMITS.maxWidth ||
+    height < CUSTOM_BOARD_LIMITS.minHeight ||
+    height > CUSTOM_BOARD_LIMITS.maxHeight
+  ) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_BOARD_CONFIG,
+      message: `Board size must be within ${CUSTOM_BOARD_LIMITS.minWidth}-${CUSTOM_BOARD_LIMITS.maxWidth} x ${CUSTOM_BOARD_LIMITS.minHeight}-${CUSTOM_BOARD_LIMITS.maxHeight}`,
+    };
+  }
+  const maxMines = width * height - CUSTOM_BOARD_LIMITS.reservedStartSafeCells;
+  if (mines < CUSTOM_BOARD_LIMITS.minMines || mines > maxMines) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_BOARD_CONFIG,
+      message: `Mines must be between ${CUSTOM_BOARD_LIMITS.minMines} and ${maxMines}`,
+    };
+  }
+  return { ok: true, value: { width, height, mines } };
+}
+
+export function validateUsername(input: unknown): ValidationResult<string> {
+  if (typeof input !== 'string') {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Username must be a string' };
+  }
+  const trimmed = input.trim();
+  if (trimmed.length < 2 || trimmed.length > 24) {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Username must be 2-24 characters' };
+  }
+  if (!/^[a-zA-Z0-9 _-]+$/.test(trimmed)) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_PAYLOAD,
+      message: 'Username may only contain letters, numbers, spaces, _ and -',
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validatePassword(input: unknown): ValidationResult<string> {
+  if (typeof input !== 'string' || input.length < 6 || input.length > 128) {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Password must be 6-128 characters' };
+  }
+  return { ok: true, value: input };
+}
+
+export function parseRawWSMessage(
+  raw: string,
+): ValidationResult<{ event: C2SEventName; payload: unknown }> {
+  if (raw.length > 16384) {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Message exceeds maximum size' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Malformed JSON' };
+  }
+  if (!isPlainObject(parsed) || typeof parsed.event !== 'string') {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Message must contain event string' };
+  }
+  if (!C2S_EVENT_SET.has(parsed.event)) {
+    return { ok: false, code: ERROR_CODES.UNKNOWN_EVENT, message: `Unknown event: ${parsed.event}` };
+  }
+  const payload = parsed.payload === undefined ? {} : parsed.payload;
+  return { ok: true, value: { event: parsed.event as C2SEventName, payload } };
+}
+
+export function validateC2SPayload<E extends C2SEventName>(
+  event: E,
+  payload: unknown,
+): ValidationResult<C2SPayloadMap[E]> {
+  if (!isPlainObject(payload)) {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Payload must be an object' };
+  }
+  const fail = (message: string, code: ErrorCode = ERROR_CODES.INVALID_PAYLOAD) => ({
+    ok: false as const,
+    code,
+    message,
+  });
+
+  switch (event) {
+    case C2S_EVENTS.AUTH_HELLO:
+      if (!isNonEmptyString(payload.token, 256) || !isPosInt(payload.protocolVersion)) {
+        return fail('auth.hello requires token and protocolVersion');
+      }
+      return { ok: true, value: { token: payload.token, protocolVersion: payload.protocolVersion } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.PING:
+      if (typeof payload.clientTimeMs !== 'number' || !Number.isFinite(payload.clientTimeMs)) {
+        return fail('ping requires finite clientTimeMs');
+      }
+      return { ok: true, value: { clientTimeMs: payload.clientTimeMs } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.QUEUE_JOIN:
+      if (!isGameMode(payload.mode)) {
+        return fail('queue.join requires valid mode');
+      }
+      if (payload.ranked !== undefined && typeof payload.ranked !== 'boolean') {
+        return fail('queue.join ranked flag must be a boolean');
+      }
+      return {
+        ok: true,
+        value: { mode: payload.mode, ranked: payload.ranked ?? true } as C2SPayloadMap[E],
+      };
+
+    case C2S_EVENTS.QUEUE_LEAVE:
+    case C2S_EVENTS.ROOM_LEAVE:
+    case C2S_EVENTS.ROOM_START:
+    case C2S_EVENTS.ROOM_REMATCH:
+      return { ok: true, value: {} as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.ROOM_CREATE:
+    case C2S_EVENTS.ROOM_UPDATE_CONFIG: {
+      const out: { mode?: GameMode; boardConfig?: BoardConfig; bestOf?: SeriesLength } = {};
+      if (payload.mode !== undefined) {
+        if (!isGameMode(payload.mode)) return fail('Invalid mode');
+        out.mode = payload.mode;
+      }
+      if (payload.boardConfig !== undefined) {
+        const boardRes = validateCustomBoardConfig(payload.boardConfig);
+        if (!boardRes.ok) return boardRes;
+        out.boardConfig = boardRes.value;
+      }
+      if (payload.bestOf !== undefined) {
+        if (!isSeriesLength(payload.bestOf)) return fail('bestOf must be 1, 3, or 5');
+        out.bestOf = payload.bestOf;
+      }
+      return { ok: true, value: out as C2SPayloadMap[E] };
+    }
+
+    case C2S_EVENTS.ROOM_JOIN: {
+      if (!isNonEmptyString(payload.roomCode, 16)) {
+        return fail('room.join requires roomCode');
+      }
+      const code = payload.roomCode.trim().toUpperCase();
+      if (!/^[A-Z0-9]{4,12}$/.test(code)) {
+        return fail('Invalid room code format');
+      }
+      return { ok: true, value: { roomCode: code } as C2SPayloadMap[E] };
+    }
+
+    case C2S_EVENTS.ROOM_READY:
+      if (typeof payload.ready !== 'boolean') {
+        return fail('room.ready requires boolean ready');
+      }
+      return { ok: true, value: { ready: payload.ready } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.GAME_REVEAL:
+    case C2S_EVENTS.GAME_CHORD:
+      if (
+        !isNonEmptyString(payload.matchId, 128) ||
+        !isPosInt(payload.roundNumber) ||
+        !isNonNegInt(payload.x) ||
+        !isNonNegInt(payload.y) ||
+        !isOptionalSeq(payload.seq)
+      ) {
+        return fail(`${event} requires matchId, roundNumber, non-negative integer x, y`);
+      }
+      return {
+        ok: true,
+        value: {
+          matchId: payload.matchId,
+          roundNumber: payload.roundNumber,
+          x: payload.x,
+          y: payload.y,
+          ...(payload.seq !== undefined ? { seq: payload.seq } : {}),
+        } as C2SPayloadMap[E],
+      };
+
+    case C2S_EVENTS.GAME_FLAG:
+      if (
+        !isNonEmptyString(payload.matchId, 128) ||
+        !isPosInt(payload.roundNumber) ||
+        !isNonNegInt(payload.x) ||
+        !isNonNegInt(payload.y) ||
+        typeof payload.flagged !== 'boolean' ||
+        !isOptionalSeq(payload.seq)
+      ) {
+        return fail('game.flag requires matchId, roundNumber, x, y, and boolean flagged');
+      }
+      return {
+        ok: true,
+        value: {
+          matchId: payload.matchId,
+          roundNumber: payload.roundNumber,
+          x: payload.x,
+          y: payload.y,
+          flagged: payload.flagged,
+          ...(payload.seq !== undefined ? { seq: payload.seq } : {}),
+        } as C2SPayloadMap[E],
+      };
+
+    case C2S_EVENTS.GAME_FORFEIT:
+      if (!isNonEmptyString(payload.matchId, 128)) {
+        return fail('game.forfeit requires matchId');
+      }
+      return { ok: true, value: { matchId: payload.matchId } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.ROUND_NEXT:
+      if (!isNonEmptyString(payload.matchId, 128) || !isPosInt(payload.roundNumber)) {
+        return fail('round.next requires matchId and roundNumber');
+      }
+      return {
+        ok: true,
+        value: { matchId: payload.matchId, roundNumber: payload.roundNumber } as C2SPayloadMap[E],
+      };
+  }
+}

@@ -1,0 +1,239 @@
+import { describe, expect, it } from 'vitest';
+import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import type { ProfileMatchesResponse, ProfileResponse } from '@minesweeper/protocol';
+import { renderEloHistoryChart } from '../../apps/web/src/views/eloChart';
+import { ProfileViewController } from '../../apps/web/src/views/profileView';
+
+function makeSnap(): ClientSnapshot {
+  return {
+    connectionStatus: 'CONNECTED',
+    user: null,
+    token: null,
+    queueMode: null,
+    queueRanked: null,
+    queueJoinedAtMs: null,
+    queueSize: 0,
+    room: null,
+    match: null,
+    lastError: null,
+    serverClockOffsetMs: 0,
+  };
+}
+
+function makeProfile(overrides: Partial<ProfileResponse> = {}): ProfileResponse {
+  return {
+    userId: 'u_alice',
+    username: 'AlicePro',
+    createdAtMs: Date.UTC(2026, 0, 15),
+    isProfilePublic: true,
+    isOwner: true,
+    isOnline: true,
+    isPrivateRestricted: false,
+    scope: 'both',
+    stats: {
+      no_guess: {
+        mode: 'no_guess',
+        scope: 'both',
+        matchesPlayed: 4,
+        wins: 3,
+        losses: 1,
+        draws: 0,
+        winRate: 75,
+        bestClearTimeMs: 42310,
+        avgClearTimeMs: 51100,
+        avgMistakes: null,
+        avgPenaltyMs: null,
+        elo: 1248,
+        peakElo: 1260,
+        leaderboardRank: 1,
+      },
+      classic: {
+        mode: 'classic',
+        scope: 'both',
+        matchesPlayed: 2,
+        wins: 1,
+        losses: 1,
+        draws: 0,
+        winRate: 50,
+        bestClearTimeMs: 61500,
+        avgClearTimeMs: 61500,
+        avgMistakes: 1.5,
+        avgPenaltyMs: 10000,
+        elo: 1184,
+        peakElo: 1200,
+        leaderboardRank: 3,
+      },
+    },
+    eloHistory: {
+      no_guess: [
+        { matchId: 'm1', timestampMs: Date.UTC(2026, 1, 1), elo: 1216, delta: 16 },
+        { matchId: 'm2', timestampMs: Date.UTC(2026, 1, 2), elo: 1248, delta: 32 },
+      ],
+      classic: [],
+    },
+    ...overrides,
+  };
+}
+
+function makeMatches(): ProfileMatchesResponse {
+  return {
+    userId: 'u_alice',
+    username: 'AlicePro',
+    isPrivateRestricted: false,
+    queue: 'all',
+    mode: 'all',
+    total: 2,
+    matches: [
+      {
+        matchId: 'm1',
+        mode: 'no_guess',
+        isRanked: true,
+        boardConfig: { width: 16, height: 16, mines: 40 },
+        bestOf: 1,
+        outcome: 'WIN',
+        selfScore: 1,
+        opponentScore: 0,
+        opponent: { userId: 'u_bob', username: 'BobPro', isGuest: false },
+        clearTimeMs: 42310,
+        eloDelta: 16,
+        replayId: 'rep_1',
+        endedAtMs: Date.UTC(2026, 1, 1),
+      },
+      {
+        matchId: 'm2',
+        mode: 'classic',
+        isRanked: false,
+        boardConfig: { width: 16, height: 16, mines: 40 },
+        bestOf: 1,
+        outcome: 'LOSS',
+        selfScore: 0,
+        opponentScore: 1,
+        opponent: { userId: 'u_guest', username: 'Guest-123ABC', isGuest: true },
+        clearTimeMs: null,
+        eloDelta: null,
+        replayId: 'rep_2',
+        endedAtMs: Date.UTC(2026, 1, 2),
+      },
+    ],
+  };
+}
+
+describe('ProfileViewController & Elo chart', () => {
+  it('renders flat SVG Elo history chart without gradients or filters and handles empty state', () => {
+    const empty = renderEloHistoryChart([], 'classic');
+    expect(empty).toContain('No Ranked Classic (50/50) Elo history yet.');
+
+    const svg = renderEloHistoryChart(
+      [
+        { matchId: 'm1', timestampMs: Date.UTC(2026, 1, 1), elo: 1216, delta: 16 },
+        { matchId: 'm2', timestampMs: Date.UTC(2026, 1, 2), elo: 1202, delta: -14 },
+      ],
+      'no_guess',
+    );
+    expect(svg).toContain('<polyline');
+    expect(svg).toContain('data-elo-val="1216"');
+    expect(svg).toContain('data-elo-delta="-14"');
+    expect(svg).not.toContain('<linearGradient');
+    expect(svg).not.toContain('<filter');
+  });
+
+  it('shows guest prompt card when a guest opens Profile', () => {
+    const ctrl = new ProfileViewController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+    );
+    ctrl.openGuestGuard();
+    const html = ctrl.render(makeSnap());
+    expect(html).toContain('Guest accounts do not have public profile pages');
+    expect(html).toContain('id="btn-profile-register"');
+  });
+
+  it('shows restrained private state without stats or match history for restricted viewers', () => {
+    const ctrl = new ProfileViewController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+    );
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({
+      isOwner: false,
+      isProfilePublic: false,
+      isPrivateRestricted: true,
+      stats: undefined,
+      eloHistory: undefined,
+    });
+    const html = ctrl.render(makeSnap());
+    expect(html).toContain('This profile is private.');
+    expect(html).not.toContain('id="btn-profile-visibility"');
+    expect(html).not.toContain('Statistics');
+    expect(html).not.toContain('Match History');
+  });
+
+  it('renders scoped cards, omits Elo under Unranked, and keeps guest opponents non-clickable', () => {
+    const ctrl = new ProfileViewController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+    );
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile();
+    (ctrl as unknown as { matchesRes: ProfileMatchesResponse }).matchesRes = makeMatches();
+    const htmlBoth = ctrl.render(makeSnap());
+    expect(htmlBoth).toContain('Profile: Public');
+    expect(htmlBoth).toContain('1248');
+    expect(htmlBoth).toContain('Peak 1260');
+    expect(htmlBoth).toContain('Rank #1');
+    expect(htmlBoth).toContain('Avg Mistakes');
+    expect(htmlBoth).toContain('Queue Type');
+    expect(htmlBoth).toContain('Game Mode');
+    expect(htmlBoth).toContain('data-profile-username="BobPro"');
+    expect(htmlBoth).not.toContain('data-profile-username="Guest-123ABC"');
+    expect(htmlBoth).toContain('+16');
+    expect(htmlBoth).toContain('data-replay-id="rep_1"');
+
+    // Unranked scope omits Elo / Peak / Rank line completely.
+    (ctrl as unknown as { scope: string }).scope = 'unranked';
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({
+      scope: 'unranked',
+      stats: {
+        no_guess: {
+          mode: 'no_guess',
+          scope: 'unranked',
+          matchesPlayed: 2,
+          wins: 1,
+          losses: 1,
+          draws: 0,
+          winRate: 50,
+          bestClearTimeMs: null,
+          avgClearTimeMs: null,
+          avgMistakes: null,
+          avgPenaltyMs: null,
+        },
+        classic: {
+          mode: 'classic',
+          scope: 'unranked',
+          matchesPlayed: 1,
+          wins: 0,
+          losses: 1,
+          draws: 0,
+          winRate: 0,
+          bestClearTimeMs: null,
+          avgClearTimeMs: null,
+          avgMistakes: 2,
+          avgPenaltyMs: 15000,
+        },
+      },
+    });
+    const htmlUnranked = ctrl.render(makeSnap());
+    expect(htmlUnranked).not.toContain('profile-ranked-strip');
+    expect(htmlUnranked).not.toContain('Peak ');
+  });
+});

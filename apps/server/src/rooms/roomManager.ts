@@ -1,0 +1,333 @@
+import { randomBytes } from 'node:crypto';
+import {
+  ERROR_CODES,
+  INITIAL_ELO,
+  RANKED_BOARD_CONFIG,
+  S2C_EVENTS,
+  type BoardConfig,
+  type GameMode,
+  type RoomConfig,
+  type RoomMemberInfo,
+  type RoomSnapshot,
+  type SeriesLength,
+  type UserProfile,
+} from '@minesweeper/protocol';
+import type { AuthService } from '../auth/authService';
+import type { ServerConfig } from '../config';
+import type { MatchManager } from '../game/matchManager';
+import type { SendToUserFn } from '../game/matchSession';
+
+interface RoomMember {
+  userId: string;
+  username: string;
+  isGuest: boolean;
+  noGuessElo: number;
+  classicElo: number;
+  isHost: boolean;
+  ready: boolean;
+  connected: boolean;
+}
+
+interface RoomStateInternal {
+  roomCode: string;
+  config: RoomConfig;
+  members: RoomMember[];
+  status: 'LOBBY' | 'IN_MATCH';
+  activeMatchId: string | null;
+  createdAtMs: number;
+}
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateRoomCode(): string {
+  const bytes = randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += CODE_CHARS[bytes[i]! % CODE_CHARS.length];
+  }
+  return code;
+}
+
+export class RoomManager {
+  private readonly rooms = new Map<string, RoomStateInternal>();
+  private readonly userToRoom = new Map<string, string>();
+
+  constructor(
+    private readonly config: ServerConfig,
+    private readonly authService: AuthService,
+    private readonly matchManager: MatchManager,
+    private readonly sendToUser: SendToUserFn,
+  ) {}
+
+  get activeCount(): number {
+    return this.rooms.size;
+  }
+
+  getRoomCodeForUser(userId: string): string | null {
+    return this.userToRoom.get(userId) ?? null;
+  }
+
+  getRoomSnapshot(roomCode: string): RoomSnapshot | null {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    return room ? this.toSnapshot(room) : null;
+  }
+
+  private toSnapshot(room: RoomStateInternal): RoomSnapshot {
+    const members: RoomMemberInfo[] = room.members.map((m) => ({
+      userId: m.userId,
+      username: m.username,
+      isGuest: m.isGuest,
+      ...(m.isGuest ? {} : { noGuessElo: m.noGuessElo, classicElo: m.classicElo }),
+      isHost: m.isHost,
+      ready: m.ready,
+      connected: m.connected,
+    }));
+    return {
+      roomCode: room.roomCode,
+      config: {
+        mode: room.config.mode,
+        boardConfig: { ...room.config.boardConfig },
+        bestOf: room.config.bestOf,
+      },
+      members,
+      status: room.status,
+      activeMatchId: room.activeMatchId,
+      sharePath: `/?room=${room.roomCode}`,
+      createdAtMs: room.createdAtMs,
+    };
+  }
+
+  private broadcastRoom(room: RoomStateInternal): void {
+    const snapshot = this.toSnapshot(room);
+    for (const m of room.members) {
+      this.sendToUser(m.userId, S2C_EVENTS.ROOM_STATE, { room: snapshot });
+    }
+  }
+
+  createRoom(
+    host: UserProfile,
+    opts: { mode?: GameMode; boardConfig?: BoardConfig; bestOf?: SeriesLength },
+  ): { ok: true; room: RoomSnapshot } | { ok: false; code: string; message: string } {
+    if (this.userToRoom.has(host.userId)) {
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_ROOM, message: 'Already in a room' };
+    }
+    if (this.matchManager.isUserInMatch(host.userId)) {
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: 'Already in an active match' };
+    }
+
+    let roomCode = generateRoomCode();
+    while (this.rooms.has(roomCode)) {
+      roomCode = generateRoomCode();
+    }
+
+    const room: RoomStateInternal = {
+      roomCode,
+      config: {
+        mode: opts.mode ?? 'no_guess',
+        boardConfig: opts.boardConfig ? { ...opts.boardConfig } : { ...RANKED_BOARD_CONFIG },
+        bestOf: opts.bestOf ?? 1,
+      },
+      members: [
+        {
+          userId: host.userId,
+          username: host.username,
+          isGuest: host.isGuest,
+          noGuessElo: host.noGuessElo ?? INITIAL_ELO,
+          classicElo: host.classicElo ?? INITIAL_ELO,
+          isHost: true,
+          ready: true,
+          connected: true,
+        },
+      ],
+      status: 'LOBBY',
+      activeMatchId: null,
+      createdAtMs: this.config.clockNowMs(),
+    };
+
+    this.rooms.set(roomCode, room);
+    this.userToRoom.set(host.userId, roomCode);
+    this.broadcastRoom(room);
+    return { ok: true, room: this.toSnapshot(room) };
+  }
+
+  joinRoom(
+    user: UserProfile,
+    rawCode: string,
+  ): { ok: true; room: RoomSnapshot } | { ok: false; code: string; message: string } {
+    const roomCode = rawCode.trim().toUpperCase();
+    const room = this.rooms.get(roomCode);
+    if (!room) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+
+    const existing = room.members.find((m) => m.userId === user.userId);
+    if (existing) {
+      existing.connected = true;
+      this.broadcastRoom(room);
+      return { ok: true, room: this.toSnapshot(room) };
+    }
+
+    if (this.userToRoom.has(user.userId)) {
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_ROOM, message: 'Leave your current room first' };
+    }
+    if (this.matchManager.isUserInMatch(user.userId)) {
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: 'Already in an active match' };
+    }
+    if (room.members.length >= 2) {
+      return { ok: false, code: ERROR_CODES.ROOM_FULL, message: 'Room is full (1v1 max)' };
+    }
+
+    room.members.push({
+      userId: user.userId,
+      username: user.username,
+      isGuest: user.isGuest,
+      noGuessElo: user.noGuessElo ?? INITIAL_ELO,
+      classicElo: user.classicElo ?? INITIAL_ELO,
+      isHost: false,
+      ready: false,
+      connected: true,
+    });
+    this.userToRoom.set(user.userId, roomCode);
+    this.broadcastRoom(room);
+    return { ok: true, room: this.toSnapshot(room) };
+  }
+
+  leaveRoom(userId: string): void {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return;
+    this.userToRoom.delete(userId);
+
+    const room = this.rooms.get(roomCode);
+    if (!room) return;
+
+    room.members = room.members.filter((m) => m.userId !== userId);
+    if (room.members.length === 0) {
+      this.rooms.delete(roomCode);
+      return;
+    }
+
+    if (!room.members.some((m) => m.isHost)) {
+      room.members[0]!.isHost = true;
+      room.members[0]!.ready = true;
+    }
+    this.broadcastRoom(room);
+  }
+
+  updateConfig(
+    userId: string,
+    opts: { mode?: GameMode; boardConfig?: BoardConfig; bestOf?: SeriesLength },
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Not in a room' };
+    const room = this.rooms.get(roomCode)!;
+    const member = room.members.find((m) => m.userId === userId);
+    if (!member?.isHost) {
+      return { ok: false, code: ERROR_CODES.NOT_ROOM_HOST, message: 'Only the host can change room settings' };
+    }
+    if (room.status !== 'LOBBY') {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Cannot change settings during a match' };
+    }
+    const nextMode = opts.mode ?? room.config.mode;
+    const nextBoard = opts.boardConfig ? { ...opts.boardConfig } : room.config.boardConfig;
+    const nextBestOf = opts.bestOf ?? room.config.bestOf;
+    const changed =
+      nextMode !== room.config.mode ||
+      nextBestOf !== room.config.bestOf ||
+      nextBoard.width !== room.config.boardConfig.width ||
+      nextBoard.height !== room.config.boardConfig.height ||
+      nextBoard.mines !== room.config.boardConfig.mines;
+    room.config = {
+      mode: nextMode,
+      boardConfig: nextBoard,
+      bestOf: nextBestOf,
+    };
+    if (changed) {
+      for (const m of room.members) {
+        m.ready = m.isHost;
+      }
+    }
+    this.broadcastRoom(room);
+    return { ok: true };
+  }
+
+  setReady(userId: string, ready: boolean): void {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return;
+    const room = this.rooms.get(roomCode);
+    if (!room) return;
+    const member = room.members.find((m) => m.userId === userId);
+    if (!member) return;
+    member.ready = ready;
+    this.broadcastRoom(room);
+  }
+
+  async startMatch(userId: string): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Not in a room' };
+    const room = this.rooms.get(roomCode)!;
+    const host = room.members.find((m) => m.userId === userId);
+    if (!host?.isHost) {
+      return { ok: false, code: ERROR_CODES.NOT_ROOM_HOST, message: 'Only the host can start the match' };
+    }
+    if (room.status !== 'LOBBY') {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Match already in progress' };
+    }
+    if (room.members.length < 2) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_READY, message: 'Waiting for a second player to join' };
+    }
+    if (!room.members.every((m) => m.ready || m.isHost)) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_READY, message: 'Both players must be ready' };
+    }
+
+    const userA = await this.authService.getStoredUser(room.members[0]!.userId);
+    const userB = await this.authService.getStoredUser(room.members[1]!.userId);
+    if (!userA || !userB) {
+      return { ok: false, code: ERROR_CODES.INTERNAL_ERROR, message: 'Failed to load player profiles' };
+    }
+
+    const session = this.matchManager.createMatch({
+      mode: room.config.mode,
+      isRanked: false,
+      boardConfig: room.config.boardConfig,
+      bestOf: room.config.bestOf,
+      players: [userA, userB],
+      roomCode: room.roomCode,
+    });
+
+    room.status = 'IN_MATCH';
+    room.activeMatchId = session.matchId;
+    this.broadcastRoom(room);
+    return { ok: true };
+  }
+
+  onMatchEnded(roomCode: string | null): void {
+    if (!roomCode) return;
+    const room = this.rooms.get(roomCode);
+    if (!room) return;
+    room.status = 'LOBBY';
+    room.activeMatchId = null;
+    for (const m of room.members) {
+      m.ready = m.isHost;
+    }
+    this.broadcastRoom(room);
+  }
+
+  setConnected(userId: string, connected: boolean): void {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return;
+    const room = this.rooms.get(roomCode);
+    if (!room) return;
+    const m = room.members.find((x) => x.userId === userId);
+    if (!m) return;
+    m.connected = connected;
+    this.broadcastRoom(room);
+  }
+
+  sendRoomSync(userId: string): void {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return;
+    const room = this.rooms.get(roomCode);
+    if (!room) return;
+    this.sendToUser(userId, S2C_EVENTS.ROOM_STATE, { room: this.toSnapshot(room) });
+  }
+}

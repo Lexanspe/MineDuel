@@ -1,0 +1,310 @@
+import { SOUND_PRESETS } from './presets';
+import type {
+  GameplaySoundEvent,
+  SoundNoiseVoice,
+  SoundPresetId,
+  SoundRecipeKey,
+  SoundToneVoice,
+} from './types';
+
+export const DEFAULT_SOUND_PRESET: SoundPresetId = 'mat_tok';
+export const DEFAULT_SOUND_VOLUME = 0.55;
+export const EVENT_COOLDOWN_MS = 35;
+
+export interface SoundEngineOptions {
+  preset?: SoundPresetId;
+  volume?: number;
+  cooldownMs?: number;
+  contextFactory?: () => AudioContext | null;
+  nowMs?: () => number;
+  rng?: () => number;
+}
+
+function defaultContextFactory(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (typeof Ctor !== 'function') return null;
+  try {
+    return new Ctor();
+  } catch {
+    return null;
+  }
+}
+
+function createWarmNoiseBuffer(ctx: AudioContext, rng: () => number): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * 0.16));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const channel = buffer.getChannelData(0);
+  // Light 1-pole low-pass tint reduces shrill white-noise hiss before filtering.
+  let prev = 0;
+  for (let i = 0; i < length; i++) {
+    const white = rng() * 2 - 1;
+    prev = prev * 0.45 + white * 0.55;
+    channel[i] = prev;
+  }
+  return buffer;
+}
+
+/**
+ * Lightweight, zero-latency Web Audio API synthesizer strictly scoped to
+ * in-game Minesweeper events with global low-pass roll-off, soft limiting,
+ * per-event cooldown, and subtle pitch/gain micro-variation.
+ */
+export class SoundEngine {
+  private preset: SoundPresetId;
+  private volume: number;
+  private readonly cooldownMs: number;
+  private readonly contextFactory: () => AudioContext | null;
+  private readonly nowMs: () => number;
+  private readonly rng: () => number;
+
+  private ctx: AudioContext | null = null;
+  private masterFilter: BiquadFilterNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private readonly lastPlayedAtMs = new Map<GameplaySoundEvent, number>();
+
+  constructor(options: SoundEngineOptions = {}) {
+    this.preset = options.preset ?? DEFAULT_SOUND_PRESET;
+    this.volume = Math.max(0, Math.min(1, options.volume ?? DEFAULT_SOUND_VOLUME));
+    this.cooldownMs = options.cooldownMs ?? EVENT_COOLDOWN_MS;
+    this.contextFactory = options.contextFactory ?? defaultContextFactory;
+    this.nowMs = options.nowMs ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+    this.rng = options.rng ?? Math.random;
+  }
+
+  getPreset(): SoundPresetId {
+    return this.preset;
+  }
+
+  getVolume(): number {
+    return this.volume;
+  }
+
+  setPreset(preset: SoundPresetId): void {
+    this.preset = preset;
+    if (this.ctx && this.masterFilter && this.masterGain) {
+      if (preset !== 'off') {
+        const def = SOUND_PRESETS[preset];
+        this.masterFilter.frequency.setValueAtTime(def.masterLowpassHz, this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(this.volume * def.masterGain, this.ctx.currentTime);
+      } else {
+        this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      }
+    }
+  }
+
+  setVolume(volume: number): void {
+    this.volume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : DEFAULT_SOUND_VOLUME;
+    if (this.ctx && this.masterGain) {
+      const gainScale = this.preset === 'off' ? 0 : SOUND_PRESETS[this.preset].masterGain;
+      this.masterGain.gain.setValueAtTime(this.volume * gainScale, this.ctx.currentTime);
+    }
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (this.ctx) return this.ctx;
+    const ctx = this.contextFactory();
+    if (!ctx) return null;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = this.preset === 'off' ? 1850 : SOUND_PRESETS[this.preset].masterLowpassHz;
+    filter.Q.value = 0.7;
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -10;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.08;
+
+    const masterGain = ctx.createGain();
+    const scale = this.preset === 'off' ? 0 : SOUND_PRESETS[this.preset].masterGain;
+    masterGain.gain.value = this.volume * scale;
+
+    filter.connect(compressor);
+    compressor.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    this.ctx = ctx;
+    this.masterFilter = filter;
+    this.compressor = compressor;
+    this.masterGain = masterGain;
+    this.noiseBuffer = createWarmNoiseBuffer(ctx, this.rng);
+    return ctx;
+  }
+
+  unlock(): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      try {
+        void ctx.resume().catch(() => {});
+      } catch {
+        // ignore gesture unlock failure
+      }
+    }
+    return true;
+  }
+
+  play(event: GameplaySoundEvent, opts?: { fatal?: boolean; force?: boolean }): boolean {
+    if (this.preset === 'off' || this.volume <= 0.001) return false;
+
+    const now = this.nowMs();
+    if (!opts?.force) {
+      const prev = this.lastPlayedAtMs.get(event);
+      if (prev !== undefined && now - prev < this.cooldownMs) {
+        return false;
+      }
+    }
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterFilter) return false;
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      try {
+        void ctx.resume().catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+
+    this.lastPlayedAtMs.set(event, now);
+
+    const def = SOUND_PRESETS[this.preset];
+    const recipeKey: SoundRecipeKey =
+      event === 'mineHit' ? (opts?.fatal ? 'mineHitFatal' : 'mineHitPenalty') : event;
+    const recipe = def.events[recipeKey];
+
+    const applyJitter =
+      event === 'reveal' || event === 'flag' || event === 'unflag' || event === 'chord';
+    const pitchMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.pitchPct : 1;
+    const gainMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.gainPct : 1;
+
+    const baseTime = ctx.currentTime;
+    for (const voice of recipe.voices) {
+      if (voice.type === 'tone') {
+        this.scheduleTone(ctx, this.masterFilter, voice, def.masterLowpassHz, baseTime, pitchMul, gainMul);
+      } else {
+        this.scheduleNoise(ctx, this.masterFilter, voice, def.masterLowpassHz, baseTime, pitchMul, gainMul);
+      }
+    }
+    return true;
+  }
+
+  preview(): boolean {
+    if (this.preset === 'off') return false;
+    this.unlock();
+    return this.play('reveal', { force: true });
+  }
+
+  private scheduleTone(
+    ctx: AudioContext,
+    dest: AudioNode,
+    voice: SoundToneVoice,
+    masterCapHz: number,
+    baseTime: number,
+    pitchMul: number,
+    gainMul: number,
+  ): void {
+    const startAt = baseTime + (voice.delayMs ?? 0) / 1000;
+    const attackSec = Math.max(0.001, voice.attackMs / 1000);
+    const decaySec = Math.max(0.005, voice.decayMs / 1000);
+    const stopAt = startAt + attackSec + decaySec + 0.015;
+
+    const osc = ctx.createOscillator();
+    osc.type = voice.waveform;
+    const f0 = Math.max(20, voice.startHz * pitchMul);
+    osc.frequency.setValueAtTime(f0, startAt);
+    if (voice.endHz !== undefined && Math.abs(voice.endHz - voice.startHz) > 0.5) {
+      const f1 = Math.max(20, voice.endHz * pitchMul);
+      const dropSec = Math.max(0.005, (voice.pitchDropMs ?? voice.decayMs) / 1000);
+      osc.frequency.exponentialRampToValueAtTime(f1, startAt + dropSec);
+    }
+
+    const gainNode = ctx.createGain();
+    const peakGain = Math.max(0.001, voice.gain * gainMul);
+    gainNode.gain.setValueAtTime(0.0001, startAt);
+    gainNode.gain.linearRampToValueAtTime(peakGain, startAt + attackSec);
+    gainNode.gain.exponentialRampToValueAtTime(0.0005, startAt + attackSec + decaySec);
+
+    let tail: AudioNode = osc;
+    if (voice.lowpassHz !== undefined) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(Math.min(masterCapHz, voice.lowpassHz), startAt);
+      if (voice.q !== undefined) lp.Q.setValueAtTime(voice.q, startAt);
+      osc.connect(lp);
+      tail = lp;
+    }
+
+    tail.connect(gainNode);
+    gainNode.connect(dest);
+
+    osc.start(startAt);
+    osc.stop(stopAt);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        if (tail !== osc) tail.disconnect();
+        gainNode.disconnect();
+      } catch {
+        // ignore disconnect race
+      }
+    };
+  }
+
+  private scheduleNoise(
+    ctx: AudioContext,
+    dest: AudioNode,
+    voice: SoundNoiseVoice,
+    masterCapHz: number,
+    baseTime: number,
+    pitchMul: number,
+    gainMul: number,
+  ): void {
+    if (!this.noiseBuffer) return;
+    const startAt = baseTime + (voice.delayMs ?? 0) / 1000;
+    const attackSec = Math.max(0.001, voice.attackMs / 1000);
+    const decaySec = Math.max(0.005, voice.decayMs / 1000);
+    const stopAt = startAt + attackSec + decaySec + 0.015;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = voice.filterType;
+    const f0 = Math.max(40, Math.min(masterCapHz, voice.freqHz * pitchMul));
+    filter.frequency.setValueAtTime(f0, startAt);
+    if (voice.q !== undefined) filter.Q.setValueAtTime(voice.q, startAt);
+    if (voice.endFreqHz !== undefined && Math.abs(voice.endFreqHz - voice.freqHz) > 0.5) {
+      const f1 = Math.max(40, Math.min(masterCapHz, voice.endFreqHz * pitchMul));
+      filter.frequency.exponentialRampToValueAtTime(f1, startAt + attackSec + decaySec);
+    }
+
+    const gainNode = ctx.createGain();
+    const peakGain = Math.max(0.001, voice.gain * gainMul);
+    gainNode.gain.setValueAtTime(0.0001, startAt);
+    gainNode.gain.linearRampToValueAtTime(peakGain, startAt + attackSec);
+    gainNode.gain.exponentialRampToValueAtTime(0.0005, startAt + attackSec + decaySec);
+
+    src.connect(filter);
+    filter.connect(gainNode);
+    gainNode.connect(dest);
+
+    src.start(startAt);
+    src.stop(stopAt);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gainNode.disconnect();
+      } catch {
+        // ignore disconnect race
+      }
+    };
+  }
+}

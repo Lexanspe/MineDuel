@@ -1,0 +1,1029 @@
+import type { Point, PublicCellState } from '@minesweeper/protocol';
+import type { BoardInputMode } from '../settings/preferences';
+import { BoardAnimationController, sampleMineSweepCell } from './boardAnimations';
+import {
+  adjustCameraForViewportResize,
+  centerCamera,
+  clampCamera,
+  panCamera,
+  zoomCameraAtPoint,
+  type CameraState,
+  type ViewportBounds,
+} from './boardCamera';
+import {
+  resolvePrimaryAction,
+  resolveSecondaryAction,
+  TOUCH_LONG_PRESS_MS,
+  type BoardAction,
+} from './boardInput';
+import { BoardTouchController, type TouchSample } from './boardTouch';
+
+const DIGIT_COLORS: Record<number, string> = {
+  1: '#6aa6ff',
+  2: '#81b64c',
+  3: '#e85d5d',
+  4: '#9b87f5',
+  5: '#d97736',
+  6: '#36b5b0',
+  7: '#e4e7ec',
+  8: '#8c8a85',
+};
+
+export interface BoardRenderData {
+  boardKey?: string;
+  width: number;
+  height: number;
+  cells: readonly PublicCellState[];
+  values: Int8Array;
+  startCell?: Point;
+  isCountdown?: boolean;
+  countdownPulse?: number;
+  /** Optional mine indices shown strictly AFTER round ends or in replay. */
+  minesOverlay?: readonly number[];
+  /** Override per-frame animation time (defaults to performance.now()). */
+  nowMs?: number;
+}
+
+export interface BoardRendererCallbacks {
+  onReveal?: (x: number, y: number) => void;
+  onFlag?: (x: number, y: number) => void;
+  onChord?: (x: number, y: number) => void;
+  isLeftClickChordEnabled?: () => boolean;
+  getInputMode?: () => BoardInputMode;
+  onZoomChange?: (zoom: number) => void;
+  isInputEnabled?: () => boolean;
+  isAnimationsEnabled?: () => boolean;
+}
+
+export class BoardRenderer {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly viewportEl: HTMLElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly callbacks: BoardRendererCallbacks;
+  private readonly interactive: boolean;
+  private readonly maxWidthPx: number;
+  private readonly maxHeightPx: number;
+  private readonly anim: BoardAnimationController;
+
+  private cellSize = 28;
+  private baseBoardW = 0;
+  private baseBoardH = 0;
+  private rasterDpr = 1;
+  private camera: CameraState = { zoom: 1, panX: 0, panY: 0 };
+  private initializedCameraBoardKey: string | null = null;
+  private boardWidth = 16;
+  private boardHeight = 16;
+  private lastData: BoardRenderData | null = null;
+
+  private hoverCell: Point | null = null;
+  private chordPreviewCenter: Point | null = null;
+  private leftDown = false;
+  private rightDown = false;
+  private chordExecutedInPress = false;
+  private downCell: Point | null = null;
+  private prevCountdownKey: string | null = null;
+  private prevIsCountdown = false;
+
+  private lastTouchAtMs = -Infinity;
+  private readonly touch = new BoardTouchController();
+  private touchStartCell: Point | null = null;
+  private longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private lastObservedVpW = 0;
+  private lastObservedVpH = 0;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    options: {
+      interactive?: boolean;
+      maxWidthPx?: number;
+      maxHeightPx?: number;
+      callbacks?: BoardRendererCallbacks;
+      anim?: BoardAnimationController;
+    } = {},
+  ) {
+    this.canvas = canvas;
+    this.interactive = options.interactive ?? true;
+    this.viewportEl = this.interactive ? (canvas.parentElement ?? canvas) : canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    this.ctx = ctx;
+    this.maxWidthPx = options.maxWidthPx ?? 780;
+    this.maxHeightPx = options.maxHeightPx ?? 560;
+    this.callbacks = options.callbacks ?? {};
+    this.anim = options.anim ?? new BoardAnimationController();
+
+    this.anim.setEnabled(this.callbacks.isAnimationsEnabled?.() ?? true);
+    this.canvas.classList.add('board-canvas');
+    if (this.interactive) {
+      this.bindEvents();
+    }
+  }
+
+  setAnimationsEnabled(enabled: boolean): void {
+    this.anim.setEnabled(enabled);
+  }
+
+  resetAnimations(): void {
+    this.anim.reset();
+  }
+
+  hasActiveAnimations(nowMs = performance.now()): boolean {
+    return this.anim.hasActive(nowMs);
+  }
+
+  getZoom(): number {
+    return this.camera.zoom;
+  }
+
+  private getBounds(): ViewportBounds {
+    return {
+      viewportWidth: this.viewportEl.clientWidth || this.baseBoardW,
+      viewportHeight: this.viewportEl.clientHeight || this.baseBoardH,
+      boardWidth: this.baseBoardW,
+      boardHeight: this.baseBoardH,
+    };
+  }
+
+  private boardOverflowsViewport(): boolean {
+    if (!this.interactive) return false;
+    const b = this.getBounds();
+    return (
+      b.boardWidth * this.camera.zoom > b.viewportWidth + 0.5 ||
+      b.boardHeight * this.camera.zoom > b.viewportHeight + 0.5
+    );
+  }
+
+  private canTouchPan(): boolean {
+    return (
+      this.interactive &&
+      (this.isEnabled() || this.camera.zoom > 1.001 || this.boardOverflowsViewport())
+    );
+  }
+
+  private applyCameraTransform(): void {
+    if (!this.interactive) return;
+    this.canvas.style.transformOrigin = '0 0';
+    this.canvas.style.transform = `translate3d(${this.camera.panX.toFixed(2)}px, ${this.camera.panY.toFixed(2)}px, 0) scale(${this.camera.zoom.toFixed(4)})`;
+  }
+
+  setZoom(nextZoom: number, options?: { center?: boolean }): void {
+    const prevZoom = this.camera.zoom;
+    const bounds = this.getBounds();
+    if (options?.center) {
+      this.camera = centerCamera(nextZoom, bounds);
+    } else {
+      this.camera = zoomCameraAtPoint(
+        this.camera,
+        nextZoom,
+        bounds.viewportWidth / 2,
+        bounds.viewportHeight / 2,
+        bounds,
+      );
+    }
+    this.applyCameraTransform();
+    if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+      if (this.lastData && !this.touch.isMultiTouchGesture()) {
+        this.render(this.lastData);
+      }
+    }
+  }
+
+  private onSafariGesture: EventListener = (ev) => {
+    ev.preventDefault();
+  };
+
+  private onWheel = (ev: WheelEvent): void => {
+    if (!this.interactive) return;
+    if (this.camera.zoom <= 1.001 && !this.boardOverflowsViewport()) return;
+    ev.preventDefault();
+    this.camera = panCamera(this.camera, -ev.deltaX, -ev.deltaY, this.getBounds());
+    this.applyCameraTransform();
+  };
+
+  private onWindowResize = (): void => {
+    if (this.lastData) {
+      this.render(this.lastData);
+    }
+  };
+
+  private clearLongPressTimer(): void {
+    if (this.longPressTimer !== null) {
+      clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
+  private bindEvents(): void {
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    this.canvas.addEventListener('mousedown', this.onMouseDown);
+    this.canvas.addEventListener('mousemove', this.onMouseMove);
+    this.canvas.addEventListener('mouseleave', this.onMouseLeave);
+    this.viewportEl.addEventListener('touchstart', this.onTouchStart, { passive: false });
+    this.viewportEl.addEventListener('touchmove', this.onTouchMove, { passive: false });
+    this.viewportEl.addEventListener('touchend', this.onTouchEnd);
+    this.viewportEl.addEventListener('touchcancel', this.onTouchCancel);
+    this.viewportEl.addEventListener('gesturestart', this.onSafariGesture, { passive: false });
+    this.viewportEl.addEventListener('gesturechange', this.onSafariGesture, { passive: false });
+    this.viewportEl.addEventListener('wheel', this.onWheel, { passive: false });
+    window.addEventListener('mouseup', this.onWindowMouseUp);
+    window.addEventListener('resize', this.onWindowResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.lastObservedVpW = this.viewportEl.clientWidth;
+      this.lastObservedVpH = this.viewportEl.clientHeight;
+      this.resizeObserver = new ResizeObserver(() => {
+        const w = this.viewportEl.clientWidth;
+        const h = this.viewportEl.clientHeight;
+        if (Math.abs(w - this.lastObservedVpW) <= 1 && Math.abs(h - this.lastObservedVpH) <= 1) {
+          return;
+        }
+        const prevW = this.lastObservedVpW;
+        const prevH = this.lastObservedVpH;
+        this.lastObservedVpW = w;
+        this.lastObservedVpH = h;
+        if (this.lastData) {
+          if (prevW > 0 && prevH > 0 && !this.touch.isMultiTouchGesture()) {
+            this.camera = adjustCameraForViewportResize(this.camera, prevW, prevH, this.getBounds());
+          }
+          this.render(this.lastData);
+        }
+      });
+      this.resizeObserver.observe(this.viewportEl);
+    }
+  }
+
+  destroy(): void {
+    this.clearLongPressTimer();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    if (!this.interactive) return;
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.removeEventListener('mousedown', this.onMouseDown);
+    this.canvas.removeEventListener('mousemove', this.onMouseMove);
+    this.canvas.removeEventListener('mouseleave', this.onMouseLeave);
+    this.viewportEl.removeEventListener('touchstart', this.onTouchStart);
+    this.viewportEl.removeEventListener('touchmove', this.onTouchMove);
+    this.viewportEl.removeEventListener('touchend', this.onTouchEnd);
+    this.viewportEl.removeEventListener('touchcancel', this.onTouchCancel);
+    this.viewportEl.removeEventListener('gesturestart', this.onSafariGesture);
+    this.viewportEl.removeEventListener('gesturechange', this.onSafariGesture);
+    this.viewportEl.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('mouseup', this.onWindowMouseUp);
+    window.removeEventListener('resize', this.onWindowResize);
+  }
+
+  private pointFromClient(clientX: number, clientY: number): Point | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = Math.floor(((clientX - rect.left) / rect.width) * this.boardWidth);
+    const y = Math.floor(((clientY - rect.top) / rect.height) * this.boardHeight);
+    if (x < 0 || y < 0 || x >= this.boardWidth || y >= this.boardHeight) return null;
+    return { x, y };
+  }
+
+  private pointFromEvent(ev: MouseEvent): Point | null {
+    return this.pointFromClient(ev.clientX, ev.clientY);
+  }
+
+  private executeAction(action: BoardAction, x: number, y: number): void {
+    if (action === 'reveal') {
+      this.callbacks.onReveal?.(x, y);
+    } else if (action === 'flag') {
+      this.callbacks.onFlag?.(x, y);
+    } else if (action === 'chord') {
+      this.callbacks.onChord?.(x, y);
+    }
+  }
+
+  private getInputMode(): BoardInputMode {
+    return this.callbacks.getInputMode?.() ?? 'reveal';
+  }
+
+  private onContextMenu = (ev: MouseEvent): void => {
+    ev.preventDefault();
+  };
+
+  private isEnabled(): boolean {
+    return this.interactive && (this.callbacks.isInputEnabled?.() ?? true);
+  }
+
+  private toTouchSamples(list: TouchList): TouchSample[] {
+    const out: TouchSample[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]!;
+      out.push({ id: t.identifier, clientX: t.clientX, clientY: t.clientY });
+    }
+    return out;
+  }
+
+  private clearPlayInputState(): void {
+    this.clearLongPressTimer();
+    this.hoverCell = null;
+    this.chordPreviewCenter = null;
+    this.leftDown = false;
+    this.rightDown = false;
+    this.chordExecutedInPress = false;
+    this.downCell = null;
+    this.touchStartCell = null;
+  }
+
+  private clearPointerState(): void {
+    this.clearPlayInputState();
+    this.touch.reset();
+  }
+
+  private onMouseDown = (ev: MouseEvent): void => {
+    if (performance.now() - this.lastTouchAtMs < 600) return;
+    if (!this.isEnabled()) {
+      this.clearPlayInputState();
+      return;
+    }
+    const pt = this.pointFromEvent(ev);
+    if (!pt || !this.lastData) return;
+
+    const idx = pt.y * this.lastData.width + pt.x;
+    const cell = this.lastData.cells[idx] ?? 'hidden';
+    const val = this.lastData.values[idx] ?? 0;
+    const leftChord = this.callbacks.isLeftClickChordEnabled?.() ?? true;
+
+    if (ev.button === 0) {
+      this.leftDown = true;
+      this.downCell = pt;
+    } else if (ev.button === 2) {
+      ev.preventDefault();
+      this.rightDown = true;
+      this.downCell = pt;
+      if (this.leftDown) {
+        this.chordPreviewCenter = pt;
+        this.chordExecutedInPress = true;
+        this.render(this.lastData);
+        return;
+      }
+      // Instant secondary action (Flag in Reveal mode, Reveal/Chord in Flag mode).
+      const action = resolveSecondaryAction(cell, val, this.getInputMode(), leftChord);
+      this.executeAction(action, pt.x, pt.y);
+      return;
+    } else {
+      return;
+    }
+
+    if (this.leftDown && this.rightDown) {
+      this.chordPreviewCenter = pt;
+      this.chordExecutedInPress = true;
+      this.render(this.lastData);
+      return;
+    }
+
+    if (this.leftDown && leftChord && cell === 'revealed' && val > 0) {
+      this.chordPreviewCenter = pt;
+      this.render(this.lastData);
+    }
+  };
+
+  private onMouseMove = (ev: MouseEvent): void => {
+    if (performance.now() - this.lastTouchAtMs < 600) return;
+    if (!this.isEnabled()) {
+      if (this.hoverCell || this.chordPreviewCenter) {
+        this.clearPlayInputState();
+        if (this.lastData) this.render(this.lastData);
+      }
+      return;
+    }
+    const pt = this.pointFromEvent(ev);
+    const prevHover = this.hoverCell;
+    this.hoverCell = pt;
+    if (this.chordPreviewCenter) {
+      this.chordPreviewCenter = pt;
+    }
+    if (
+      this.lastData &&
+      (prevHover?.x !== pt?.x || prevHover?.y !== pt?.y || this.chordPreviewCenter !== null)
+    ) {
+      this.render(this.lastData);
+    }
+  };
+
+  private onMouseLeave = (): void => {
+    this.hoverCell = null;
+    if (this.lastData) this.render(this.lastData);
+  };
+
+  private onWindowMouseUp = (ev: MouseEvent): void => {
+    if (performance.now() - this.lastTouchAtMs < 600) return;
+    if (!this.lastData || !this.isEnabled()) {
+      this.clearPlayInputState();
+      return;
+    }
+
+    const pt = this.pointFromEvent(ev) ?? this.downCell;
+
+    if (ev.button === 0 && this.leftDown) {
+      this.leftDown = false;
+      const wasChord = this.chordExecutedInPress;
+      this.chordPreviewCenter = null;
+      if (pt && this.pointFromEvent(ev)) {
+        if (wasChord) {
+          this.callbacks.onChord?.(pt.x, pt.y);
+        } else {
+          const idx = pt.y * this.lastData.width + pt.x;
+          const cell = this.lastData.cells[idx] ?? 'hidden';
+          const val = this.lastData.values[idx] ?? 0;
+          const leftChord = this.callbacks.isLeftClickChordEnabled?.() ?? true;
+          const action = resolvePrimaryAction(cell, val, this.getInputMode(), leftChord);
+          this.executeAction(action, pt.x, pt.y);
+        }
+      }
+      if (!this.rightDown) this.chordExecutedInPress = false;
+      this.render(this.lastData);
+      return;
+    }
+
+    if (ev.button === 2 && this.rightDown) {
+      this.rightDown = false;
+      if (this.chordExecutedInPress && pt && this.pointFromEvent(ev)) {
+        this.callbacks.onChord?.(pt.x, pt.y);
+      }
+      this.chordPreviewCenter = null;
+      if (!this.leftDown) this.chordExecutedInPress = false;
+      this.render(this.lastData);
+    }
+  };
+
+  private onTouchStart = (ev: TouchEvent): void => {
+    this.lastTouchAtMs = performance.now();
+    if (!this.lastData) {
+      this.clearLongPressTimer();
+      return;
+    }
+
+    const res = this.touch.onTouchStart(
+      this.toTouchSamples(ev.touches),
+      this.camera,
+      this.viewportEl.getBoundingClientRect(),
+      this.isEnabled(),
+      this.canTouchPan(),
+    );
+    if (res.preventDefault) ev.preventDefault();
+    if (res.cancelLongPress) this.clearLongPressTimer();
+
+    if (!res.startLongPress || !res.tapCandidate || !this.isEnabled()) {
+      if (this.touch.isMultiTouchGesture()) {
+        this.touchStartCell = null;
+      }
+      return;
+    }
+
+    const pt = this.pointFromClient(res.tapCandidate.clientX, res.tapCandidate.clientY);
+    this.touchStartCell = pt;
+    if (!pt) return;
+
+    this.longPressTimer = setTimeout(() => {
+      this.longPressTimer = null;
+      if (
+        !this.isEnabled() ||
+        !this.touch.canFireLongPress() ||
+        !this.touchStartCell ||
+        !this.lastData
+      ) {
+        return;
+      }
+
+      const cellPt = this.touchStartCell;
+      const idx = cellPt.y * this.lastData.width + cellPt.x;
+      const cell = this.lastData.cells[idx] ?? 'hidden';
+      const val = this.lastData.values[idx] ?? 0;
+      const leftChord = this.callbacks.isLeftClickChordEnabled?.() ?? true;
+      const action = resolveSecondaryAction(cell, val, this.getInputMode(), leftChord);
+      this.touch.markLongPressFired();
+
+      if (action !== 'none') {
+        this.executeAction(action, cellPt.x, cellPt.y);
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          // ignore unsupported vibrate errors
+        }
+        this.anim.triggerLongPressCue(idx, action, performance.now());
+        if (this.lastData) this.render(this.lastData);
+      }
+    }, TOUCH_LONG_PRESS_MS);
+  };
+
+  private onTouchMove = (ev: TouchEvent): void => {
+    this.lastTouchAtMs = performance.now();
+    const res = this.touch.onTouchMove(
+      this.toTouchSamples(ev.touches),
+      this.camera,
+      this.getBounds(),
+      this.viewportEl.getBoundingClientRect(),
+      this.canTouchPan(),
+    );
+    if (res.preventDefault) ev.preventDefault();
+    if (res.cancelLongPress) this.clearLongPressTimer();
+    if (res.cameraChanged) {
+      this.camera = res.camera;
+      this.applyCameraTransform();
+    }
+    if (res.zoomChanged) {
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+    }
+  };
+
+  private handleTouchEndOrCancel(ev: TouchEvent, isCancel: boolean): void {
+    this.lastTouchAtMs = performance.now();
+    const cellPt = this.touchStartCell;
+    const res = this.touch.onTouchEndOrCancel(
+      this.toTouchSamples(ev.touches),
+      this.toTouchSamples(ev.changedTouches),
+      this.camera,
+      this.viewportEl.getBoundingClientRect(),
+      isCancel,
+    );
+    if (res.cancelLongPress) this.clearLongPressTimer();
+
+    if (ev.touches.length === 0 || this.touch.isMultiTouchGesture()) {
+      this.touchStartCell = null;
+    }
+
+    if (res.shouldTap && cellPt && this.lastData && this.isEnabled()) {
+      const idx = cellPt.y * this.lastData.width + cellPt.x;
+      const cell = this.lastData.cells[idx] ?? 'hidden';
+      const val = this.lastData.values[idx] ?? 0;
+      const leftChord = this.callbacks.isLeftClickChordEnabled?.() ?? true;
+      const action = resolvePrimaryAction(cell, val, this.getInputMode(), leftChord);
+      this.executeAction(action, cellPt.x, cellPt.y);
+    }
+
+    if (res.needsPostPinchRender && this.lastData) {
+      this.render(this.lastData);
+    }
+  }
+
+  private onTouchEnd = (ev: TouchEvent): void => {
+    this.handleTouchEndOrCancel(ev, false);
+  };
+
+  private onTouchCancel = (ev: TouchEvent): void => {
+    this.handleTouchEndOrCancel(ev, true);
+  };
+
+  render(data: BoardRenderData): void {
+    const nowMs = data.nowMs ?? performance.now();
+    if (this.callbacks.isAnimationsEnabled) {
+      this.anim.setEnabled(this.callbacks.isAnimationsEnabled());
+    }
+    const boardKey = data.boardKey ?? `${data.width}x${data.height}`;
+    const isCountdownNow = Boolean(data.isCountdown);
+    if (this.prevCountdownKey === boardKey && this.prevIsCountdown && !isCountdownNow) {
+      this.anim.triggerStartSnap(nowMs);
+    }
+    this.prevCountdownKey = boardKey;
+    this.prevIsCountdown = isCountdownNow;
+    this.anim.syncBoard(boardKey, data.cells, nowMs);
+
+    this.lastData = data;
+    this.boardWidth = data.width;
+    this.boardHeight = data.height;
+    const enabled = this.isEnabled();
+    if (!enabled) {
+      this.clearPlayInputState();
+    }
+    this.canvas.style.cursor = enabled ? 'pointer' : 'default';
+
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
+    const availW = isNarrow
+      ? this.viewportEl.clientWidth || Math.max(240, window.innerWidth - 18)
+      : this.maxWidthPx;
+    const baseSize = isNarrow
+      ? Math.max(20, Math.min(34, Math.floor((availW - 6) / data.width)))
+      : Math.max(
+          14,
+          Math.min(
+            36,
+            Math.min(Math.floor(this.maxWidthPx / data.width), Math.floor(this.maxHeightPx / data.height)),
+          ),
+        );
+    this.cellSize = baseSize;
+
+    const cssW = data.width * baseSize;
+    const cssH = data.height * baseSize;
+    this.baseBoardW = cssW;
+    this.baseBoardH = cssH;
+
+    if (this.interactive) {
+      if (isNarrow) {
+        this.viewportEl.style.height = '';
+      } else {
+        this.viewportEl.style.height = `${Math.max(360, Math.min(580, cssH + 28))}px`;
+      }
+      if (this.initializedCameraBoardKey !== boardKey) {
+        this.initializedCameraBoardKey = boardKey;
+        const prevZoom = this.camera.zoom;
+        this.camera = centerCamera(1, this.getBounds());
+        if (Math.abs(prevZoom - 1) > 0.0001) {
+          this.callbacks.onZoomChange?.(1);
+        }
+      } else {
+        this.camera = clampCamera(this.camera, this.getBounds());
+      }
+    }
+
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+    let renderDpr = rawDpr;
+    if (this.interactive) {
+      if (this.touch.isMultiTouchGesture()) {
+        renderDpr = this.rasterDpr || rawDpr;
+      } else {
+        const desiredDpr = Math.min(3, rawDpr * Math.min(2, this.camera.zoom));
+        renderDpr = Math.max(1, Math.min(desiredDpr, 3200 / Math.max(1, cssW, cssH)));
+        this.rasterDpr = renderDpr;
+      }
+    }
+
+    const targetW = Math.round(cssW * renderDpr);
+    const targetH = Math.round(cssH * renderDpr);
+    if (
+      !this.touch.isMultiTouchGesture() &&
+      (Math.abs(this.canvas.width - targetW) > 1 || Math.abs(this.canvas.height - targetH) > 1)
+    ) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+      this.canvas.style.width = `${cssW}px`;
+      this.canvas.style.height = `${cssH}px`;
+    }
+    this.applyCameraTransform();
+
+    const effect = this.anim.getBoardEffect(nowMs);
+    const finish = this.anim.getRoundFinish(nowMs);
+    const ctx = this.ctx;
+    ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    // Apply damped micro screen-shake without shifting layout or input hit-testing.
+    if (effect.shakeX !== 0 || effect.shakeY !== 0) {
+      ctx.save();
+      ctx.translate(effect.shakeX, effect.shakeY);
+    }
+
+    const mineSet = data.minesOverlay ? new Set(data.minesOverlay) : null;
+    const s = baseSize;
+    const fontSize = Math.max(10, Math.round(s * 0.54));
+    ctx.font = `700 ${fontSize}px ${getComputedStyle(document.body).fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const cp = this.chordPreviewCenter;
+
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        const idx = y * data.width + x;
+        const px = x * s;
+        const py = y * s;
+        const state = data.cells[idx] ?? 'hidden';
+        const cellAnim = this.anim.getCellAnim(idx, nowMs);
+
+        const inChordPreview =
+          cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1 && state === 'hidden';
+        const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
+
+        if (state === 'revealed') {
+          ctx.fillStyle = '#22211e';
+          ctx.fillRect(px, py, s, s);
+          ctx.strokeStyle = '#2f2d2a';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
+
+          // Subtle reveal tint fade (100ms)
+          if (cellAnim && cellAnim.type === 'reveal') {
+            ctx.fillStyle = `rgba(129, 182, 76, ${(0.14 * (1 - cellAnim.progress)).toFixed(3)})`;
+            ctx.fillRect(px + 1, py + 1, s - 2, s - 2);
+          }
+
+          const v = data.values[idx] ?? 0;
+          if (v > 0) {
+            ctx.fillStyle = DIGIT_COLORS[v] ?? '#f0f0ed';
+            if (cellAnim && cellAnim.type === 'reveal') {
+              const scale = 0.84 + 0.16 * cellAnim.progress;
+              ctx.save();
+              ctx.globalAlpha = 0.35 + 0.65 * cellAnim.progress;
+              ctx.translate(px + s / 2, py + s / 2 + 0.5);
+              ctx.scale(scale, scale);
+              ctx.fillText(String(v), 0, 0);
+              ctx.restore();
+            } else {
+              ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
+            }
+          }
+        } else if (state === 'mine_hit') {
+          ctx.fillStyle = '#4a1616';
+          ctx.fillRect(px, py, s, s);
+          ctx.strokeStyle = '#ca3431';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
+          ctx.strokeStyle = '#f87171';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(px + 1.5, py + 1.5, s - 3, s - 3);
+
+          const drawDetonatedMarker = (ox: number, oy: number) => {
+            const cx = ox + s / 2;
+            const cy = oy + s / 2;
+            ctx.strokeStyle = '#fca5a5';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(cx, cy, Math.max(4, s * 0.39), 0, Math.PI * 2);
+            ctx.stroke();
+            const tick = Math.min(3, Math.max(2, s * 0.11));
+            ctx.strokeStyle = '#f87171';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(ox + 2.5, oy + 2.5);
+            ctx.lineTo(ox + 2.5 + tick, oy + 2.5 + tick);
+            ctx.moveTo(ox + s - 2.5, oy + 2.5);
+            ctx.lineTo(ox + s - 2.5 - tick, oy + 2.5 + tick);
+            ctx.moveTo(ox + 2.5, oy + s - 2.5);
+            ctx.lineTo(ox + 2.5 + tick, oy + s - 2.5 - tick);
+            ctx.moveTo(ox + s - 2.5, oy + s - 2.5);
+            ctx.lineTo(ox + s - 2.5 - tick, oy + s - 2.5 - tick);
+            ctx.stroke();
+          };
+
+          if (cellAnim && cellAnim.type === 'mine_hit') {
+            ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
+            ctx.fillRect(px + 1, py + 1, s - 2, s - 2);
+            const p = cellAnim.raw;
+            const scale = p < 0.35 ? 0.75 + (p / 0.35) * 0.33 : 1.08 - ((p - 0.35) / 0.65) * 0.08;
+            ctx.save();
+            ctx.translate(px + s / 2, py + s / 2);
+            ctx.scale(scale, scale);
+            drawDetonatedMarker(-s / 2, -s / 2);
+            this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
+            ctx.restore();
+          } else {
+            drawDetonatedMarker(px, py);
+            this.drawMine(ctx, px, py, s, '#fca5a5');
+          }
+        } else {
+          // Hidden or flagged
+          if (inChordPreview) {
+            ctx.fillStyle = '#292724';
+            ctx.fillRect(px, py, s, s);
+            ctx.strokeStyle = '#3a3834';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
+          } else {
+            ctx.fillStyle = isHovered ? '#413e3a' : '#363430';
+            ctx.fillRect(px, py, s, s);
+            // Crisp mechanical 1px edge highlight
+            ctx.fillStyle = '#494641';
+            ctx.fillRect(px, py, s, 1);
+            ctx.fillRect(px, py, 1, s);
+            ctx.fillStyle = '#252420';
+            ctx.fillRect(px, py + s - 1, s, 1);
+            ctx.fillRect(px + s - 1, py, 1, s);
+          }
+
+          if (state === 'flagged') {
+            if (cellAnim && cellAnim.type === 'flag_place') {
+              const p = cellAnim.raw;
+              const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
+              ctx.save();
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(scale, scale);
+              this.drawFlag(ctx, -s / 2, -s / 2, s);
+              ctx.restore();
+            } else {
+              this.drawFlag(ctx, px, py, s);
+            }
+          } else if (cellAnim && cellAnim.type === 'flag_remove') {
+            const scale = 1 - 0.55 * cellAnim.progress;
+            ctx.save();
+            ctx.globalAlpha = 0.85 * (1 - cellAnim.progress);
+            ctx.translate(px + s / 2, py + s / 2);
+            ctx.scale(scale, scale);
+            this.drawFlag(ctx, -s / 2, -s / 2, s);
+            ctx.restore();
+          }
+
+          if (mineSet && mineSet.has(idx) && state !== 'flagged') {
+            const overlayAlpha = finish
+              ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+              : 1;
+            if (overlayAlpha > 0.01) {
+              if (overlayAlpha < 0.999) {
+                const scale = 0.86 + 0.14 * overlayAlpha;
+                ctx.save();
+                ctx.globalAlpha = overlayAlpha;
+                ctx.translate(px + s / 2, py + s / 2);
+                ctx.scale(scale, scale);
+                this.drawMine(ctx, -s / 2, -s / 2, s, '#cbd5e1');
+                ctx.restore();
+              } else {
+                this.drawMine(ctx, px, py, s, '#cbd5e1');
+              }
+            }
+          } else if (mineSet && !mineSet.has(idx) && state === 'flagged') {
+            const overlayAlpha = finish
+              ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+              : 1;
+            if (overlayAlpha > 0.01) {
+              const drawWrongFlag = (ox: number, oy: number) => {
+                ctx.strokeStyle = '#ca3431';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(ox + 4, oy + 4);
+                ctx.lineTo(ox + s - 4, oy + s - 4);
+                ctx.moveTo(ox + s - 4, oy + 4);
+                ctx.lineTo(ox + 4, oy + s - 4);
+                ctx.stroke();
+              };
+              if (overlayAlpha < 0.999) {
+                const scale = 0.86 + 0.14 * overlayAlpha;
+                ctx.save();
+                ctx.globalAlpha = overlayAlpha;
+                ctx.translate(px + s / 2, py + s / 2);
+                ctx.scale(scale, scale);
+                drawWrongFlag(-s / 2, -s / 2);
+                ctx.restore();
+              } else {
+                drawWrongFlag(px, py);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Highlight exact starting cell & 3x3 guaranteed safe area during countdown.
+    if (data.isCountdown && data.startCell) {
+      const pulse = this.anim.isEnabled() ? (data.countdownPulse ?? 0.5) : 0.5;
+      const sx = data.startCell.x;
+      const sy = data.startCell.y;
+      const x0 = Math.max(0, sx - 1) * s;
+      const y0 = Math.max(0, sy - 1) * s;
+      const x1 = Math.min(data.width, sx + 2) * s;
+      const y1 = Math.min(data.height, sy + 2) * s;
+
+      ctx.fillStyle = `rgba(129, 182, 76, ${(0.09 + pulse * 0.1).toFixed(3)})`;
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+
+      ctx.strokeStyle = `rgba(129, 182, 76, ${(0.55 + pulse * 0.45).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sx * s + 1, sy * s + 1, s - 2, s - 2);
+
+      // Center crosshair dot
+      ctx.fillStyle = '#81b64c';
+      ctx.beginPath();
+      ctx.arc(sx * s + s / 2, sy * s + s / 2, Math.max(2.5, s * 0.13), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (data.startCell) {
+      const snap = this.anim.getStartSnapProgress(nowMs);
+      if (snap !== null) {
+        const sx = data.startCell.x;
+        const sy = data.startCell.y;
+        const expand = snap * 4;
+        const x0 = Math.max(0, sx - 1) * s - expand;
+        const y0 = Math.max(0, sy - 1) * s - expand;
+        const x1 = Math.min(data.width, sx + 2) * s + expand;
+        const y1 = Math.min(data.height, sy + 2) * s + expand;
+        ctx.strokeStyle = `rgba(129, 182, 76, ${(0.75 * (1 - snap)).toFixed(3)})`;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1);
+      }
+    }
+
+    if (effect.shakeX !== 0 || effect.shakeY !== 0) {
+      ctx.restore();
+    }
+
+    // Crisp geometric shockwave expanding from a detonated mine cell (no blurry gradients).
+    const blast = this.anim.getMineBlast(nowMs);
+    if (blast) {
+      const bx = blast.cellIndex % data.width;
+      const by = Math.floor(blast.cellIndex / data.width);
+      const cx = bx * s + s / 2;
+      const cy = by * s + s / 2;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cssW, cssH);
+      ctx.clip();
+
+      const washX = Math.max(0, bx - 1) * s;
+      const washY = Math.max(0, by - 1) * s;
+      const washW = Math.min(data.width, bx + 2) * s - washX;
+      const washH = Math.min(data.height, by + 2) * s - washY;
+      ctx.fillStyle = `rgba(202, 52, 49, ${(0.18 * (1 - blast.progress)).toFixed(3)})`;
+      ctx.fillRect(washX, washY, washW, washH);
+
+      const outerHalf = s * (0.5 + blast.progress * 1.9);
+      ctx.strokeStyle = `rgba(202, 52, 49, ${(0.88 * (1 - blast.progress)).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cx - outerHalf, cy - outerHalf, outerHalf * 2, outerHalf * 2);
+
+      const innerAlpha = 0.72 * Math.max(0, 1 - blast.raw * 1.35);
+      if (innerAlpha > 0.01) {
+        const innerHalf = s * (0.45 + blast.progress * 1.05);
+        ctx.strokeStyle = `rgba(252, 165, 165, ${innerAlpha.toFixed(3)})`;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx - innerHalf, cy - innerHalf, innerHalf * 2, innerHalf * 2);
+      }
+
+      ctx.restore();
+    }
+
+    // Subtle crisp ring cue on touch long-press so action registration is immediately visible.
+    const lpCue = this.anim.getLongPressCue(nowMs);
+    if (lpCue) {
+      const lx = lpCue.cellIndex % data.width;
+      const ly = Math.floor(lpCue.cellIndex / data.width);
+      const expand = lpCue.progress * 4;
+      const colorRgb = lpCue.action === 'flag' ? '202, 52, 49' : '129, 182, 76';
+      ctx.strokeStyle = `rgba(${colorRgb}, ${(0.9 * (1 - lpCue.progress)).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(
+        lx * s - expand + 1,
+        ly * s - expand + 1,
+        s + expand * 2 - 2,
+        s + expand * 2 - 2,
+      );
+    }
+
+    // Brief crimson flash overlay on mine hit (No-Guess sudden death & Classic penalty).
+    if (effect.flashAlpha > 0) {
+      ctx.fillStyle = `rgba(202, 52, 49, ${effect.flashAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, cssW, cssH);
+    }
+
+    // Restrained board-edge finish highlight pulse (win / loss / draw).
+    if (finish && finish.frameAlpha > 0) {
+      const rgb =
+        finish.outcome === 'win'
+          ? '129, 182, 76'
+          : finish.outcome === 'loss'
+            ? '202, 52, 49'
+            : '140, 138, 133';
+      if (finish.outcome === 'win') {
+        ctx.fillStyle = `rgba(129, 182, 76, ${(0.06 * finish.frameAlpha).toFixed(3)})`;
+        ctx.fillRect(0, 0, cssW, cssH);
+      }
+      ctx.strokeStyle = `rgba(${rgb}, ${(0.92 * finish.frameAlpha).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, cssW - 2, cssH - 2);
+      ctx.strokeStyle = `rgba(${rgb}, ${(0.32 * finish.frameAlpha).toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(3.5, 3.5, cssW - 7, cssH - 7);
+    }
+  }
+
+  private drawFlag(ctx: CanvasRenderingContext2D, px: number, py: number, s: number): void {
+    const cx = px + s * 0.44;
+    ctx.strokeStyle = '#f0f0ed';
+    ctx.lineWidth = Math.max(1.5, s * 0.07);
+    ctx.beginPath();
+    ctx.moveTo(cx, py + s * 0.22);
+    ctx.lineTo(cx, py + s * 0.78);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(px + s * 0.28, py + s * 0.78);
+    ctx.lineTo(px + s * 0.68, py + s * 0.78);
+    ctx.stroke();
+    ctx.fillStyle = '#ca3431';
+    ctx.beginPath();
+    ctx.moveTo(cx, py + s * 0.22);
+    ctx.lineTo(px + s * 0.78, py + s * 0.36);
+    ctx.lineTo(cx, py + s * 0.51);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private drawMine(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    s: number,
+    color: string,
+  ): void {
+    const cx = px + s / 2;
+    const cy = py + s / 2;
+    const r = Math.max(3, s * 0.22);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.2, s * 0.06);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    const spike = s * 0.33;
+    ctx.beginPath();
+    ctx.moveTo(cx - spike, cy);
+    ctx.lineTo(cx + spike, cy);
+    ctx.moveTo(cx, cy - spike);
+    ctx.lineTo(cx, cy + spike);
+    const d = spike * 0.7;
+    ctx.moveTo(cx - d, cy - d);
+    ctx.lineTo(cx + d, cy + d);
+    ctx.moveTo(cx + d, cy - d);
+    ctx.lineTo(cx - d, cy + d);
+    ctx.stroke();
+  }
+}

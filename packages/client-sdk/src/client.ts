@@ -1,0 +1,1324 @@
+import {
+  C2S_EVENTS,
+  PROTOCOL_VERSION,
+  S2C_EVENTS,
+  type AuthResponse,
+  type BoardConfig,
+  type C2SEventName,
+  type C2SPayloadMap,
+  type ClassicChaseInfo,
+  type ClickCounts,
+  type GameMode,
+  type LeaderboardResponse,
+  type MatchEndedPayload,
+  type MatchHistoryModeFilter,
+  type MatchHistoryQueueFilter,
+  type MatchPhase,
+  type MatchPlayerInfo,
+  type OpponentProgress,
+  type PlayerRoundStatus,
+  type Point,
+  type ProfileMatchesResponse,
+  type ProfileResponse,
+  type ProfileStatsScope,
+  type ProfileVisibilityResponse,
+  type PublicCellState,
+  type RecentMatchesResponse,
+  type RoomSnapshot,
+  type RoundEndedPayload,
+  type S2CMessage,
+  type SeriesLength,
+  type SeriesScores,
+  type SoloRunRecord,
+  type SoloRunsResponse,
+  type StoredReplay,
+  type UserProfile,
+  type UserSettings,
+  type UserSettingsResponse,
+} from '@minesweeper/protocol';
+import type { ClientSocket, KeyValueStorage, SocketFactory } from './transport';
+
+export interface ActiveMatchView {
+  matchId: string;
+  roundNumber: number;
+  bestOf: SeriesLength;
+  mode: GameMode;
+  isRanked: boolean;
+  roomCode: string | null;
+  boardConfig: BoardConfig;
+  startCell: Point;
+  phase: MatchPhase;
+  countdownStartMs: number;
+  playStartMs: number;
+  scores: SeriesScores;
+  players: readonly MatchPlayerInfo[];
+  noGuessFallback: boolean;
+  /** Flat row-major array of length width * height */
+  cells: PublicCellState[];
+  /** Adjacent number (0..8) for revealed cells, -1 otherwise */
+  values: Int8Array;
+  revealedSafeCount: number;
+  totalSafeCells: number;
+  flagCount: number;
+  remainingMinesEstimate: number;
+  mistakeCount: number;
+  penaltyMs: number;
+  status: PlayerRoundStatus;
+  finishedAtMs: number | null;
+  finalTimeMs: number | null;
+  clicks: ClickCounts;
+  opponent: OpponentProgress | null;
+  chase: ClassicChaseInfo | null;
+  lastRoundEnded: RoundEndedPayload | null;
+  matchEnded: MatchEndedPayload | null;
+}
+
+export type ConnectionStatus = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING';
+
+export interface ClientSnapshot {
+  connectionStatus: ConnectionStatus;
+  user: UserProfile | null;
+  token: string | null;
+  queueMode: GameMode | null;
+  queueRanked: boolean | null;
+  queueJoinedAtMs: number | null;
+  queueSize: number;
+  room: RoomSnapshot | null;
+  match: ActiveMatchView | null;
+  lastError: { code: string; message: string; atMs: number } | null;
+  serverClockOffsetMs: number;
+}
+
+export interface GameClientOptions {
+  apiBaseUrl: string;
+  wsBaseUrl: string;
+  socketFactory: SocketFactory;
+  storage: KeyValueStorage;
+  fetchImpl?: typeof fetch;
+  storageKeyPrefix?: string;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
+  stableConnectionMs?: number;
+}
+
+interface PendingOptimisticFlag {
+  seq: number;
+  x: number;
+  y: number;
+  idx: number;
+  flagged: boolean;
+}
+
+const DEFAULT_CLICKS: ClickCounts = { left: 0, right: 0, chord: 0, wasted: 0 };
+
+export class GameClient {
+  private readonly apiBaseUrl: string;
+  private readonly wsBaseUrl: string;
+  private readonly socketFactory: SocketFactory;
+  private readonly storage: KeyValueStorage;
+  private readonly fetchImpl: typeof fetch;
+  private readonly tokenKey: string;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly reconnectMaxDelayMs: number;
+  private readonly stableConnectionMs: number;
+
+  private socket: ClientSocket | null = null;
+  private socketGeneration = 0;
+  private listeners = new Set<(snap: ClientSnapshot) => void>();
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private stableTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectAttempts = 0;
+  private manualDisconnect = false;
+  private nextSeq = 1;
+  private pendingFlags = new Map<number, PendingOptimisticFlag>();
+  private readonly recentlyEndedMatchIds = new Set<string>();
+
+  private state: ClientSnapshot = {
+    connectionStatus: 'DISCONNECTED',
+    user: null,
+    token: null,
+    queueMode: null,
+    queueRanked: null,
+    queueJoinedAtMs: null,
+    queueSize: 0,
+    room: null,
+    match: null,
+    lastError: null,
+    serverClockOffsetMs: 0,
+  };
+
+  constructor(options: GameClientOptions) {
+    this.apiBaseUrl = options.apiBaseUrl.replace(/\/+$/, '');
+    this.wsBaseUrl = options.wsBaseUrl.replace(/\/+$/, '');
+    this.socketFactory = options.socketFactory;
+    this.storage = options.storage;
+    this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
+    this.tokenKey = `${options.storageKeyPrefix ?? 'ms_comp'}_token`;
+    this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 400;
+    this.reconnectMaxDelayMs = options.reconnectMaxDelayMs ?? 8000;
+    this.stableConnectionMs = options.stableConnectionMs ?? 3000;
+  }
+
+  getSnapshot(): ClientSnapshot {
+    return this.state;
+  }
+
+  subscribe(listener: (snap: ClientSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.state);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      listener(this.state);
+    }
+  }
+
+  private setError(code: string, message: string): void {
+    this.state = { ...this.state, lastError: { code, message, atMs: Date.now() } };
+    this.emit();
+  }
+
+  clearError(): void {
+    if (!this.state.lastError) return;
+    this.state = { ...this.state, lastError: null };
+    this.emit();
+  }
+
+  getServerNowMs(): number {
+    return Date.now() + this.state.serverClockOffsetMs;
+  }
+
+  getSelfElapsedMs(): number {
+    const m = this.state.match;
+    if (!m) return 0;
+    if (m.phase === 'COUNTDOWN') return 0;
+    if (m.finishedAtMs !== null) return m.finishedAtMs;
+    if (m.phase === 'ENDED' || m.phase === 'INTERMISSION') {
+      return m.lastRoundEnded?.stats.find((s) => s.userId === this.state.user?.userId)?.elapsedMs ?? 0;
+    }
+    return Math.max(0, this.getServerNowMs() - m.playStartMs);
+  }
+
+  // ---- Auth HTTP Helpers ----
+
+  async restoreSession(): Promise<boolean> {
+    const token = this.storage.getItem(this.tokenKey);
+    if (!token) return false;
+    try {
+      const res = await this.fetchImpl(`${this.apiBaseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        this.storage.removeItem(this.tokenKey);
+        return false;
+      }
+      const data = (await res.json()) as { user: UserProfile };
+      this.state = { ...this.state, token, user: data.user };
+      this.emit();
+      this.connectSocket();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async loginAsGuest(displayName?: string): Promise<UserProfile> {
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/auth/guest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(displayName ? { displayName } : {}),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message ?? 'Guest login failed');
+    }
+    this.applyAuth(data as AuthResponse);
+    return (data as AuthResponse).user;
+  }
+
+  async register(username: string, password: string): Promise<UserProfile> {
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message ?? 'Registration failed');
+    }
+    this.applyAuth(data as AuthResponse);
+    return (data as AuthResponse).user;
+  }
+
+  async login(username: string, password: string): Promise<UserProfile> {
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message ?? 'Login failed');
+    }
+    this.applyAuth(data as AuthResponse);
+    return (data as AuthResponse).user;
+  }
+
+  async refreshProfile(): Promise<void> {
+    if (!this.state.token) return;
+    try {
+      const res = await this.fetchImpl(`${this.apiBaseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${this.state.token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { user: UserProfile };
+      this.state = { ...this.state, user: data.user };
+      this.emit();
+    } catch {
+      // ignore transient network errors
+    }
+  }
+
+  private markMatchEnded(matchId: string): void {
+    this.recentlyEndedMatchIds.delete(matchId);
+    this.recentlyEndedMatchIds.add(matchId);
+    while (this.recentlyEndedMatchIds.size > 20) {
+      const oldest = this.recentlyEndedMatchIds.values().next().value;
+      if (oldest === undefined) break;
+      this.recentlyEndedMatchIds.delete(oldest);
+    }
+  }
+
+  private isMatchFinishedView(m: ActiveMatchView | null): boolean {
+    if (!m) return false;
+    return (
+      m.phase === 'ENDED' ||
+      m.phase === 'INTERMISSION' ||
+      m.lastRoundEnded !== null ||
+      m.matchEnded !== null ||
+      this.recentlyEndedMatchIds.has(m.matchId)
+    );
+  }
+
+  logout(): void {
+    this.storage.removeItem(this.tokenKey);
+    this.disconnect();
+    this.pendingFlags.clear();
+    this.recentlyEndedMatchIds.clear();
+    this.state = {
+      ...this.state,
+      token: null,
+      user: null,
+      queueMode: null,
+      queueRanked: null,
+      queueJoinedAtMs: null,
+      queueSize: 0,
+      room: null,
+      match: null,
+      connectionStatus: 'DISCONNECTED',
+    };
+    this.emit();
+  }
+
+  private applyAuth(auth: AuthResponse): void {
+    this.storage.setItem(this.tokenKey, auth.token);
+    this.state = { ...this.state, token: auth.token, user: auth.user, lastError: null };
+    this.emit();
+    this.connectSocket();
+  }
+
+  // ---- REST Data Queries ----
+
+  async fetchLeaderboard(mode: GameMode): Promise<LeaderboardResponse> {
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/leaderboard?mode=${encodeURIComponent(mode)}`);
+    if (!res.ok) throw new Error('Failed to load leaderboard');
+    return (await res.json()) as LeaderboardResponse;
+  }
+
+  async fetchRecentMatches(limit = 20): Promise<RecentMatchesResponse> {
+    if (!this.state.token) {
+      return { matches: [] };
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/matches/recent?limit=${limit}`, {
+      headers: { Authorization: `Bearer ${this.state.token}` },
+    });
+    if (!res.ok) throw new Error('Failed to load recent matches');
+    return (await res.json()) as RecentMatchesResponse;
+  }
+
+  async fetchReplay(replayId: string): Promise<StoredReplay> {
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/replays/${encodeURIComponent(replayId)}`);
+    if (!res.ok) throw new Error('Replay not found');
+    return (await res.json()) as StoredReplay;
+  }
+
+  async fetchProfile(
+    usernameOrId: string,
+    scope: ProfileStatsScope = 'both',
+  ): Promise<ProfileResponse> {
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const res = await this.fetchImpl(
+      `${this.apiBaseUrl}/api/profile/${encodeURIComponent(usernameOrId)}?scope=${encodeURIComponent(scope)}`,
+      { headers },
+    );
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Profile not found');
+    }
+    return (await res.json()) as ProfileResponse;
+  }
+
+  async fetchProfileMatches(
+    usernameOrId: string,
+    opts?: {
+      queue?: MatchHistoryQueueFilter;
+      mode?: MatchHistoryModeFilter;
+      limit?: number;
+    },
+  ): Promise<ProfileMatchesResponse> {
+    const params = new URLSearchParams();
+    params.set('queue', opts?.queue ?? 'all');
+    params.set('mode', opts?.mode === 'no_guess' ? 'no-guess' : (opts?.mode ?? 'all'));
+    params.set('limit', String(opts?.limit ?? 50));
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const res = await this.fetchImpl(
+      `${this.apiBaseUrl}/api/profile/${encodeURIComponent(usernameOrId)}/matches?${params.toString()}`,
+      { headers },
+    );
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Failed to load match history');
+    }
+    return (await res.json()) as ProfileMatchesResponse;
+  }
+
+  async updateProfileVisibility(isProfilePublic: boolean): Promise<ProfileVisibilityResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/profile/visibility`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify({ isProfilePublic }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to update visibility');
+    }
+    const typed = data as ProfileVisibilityResponse;
+    this.state = { ...this.state, user: typed.user };
+    this.emit();
+    return typed;
+  }
+
+  async fetchSettings(): Promise<UserSettingsResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/settings`, {
+      headers: { Authorization: `Bearer ${this.state.token}` },
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to load settings');
+    }
+    return data as UserSettingsResponse;
+  }
+
+  async updateSettings(
+    patch: Partial<UserSettings>,
+  ): Promise<{ settings: UserSettings; user?: UserProfile }> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to update settings');
+    }
+    const typed = data as { settings: UserSettings; user?: UserProfile };
+    if (typed.user) {
+      this.state = { ...this.state, user: typed.user };
+      this.emit();
+    }
+    return typed;
+  }
+
+  async fetchSoloRuns(): Promise<SoloRunsResponse> {
+    if (!this.state.token) {
+      return { runs: [] };
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/solo/runs`, {
+      headers: { Authorization: `Bearer ${this.state.token}` },
+    });
+    if (!res.ok) throw new Error('Failed to load solo runs');
+    return (await res.json()) as SoloRunsResponse;
+  }
+
+  async saveSoloRun(run: SoloRunRecord): Promise<SoloRunRecord> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/solo/runs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify(run),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to save solo run');
+    }
+    return (data as { run: SoloRunRecord }).run;
+  }
+
+  async deleteSoloRun(runId: string): Promise<void> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/solo/runs/${encodeURIComponent(runId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${this.state.token}` },
+    });
+    if (!res.ok) throw new Error('Failed to delete solo run');
+  }
+
+  // ---- Socket Lifecycle ----
+
+  connectSocket(): void {
+    if (!this.state.token) return;
+    this.manualDisconnect = false;
+    this.clearReconnectTimer();
+    this.clearStableTimer();
+    this.stopPingLoop();
+
+    const gen = ++this.socketGeneration;
+    const prev = this.socket;
+    this.socket = null;
+    prev?.close(1000, 'Superseded by new connection');
+
+    this.state = {
+      ...this.state,
+      connectionStatus: this.reconnectAttempts > 0 ? 'RECONNECTING' : 'CONNECTING',
+    };
+    this.emit();
+
+    const socket = this.socketFactory(this.wsBaseUrl, {
+      onOpen: () => {
+        if (gen !== this.socketGeneration) return;
+        this.socket = socket;
+        this.send(C2S_EVENTS.AUTH_HELLO, {
+          token: this.state.token!,
+          protocolVersion: PROTOCOL_VERSION,
+        });
+        this.send(C2S_EVENTS.PING, { clientTimeMs: Date.now() });
+        this.startPingLoop();
+      },
+      onMessage: (raw) => {
+        if (gen !== this.socketGeneration) return;
+        this.handleRawMessage(raw);
+      },
+      onClose: (code) => {
+        if (gen !== this.socketGeneration) return;
+        this.socket = null;
+        this.stopPingLoop();
+        this.clearStableTimer();
+        if (this.manualDisconnect || !this.state.token) {
+          this.state = { ...this.state, connectionStatus: 'DISCONNECTED' };
+          this.emit();
+          return;
+        }
+        if (code === 4001) {
+          this.clearReconnectTimer();
+          this.reconnectAttempts = 0;
+          this.state = {
+            ...this.state,
+            connectionStatus: 'DISCONNECTED',
+            lastError: {
+              code: 'SESSION_REPLACED',
+              message:
+                'Connected in another tab or window. Click Reconnect to take over here, or Logout to use a separate guest.',
+              atMs: Date.now(),
+            },
+          };
+          this.emit();
+          return;
+        }
+        this.scheduleReconnect();
+      },
+      onError: () => {
+        if (gen !== this.socketGeneration) return;
+        // Close event drives reconnection.
+      },
+    });
+    if (gen === this.socketGeneration) {
+      this.socket = socket;
+    }
+  }
+
+  disconnect(): void {
+    this.manualDisconnect = true;
+    this.socketGeneration++;
+    this.clearReconnectTimer();
+    this.clearStableTimer();
+    this.stopPingLoop();
+    const prev = this.socket;
+    this.socket = null;
+    prev?.close(1000, 'Client disconnect');
+    this.state = { ...this.state, connectionStatus: 'DISCONNECTED' };
+    this.emit();
+  }
+
+  private scheduleReconnect(): void {
+    this.clearReconnectTimer();
+    const delay = Math.min(
+      this.reconnectMaxDelayMs,
+      Math.round(this.reconnectBaseDelayMs * Math.pow(1.7, this.reconnectAttempts)),
+    );
+    this.reconnectAttempts++;
+    this.state = { ...this.state, connectionStatus: 'RECONNECTING' };
+    this.emit();
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connectSocket();
+    }, delay);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleStableReset(gen: number): void {
+    this.clearStableTimer();
+    this.stableTimer = setTimeout(() => {
+      this.stableTimer = null;
+      if (gen === this.socketGeneration && this.state.connectionStatus === 'CONNECTED') {
+        this.reconnectAttempts = 0;
+      }
+    }, this.stableConnectionMs);
+  }
+
+  private clearStableTimer(): void {
+    if (this.stableTimer) {
+      clearTimeout(this.stableTimer);
+      this.stableTimer = null;
+    }
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.pingTimer = setInterval(() => {
+      if (this.socket?.isOpen) {
+        this.send(C2S_EVENTS.PING, { clientTimeMs: Date.now() });
+      }
+    }, 5000);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private send<E extends C2SEventName>(event: E, payload: C2SPayloadMap[E]): void {
+    if (!this.socket?.isOpen) return;
+    this.socket.send(JSON.stringify({ event, payload }));
+  }
+
+  // ---- High-Level Actions ----
+
+  joinQueue(mode: GameMode, ranked = true): void {
+    this.send(C2S_EVENTS.QUEUE_JOIN, { mode, ranked });
+  }
+
+  leaveQueue(): void {
+    this.send(C2S_EVENTS.QUEUE_LEAVE, {});
+  }
+
+  createRoom(config?: { mode?: GameMode; boardConfig?: BoardConfig; bestOf?: SeriesLength }): void {
+    this.send(C2S_EVENTS.ROOM_CREATE, config ?? {});
+  }
+
+  joinRoom(roomCode: string): void {
+    this.send(C2S_EVENTS.ROOM_JOIN, { roomCode: roomCode.trim().toUpperCase() });
+  }
+
+  leaveRoom(): void {
+    this.send(C2S_EVENTS.ROOM_LEAVE, {});
+    this.state = { ...this.state, room: null };
+    this.emit();
+  }
+
+  updateRoomConfig(config: { mode?: GameMode; boardConfig?: BoardConfig; bestOf?: SeriesLength }): void {
+    this.send(C2S_EVENTS.ROOM_UPDATE_CONFIG, config);
+  }
+
+  setRoomReady(ready: boolean): void {
+    this.send(C2S_EVENTS.ROOM_READY, { ready });
+  }
+
+  startRoomMatch(): void {
+    this.send(C2S_EVENTS.ROOM_START, {});
+  }
+
+  rematchRoom(): void {
+    this.send(C2S_EVENTS.ROOM_REMATCH, {});
+  }
+
+  clearMatchView(): void {
+    this.pendingFlags.clear();
+    this.state = { ...this.state, match: null };
+    this.emit();
+  }
+
+  /** Strictly server-validated — NO optimistic reveal. */
+  revealCell(x: number, y: number): void {
+    const m = this.state.match;
+    if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) return;
+    const seq = this.nextSeq++;
+    this.send(C2S_EVENTS.GAME_REVEAL, {
+      matchId: m.matchId,
+      roundNumber: m.roundNumber,
+      x,
+      y,
+      seq,
+    });
+  }
+
+  /** Strictly server-validated — NO optimistic chord. */
+  chordCell(x: number, y: number): void {
+    const m = this.state.match;
+    if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) return;
+    const seq = this.nextSeq++;
+    this.send(C2S_EVENTS.GAME_CHORD, {
+      matchId: m.matchId,
+      roundNumber: m.roundNumber,
+      x,
+      y,
+      seq,
+    });
+  }
+
+  /** Optimistic flag toggle with server reconciliation via board.delta / flag.reconcile. */
+  toggleFlag(x: number, y: number): void {
+    const m = this.state.match;
+    if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) return;
+    if (x < 0 || y < 0 || x >= m.boardConfig.width || y >= m.boardConfig.height) return;
+    const idx = y * m.boardConfig.width + x;
+    const current = m.cells[idx];
+    if (current !== 'hidden' && current !== 'flagged') return;
+
+    const nextFlagged = current !== 'flagged';
+    const seq = this.nextSeq++;
+    this.pendingFlags.set(seq, { seq, x, y, idx, flagged: nextFlagged });
+
+    const nextCells = m.cells.slice();
+    nextCells[idx] = nextFlagged ? 'flagged' : 'hidden';
+    const flagCount = m.flagCount + (nextFlagged ? 1 : -1);
+    const remainingMinesEstimate = m.remainingMinesEstimate + (nextFlagged ? -1 : 1);
+
+    this.state = {
+      ...this.state,
+      match: {
+        ...m,
+        cells: nextCells,
+        flagCount,
+        remainingMinesEstimate,
+      },
+    };
+    this.emit();
+
+    this.send(C2S_EVENTS.GAME_FLAG, {
+      matchId: m.matchId,
+      roundNumber: m.roundNumber,
+      x,
+      y,
+      flagged: nextFlagged,
+      seq,
+    });
+  }
+
+  forfeitMatch(): void {
+    const m = this.state.match;
+    if (!m || m.matchEnded !== null || m.phase === 'ENDED' || m.phase === 'INTERMISSION') return;
+    this.send(C2S_EVENTS.GAME_FORFEIT, { matchId: m.matchId });
+  }
+
+  readyNextRound(): void {
+    const m = this.state.match;
+    if (!m || m.phase !== 'INTERMISSION' || m.matchEnded !== null) return;
+    this.send(C2S_EVENTS.ROUND_NEXT, { matchId: m.matchId, roundNumber: m.roundNumber });
+  }
+
+  // ---- Incoming Message Handler ----
+
+  private handleRawMessage(raw: string): void {
+    let msg: S2CMessage;
+    try {
+      msg = JSON.parse(raw) as S2CMessage;
+    } catch {
+      return;
+    }
+
+    switch (msg.event) {
+      case S2C_EVENTS.AUTH_OK: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.AUTH_OK>['payload'];
+        this.clearReconnectTimer();
+        this.scheduleStableReset(this.socketGeneration);
+        const clearReplaced = this.state.lastError?.code === 'SESSION_REPLACED';
+        this.state = {
+          ...this.state,
+          connectionStatus: 'CONNECTED',
+          user: p.user,
+          queueMode: p.queueMode,
+          queueRanked: p.queueRanked ?? null,
+          serverClockOffsetMs: p.serverNowMs - Date.now(),
+          ...(clearReplaced ? { lastError: null } : {}),
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.PONG: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.PONG>['payload'];
+        const now = Date.now();
+        const rtt = Math.max(0, now - p.clientTimeMs);
+        const offset = p.serverNowMs - (p.clientTimeMs + rtt / 2);
+        this.state = { ...this.state, serverClockOffsetMs: Math.round(offset) };
+        return;
+      }
+
+      case S2C_EVENTS.ERROR: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ERROR>['payload'];
+        const isGameplayEvent =
+          p.event === C2S_EVENTS.GAME_REVEAL ||
+          p.event === C2S_EVENTS.GAME_FLAG ||
+          p.event === C2S_EVENTS.GAME_CHORD ||
+          p.event === C2S_EVENTS.GAME_FORFEIT ||
+          p.event === C2S_EVENTS.ROUND_NEXT;
+        const finishedView = this.isMatchFinishedView(this.state.match);
+        if (isGameplayEvent) {
+          if (
+            (p.code === 'MATCH_ALREADY_ENDED' || p.code === 'PLAYER_NOT_PLAYING') &&
+            (finishedView || this.recentlyEndedMatchIds.size > 0)
+          ) {
+            return;
+          }
+          if (p.code === 'MATCH_NOT_FOUND' && finishedView) {
+            return;
+          }
+        }
+        this.setError(p.code, p.message);
+        return;
+      }
+
+      case S2C_EVENTS.QUEUE_STATUS: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.QUEUE_STATUS>['payload'];
+        this.state = {
+          ...this.state,
+          queueMode: p.mode,
+          queueRanked: p.isRanked ?? null,
+          queueJoinedAtMs: p.joinedAtMs,
+          queueSize: p.queueSize,
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.ROOM_STATE: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROOM_STATE>['payload'];
+        this.state = { ...this.state, room: p.room };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.ROOM_CLOSED: {
+        this.state = { ...this.state, room: null };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.MATCH_FOUND: {
+        this.state = {
+          ...this.state,
+          queueMode: null,
+          queueRanked: null,
+          queueJoinedAtMs: null,
+          queueSize: 0,
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.MATCH_COUNTDOWN: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_COUNTDOWN>['payload'];
+        this.pendingFlags.clear();
+        const total = p.boardConfig.width * p.boardConfig.height;
+        const myId = this.state.user?.userId;
+        const oppInfo = p.players.find((pl) => pl.userId !== myId) ?? null;
+        this.state = {
+          ...this.state,
+          lastError: null,
+          serverClockOffsetMs: p.serverNowMs - Date.now(),
+          match: {
+            matchId: p.matchId,
+            roundNumber: p.roundNumber,
+            bestOf: p.bestOf,
+            mode: p.mode,
+            isRanked: p.isRanked,
+            roomCode: this.state.room?.roomCode ?? null,
+            boardConfig: p.boardConfig,
+            startCell: p.startCell,
+            phase: 'COUNTDOWN',
+            countdownStartMs: p.countdownStartMs,
+            playStartMs: p.playStartMs,
+            scores: p.scores,
+            players: p.players,
+            noGuessFallback: p.noGuessFallback,
+            cells: new Array<PublicCellState>(total).fill('hidden'),
+            values: new Int8Array(total).fill(-1),
+            revealedSafeCount: 0,
+            totalSafeCells: total - p.boardConfig.mines,
+            flagCount: 0,
+            remainingMinesEstimate: p.boardConfig.mines,
+            mistakeCount: 0,
+            penaltyMs: 0,
+            status: 'PLAYING',
+            finishedAtMs: null,
+            finalTimeMs: null,
+            clicks: { ...DEFAULT_CLICKS },
+            opponent: oppInfo
+              ? {
+                  userId: oppInfo.userId,
+                  percentCleared: 0,
+                  revealedSafeCount: 0,
+                  totalSafeCells: total - p.boardConfig.mines,
+                  remainingMinesEstimate: p.boardConfig.mines,
+                  flagCount: 0,
+                  clicks: { ...DEFAULT_CLICKS },
+                  mistakeCount: 0,
+                  penaltyMs: 0,
+                  status: 'PLAYING',
+                  finishedAtMs: null,
+                  finalTimeMs: null,
+                  connected: oppInfo.connected,
+                }
+              : null,
+            chase: null,
+            lastRoundEnded: null,
+            matchEnded: null,
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.MATCH_STARTED: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_STARTED>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId || m.roundNumber !== p.roundNumber) return;
+
+        const nextCells = m.cells.slice();
+        const nextValues = new Int8Array(m.values);
+        for (const d of p.initialDeltas) {
+          const idx = d.y * m.boardConfig.width + d.x;
+          if (d.state === 'revealed') {
+            nextCells[idx] = 'revealed';
+            nextValues[idx] = d.value ?? 0;
+          }
+        }
+        this.state = {
+          ...this.state,
+          serverClockOffsetMs: p.serverNowMs - Date.now(),
+          match: {
+            ...m,
+            phase: 'ACTIVE',
+            playStartMs: p.playStartMs,
+            cells: nextCells,
+            values: nextValues,
+            revealedSafeCount: p.revealedSafeCount,
+            totalSafeCells: p.totalSafeCells,
+            remainingMinesEstimate: p.remainingMinesEstimate,
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.BOARD_DELTA: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.BOARD_DELTA>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId || m.roundNumber !== p.roundNumber) return;
+
+        if (p.ackSeq !== undefined) {
+          this.pendingFlags.delete(p.ackSeq);
+        }
+
+        const nextCells = m.cells.slice();
+        const nextValues = new Int8Array(m.values);
+        const touched = new Set<number>();
+        for (const d of p.deltas) {
+          const idx = d.y * m.boardConfig.width + d.x;
+          touched.add(idx);
+          if (d.state === 'revealed') {
+            nextCells[idx] = 'revealed';
+            nextValues[idx] = d.value ?? 0;
+          } else if (d.state === 'mine_hit') {
+            nextCells[idx] = 'mine_hit';
+            nextValues[idx] = -1;
+          } else if (d.state === 'flagged') {
+            nextCells[idx] = 'flagged';
+          } else if (d.state === 'unflagged') {
+            nextCells[idx] = 'hidden';
+          }
+        }
+
+        // Drop pending optimistic flags on cells that became revealed or exploded.
+        let flagCount = p.flagCount;
+        let remainingMinesEstimate = p.remainingMinesEstimate;
+        for (const [seq, pending] of this.pendingFlags.entries()) {
+          if (touched.has(pending.idx) && (nextCells[pending.idx] === 'revealed' || nextCells[pending.idx] === 'mine_hit')) {
+            this.pendingFlags.delete(seq);
+          } else if (p.ackSeq !== undefined && seq <= p.ackSeq) {
+            this.pendingFlags.delete(seq);
+          } else if (nextCells[pending.idx] === 'hidden' || nextCells[pending.idx] === 'flagged') {
+            // Re-apply still-in-flight newer optimistic flag on top of authoritative snapshot.
+            const want: PublicCellState = pending.flagged ? 'flagged' : 'hidden';
+            if (nextCells[pending.idx] !== want) {
+              nextCells[pending.idx] = want;
+              flagCount += pending.flagged ? 1 : -1;
+              remainingMinesEstimate += pending.flagged ? -1 : 1;
+            }
+          }
+        }
+
+        this.state = {
+          ...this.state,
+          match: {
+            ...m,
+            cells: nextCells,
+            values: nextValues,
+            revealedSafeCount: p.revealedSafeCount,
+            totalSafeCells: p.totalSafeCells,
+            flagCount,
+            remainingMinesEstimate,
+            mistakeCount: p.mistakeCount,
+            penaltyMs: p.penaltyMs,
+            status: p.status,
+            finishedAtMs: p.finishedAtMs,
+            finalTimeMs: p.finalTimeMs,
+            clicks: p.clicks,
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.FLAG_RECONCILE: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.FLAG_RECONCILE>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId || m.roundNumber !== p.roundNumber) return;
+
+        if (p.ackSeq !== undefined) {
+          this.pendingFlags.delete(p.ackSeq);
+        }
+        const nextCells = m.cells.slice();
+        const idx = p.y * m.boardConfig.width + p.x;
+        nextCells[idx] = p.state;
+
+        let flagCount = p.flagCount;
+        let remainingMinesEstimate = p.remainingMinesEstimate;
+        for (const pending of this.pendingFlags.values()) {
+          if (pending.idx === idx && (p.state === 'revealed' || p.state === 'mine_hit')) {
+            this.pendingFlags.delete(pending.seq);
+            continue;
+          }
+          const want: PublicCellState = pending.flagged ? 'flagged' : 'hidden';
+          if (nextCells[pending.idx] !== want && (nextCells[pending.idx] === 'hidden' || nextCells[pending.idx] === 'flagged')) {
+            nextCells[pending.idx] = want;
+            flagCount += pending.flagged ? 1 : -1;
+            remainingMinesEstimate += pending.flagged ? -1 : 1;
+          }
+        }
+
+        this.state = {
+          ...this.state,
+          match: { ...m, cells: nextCells, flagCount, remainingMinesEstimate },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.OPPONENT_PROGRESS: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.OPPONENT_PROGRESS>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId || m.roundNumber !== p.roundNumber) return;
+        this.state = {
+          ...this.state,
+          match: {
+            ...m,
+            opponent: {
+              userId: p.userId,
+              percentCleared: p.percentCleared,
+              revealedSafeCount: p.revealedSafeCount,
+              totalSafeCells: p.totalSafeCells,
+              remainingMinesEstimate: p.remainingMinesEstimate,
+              flagCount: p.flagCount,
+              clicks: p.clicks,
+              mistakeCount: p.mistakeCount,
+              penaltyMs: p.penaltyMs,
+              status: p.status,
+              finishedAtMs: p.finishedAtMs,
+              finalTimeMs: p.finalTimeMs,
+              connected: p.connected,
+            },
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.OPPONENT_CONNECTION: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.OPPONENT_CONNECTION>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId) return;
+        const players = m.players.map((pl) =>
+          pl.userId === p.userId ? { ...pl, connected: p.connected } : pl,
+        );
+        const opponent =
+          m.opponent && m.opponent.userId === p.userId
+            ? { ...m.opponent, connected: p.connected }
+            : m.opponent;
+        this.state = { ...this.state, match: { ...m, players, opponent } };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.CLASSIC_CHASE: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.CLASSIC_CHASE>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId || m.roundNumber !== p.roundNumber) return;
+        this.state = {
+          ...this.state,
+          match: {
+            ...m,
+            chase: {
+              leaderUserId: p.leaderUserId,
+              leaderFinalTimeMs: p.leaderFinalTimeMs,
+              chasingUserId: p.chasingUserId,
+              deadlineMs: p.deadlineMs,
+              chasingMistakeCount: p.chasingMistakeCount,
+              chasingPenaltyMs: p.chasingPenaltyMs,
+            },
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.BOARD_SYNC: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.BOARD_SYNC>['payload'];
+        this.pendingFlags.clear();
+        const total = p.boardConfig.width * p.boardConfig.height;
+        const cells = new Array<PublicCellState>(total).fill('hidden');
+        const values = new Int8Array(total).fill(-1);
+        for (const c of p.self.cells) {
+          const idx = c.y * p.boardConfig.width + c.x;
+          cells[idx] = c.state;
+          if (c.state === 'revealed') values[idx] = c.value ?? 0;
+        }
+        this.state = {
+          ...this.state,
+          lastError: null,
+          serverClockOffsetMs: p.serverNowMs - Date.now(),
+          match: {
+            matchId: p.matchId,
+            roundNumber: p.roundNumber,
+            bestOf: p.bestOf,
+            mode: p.mode,
+            isRanked: p.isRanked,
+            roomCode: p.roomCode,
+            boardConfig: p.boardConfig,
+            startCell: p.startCell,
+            phase: p.phase,
+            countdownStartMs: p.countdownStartMs,
+            playStartMs: p.playStartMs,
+            scores: p.scores,
+            players: p.players,
+            noGuessFallback: p.noGuessFallback,
+            cells,
+            values,
+            revealedSafeCount: p.self.revealedSafeCount,
+            totalSafeCells: p.self.totalSafeCells,
+            flagCount: p.self.flagCount,
+            remainingMinesEstimate: p.self.remainingMinesEstimate,
+            mistakeCount: p.self.mistakeCount,
+            penaltyMs: p.self.penaltyMs,
+            status: p.self.status,
+            finishedAtMs: p.self.finishedAtMs,
+            finalTimeMs: p.self.finalTimeMs,
+            clicks: p.self.clicks,
+            opponent: p.opponent,
+            chase: p.chase,
+            lastRoundEnded: null,
+            matchEnded: null,
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.ROUND_ENDED: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROUND_ENDED>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId) return;
+        this.pendingFlags.clear();
+        if (p.seriesComplete) {
+          this.markMatchEnded(m.matchId);
+        }
+        const myId = this.state.user?.userId;
+        const myStats = p.stats.find((s) => s.userId === myId);
+        const oppStats = p.stats.find((s) => s.userId !== myId);
+
+        const nextStatus: PlayerRoundStatus =
+          myStats?.status ?? (p.winnerUserId === myId ? 'WON' : 'ENDED');
+
+        let nextOpponent = m.opponent;
+        if (oppStats) {
+          const totalSafe = Math.max(1, oppStats.totalSafeCells);
+          const explodedEst =
+            oppStats.status === 'LOST_MINE'
+              ? Math.max(1, oppStats.mistakeCount)
+              : oppStats.mistakeCount;
+          const remainingEst =
+            m.opponent &&
+            m.opponent.revealedSafeCount === oppStats.revealedSafeCount &&
+            m.opponent.flagCount === oppStats.flagCount &&
+            m.opponent.status === oppStats.status
+              ? m.opponent.remainingMinesEstimate
+              : Math.max(0, m.boardConfig.mines - oppStats.flagCount - explodedEst);
+          nextOpponent = {
+            userId: oppStats.userId,
+            percentCleared: Number(((oppStats.revealedSafeCount / totalSafe) * 100).toFixed(1)),
+            revealedSafeCount: oppStats.revealedSafeCount,
+            totalSafeCells: oppStats.totalSafeCells,
+            remainingMinesEstimate: remainingEst,
+            flagCount: oppStats.flagCount,
+            clicks: { ...oppStats.clicks },
+            mistakeCount: oppStats.mistakeCount,
+            penaltyMs: oppStats.penaltyMs,
+            status: oppStats.status,
+            finishedAtMs: oppStats.elapsedMs,
+            finalTimeMs: oppStats.finalTimeMs,
+            connected: m.opponent?.connected ?? true,
+          };
+        }
+
+        this.state = {
+          ...this.state,
+          match: {
+            ...m,
+            phase: p.seriesComplete ? 'ENDED' : 'INTERMISSION',
+            status: nextStatus,
+            finishedAtMs: myStats ? myStats.elapsedMs : m.finishedAtMs,
+            finalTimeMs: myStats ? myStats.finalTimeMs : m.finalTimeMs,
+            revealedSafeCount: myStats ? myStats.revealedSafeCount : m.revealedSafeCount,
+            flagCount: myStats ? myStats.flagCount : m.flagCount,
+            mistakeCount: myStats ? myStats.mistakeCount : m.mistakeCount,
+            penaltyMs: myStats ? myStats.penaltyMs : m.penaltyMs,
+            clicks: myStats ? { ...myStats.clicks } : m.clicks,
+            opponent: nextOpponent,
+            scores: p.scores,
+            chase: null,
+            lastRoundEnded: p,
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.MATCH_ENDED: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_ENDED>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId) return;
+        this.markMatchEnded(m.matchId);
+
+        const eloByUser = new Map(p.eloChanges.map((ec) => [ec.userId, ec]));
+        const nextPlayers = p.isRanked
+          ? m.players.map((pl) => {
+              const ec = eloByUser.get(pl.userId);
+              return ec ? { ...pl, elo: ec.after } : pl;
+            })
+          : m.players;
+
+        let nextUser = this.state.user;
+        if (nextUser && !nextUser.isGuest && p.isRanked) {
+          const myElo = eloByUser.get(nextUser.userId);
+          if (myElo) {
+            const won = p.winnerUserId === nextUser.userId;
+            const draw = p.winnerUserId === null;
+            const lost = !won && !draw;
+            nextUser =
+              myElo.pool === 'no_guess'
+                ? {
+                    ...nextUser,
+                    noGuessElo: myElo.after,
+                    noGuessWins: (nextUser.noGuessWins ?? 0) + (won ? 1 : 0),
+                    noGuessLosses: (nextUser.noGuessLosses ?? 0) + (lost ? 1 : 0),
+                    noGuessDraws: (nextUser.noGuessDraws ?? 0) + (draw ? 1 : 0),
+                  }
+                : {
+                    ...nextUser,
+                    classicElo: myElo.after,
+                    classicWins: (nextUser.classicWins ?? 0) + (won ? 1 : 0),
+                    classicLosses: (nextUser.classicLosses ?? 0) + (lost ? 1 : 0),
+                    classicDraws: (nextUser.classicDraws ?? 0) + (draw ? 1 : 0),
+                  };
+          }
+        }
+
+        this.state = {
+          ...this.state,
+          user: nextUser,
+          match: {
+            ...m,
+            phase: 'ENDED',
+            players: nextPlayers,
+            scores: p.finalScores,
+            matchEnded: p,
+          },
+        };
+        this.emit();
+        void this.refreshProfile();
+        return;
+      }
+    }
+  }
+}

@@ -1,0 +1,193 @@
+import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import { escapeHtml } from './format';
+
+export class AuthBarController {
+  private modalMode: 'login' | 'register' | null = null;
+  private modalError = '';
+  private modalBusy = false;
+
+  constructor(
+    private readonly client: GameClient,
+    private readonly onHome: () => void,
+    private readonly onRerender: () => void,
+    private readonly _isAnimationsEnabled: () => boolean,
+    private readonly _onToggleAnimations: () => void,
+    private readonly _onLogout?: () => void,
+    private readonly onOpenProfile?: () => void,
+    private readonly isViewingOwnProfile?: () => boolean,
+    private readonly onOpenSettings?: () => void,
+    private readonly isViewingSettings?: () => boolean,
+  ) {}
+
+  openModal(mode: 'login' | 'register'): void {
+    this.modalMode = mode;
+    this.modalError = '';
+    this.onRerender();
+  }
+
+  closeModal(): void {
+    this.modalMode = null;
+    this.modalError = '';
+    this.onRerender();
+  }
+
+  getRenderKey(snap: ClientSnapshot): string {
+    return [
+      snap.user?.userId ?? '',
+      snap.user?.username ?? '',
+      snap.user?.isGuest ? '1' : '0',
+      snap.connectionStatus,
+      this.isViewingSettings?.() ? '1' : '0',
+      this.isViewingOwnProfile?.() ? '1' : '0',
+      this.modalMode ?? '',
+      this.modalError,
+      this.modalBusy ? '1' : '0',
+    ].join('|');
+  }
+
+  render(snap: ClientSnapshot): string {
+    const connClass =
+      snap.connectionStatus === 'CONNECTED'
+        ? 'online'
+        : snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING'
+          ? 'reconnecting'
+          : 'offline';
+    const connLabel =
+      snap.connectionStatus === 'CONNECTED'
+        ? 'Live'
+        : snap.connectionStatus === 'RECONNECTING'
+          ? 'Reconnecting'
+          : snap.connectionStatus === 'CONNECTING'
+            ? 'Connecting'
+            : 'Offline';
+
+    const userHtml = snap.user
+      ? snap.user.isGuest
+        ? `<span class="pill">${escapeHtml(snap.user.username)} <span class="muted">(Guest)</span></span>`
+        : `<button type="button" class="pill pill-btn${this.isViewingOwnProfile?.() ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${escapeHtml(snap.user.username)}</button>`
+      : `
+        <button class="btn btn-primary btn-sm" id="btn-top-guest">Play as Guest</button>
+        <button class="btn btn-sm" id="btn-open-login">Sign In</button>
+        <button class="btn btn-sm" id="btn-open-register">Register</button>
+      `;
+
+    const modalHtml = this.modalMode
+      ? `
+        <div class="modal-backdrop" id="auth-backdrop">
+          <div class="modal">
+            <div class="card-title">
+              <span>${this.modalMode === 'login' ? 'Sign In' : 'Create Account'}</span>
+              <button class="btn btn-sm" id="btn-close-modal">✕</button>
+            </div>
+            ${this.modalError ? `<div class="toast-error">${escapeHtml(this.modalError)}</div>` : ''}
+            <form id="auth-form" class="stack">
+              <div class="field">
+                <label>Username</label>
+                <input class="input" name="username" required minlength="2" maxlength="24" autocomplete="username" />
+              </div>
+              <div class="field">
+                <label>Password</label>
+                <input class="input" name="password" type="password" required minlength="6" maxlength="128" autocomplete="${this.modalMode === 'login' ? 'current-password' : 'new-password'}" />
+              </div>
+              <div class="row">
+                <button class="btn btn-primary" type="submit" ${this.modalBusy ? 'disabled' : ''}>
+                  ${this.modalBusy ? 'Please wait...' : this.modalMode === 'login' ? 'Sign In' : 'Create Account'}
+                </button>
+                <button class="btn btn-sm" type="button" id="btn-switch-auth">
+                  ${this.modalMode === 'login' ? 'Need an account?' : 'Have an account?'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `
+      : '';
+
+    const settingsActive = Boolean(this.isViewingSettings?.());
+    const settingsBtnHtml = this.onOpenSettings
+      ? `<button
+          class="btn btn-sm btn-toggle${settingsActive ? ' is-active' : ''}"
+          id="btn-open-settings"
+          type="button"
+          aria-pressed="${settingsActive ? 'true' : 'false'}"
+          title="Open audio, visual, account, and gameplay settings"
+        >Settings</button>`
+      : '';
+
+    return `
+      <header class="topbar">
+        <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
+          <span class="brand-mark" aria-hidden="true">M</span>
+          <span class="brand-text">
+            <span class="brand-title">MINEDUEL</span>
+            <span class="brand-sub">1v1 Minesweeper</span>
+          </span>
+        </button>
+        <div class="topbar-right">
+          ${snap.user ? `<span class="pill ${connClass}"><span class="dot"></span>${connLabel}</span>` : ''}
+          ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm" id="btn-reconnect" type="button">Reconnect</button>` : ''}
+          ${userHtml}
+          ${settingsBtnHtml}
+        </div>
+      </header>
+      ${modalHtml}
+    `;
+  }
+
+  bind(root: HTMLElement): void {
+    // Keep unused constructor hooks referenced cleanly under strict TS checks.
+    void this._isAnimationsEnabled;
+    void this._onToggleAnimations;
+    void this._onLogout;
+
+    root.querySelector('#btn-brand-home')?.addEventListener('click', () => this.onHome());
+    root.querySelector('#btn-open-settings')?.addEventListener('click', () => this.onOpenSettings?.());
+    root.querySelector('#btn-reconnect')?.addEventListener('click', () => {
+      this.client.clearError();
+      this.client.connectSocket();
+    });
+    root.querySelector('#btn-top-guest')?.addEventListener('click', () => {
+      void this.client.loginAsGuest().catch((err) => {
+        this.modalError = err instanceof Error ? err.message : 'Guest login failed';
+        this.onRerender();
+      });
+    });
+    root.querySelector('#btn-open-login')?.addEventListener('click', () => this.openModal('login'));
+    root.querySelector('#btn-open-register')?.addEventListener('click', () => this.openModal('register'));
+    root.querySelector('#btn-open-profile')?.addEventListener('click', () => this.onOpenProfile?.());
+    root.querySelector('#btn-close-modal')?.addEventListener('click', () => this.closeModal());
+    root.querySelector('#auth-backdrop')?.addEventListener('click', (ev) => {
+      if (ev.target === ev.currentTarget) this.closeModal();
+    });
+    root.querySelector('#btn-switch-auth')?.addEventListener('click', () => {
+      this.modalMode = this.modalMode === 'login' ? 'register' : 'login';
+      this.modalError = '';
+      this.onRerender();
+    });
+
+    const form = root.querySelector('#auth-form') as HTMLFormElement | null;
+    form?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (!this.modalMode || this.modalBusy) return;
+      const fd = new FormData(form);
+      const username = String(fd.get('username') ?? '');
+      const password = String(fd.get('password') ?? '');
+      this.modalBusy = true;
+      this.modalError = '';
+      this.onRerender();
+      try {
+        if (this.modalMode === 'login') {
+          await this.client.login(username, password);
+        } else {
+          await this.client.register(username, password);
+        }
+        this.modalMode = null;
+      } catch (err) {
+        this.modalError = err instanceof Error ? err.message : 'Authentication failed';
+      } finally {
+        this.modalBusy = false;
+        this.onRerender();
+      }
+    });
+  }
+}

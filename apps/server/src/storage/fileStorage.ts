@@ -1,0 +1,247 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import type { MatchSummaryRecord, SoloRunRecord, StoredReplay } from '@minesweeper/protocol';
+import type { AnomalyLogEntry, StorageRepository, StoredSession, StoredUser } from './repository';
+
+/**
+ * Zero-native-dependency persistent storage using atomic temp-file + rename JSON writes
+ * and append-only JSONL for anomaly telemetry.
+ */
+export class FileStorage implements StorageRepository {
+  private readonly usersPath: string;
+  private readonly sessionsPath: string;
+  private readonly matchesPath: string;
+  private readonly anomaliesPath: string;
+  private readonly replaysDir: string;
+  private readonly soloDir: string;
+
+  private users = new Map<string, StoredUser>();
+  private usernameIndex = new Map<string, string>();
+  private sessions = new Map<string, StoredSession>();
+  private matches: MatchSummaryRecord[] = [];
+  private loaded = false;
+  private writeChains = new Map<string, Promise<void>>();
+
+  constructor(private readonly dataDir: string) {
+    this.usersPath = path.join(dataDir, 'users.json');
+    this.sessionsPath = path.join(dataDir, 'sessions.json');
+    this.matchesPath = path.join(dataDir, 'matches.json');
+    this.anomaliesPath = path.join(dataDir, 'anomalies.jsonl');
+    this.replaysDir = path.join(dataDir, 'replays');
+    this.soloDir = path.join(dataDir, 'solo-runs');
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded) return;
+    await fs.mkdir(this.replaysDir, { recursive: true });
+    await fs.mkdir(this.soloDir, { recursive: true });
+
+    const loadJson = async <T>(filePath: string, fallback: T): Promise<T> => {
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        return JSON.parse(raw) as T;
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return fallback;
+        throw err;
+      }
+    };
+
+    const userList = await loadJson<StoredUser[]>(this.usersPath, []);
+    this.users = new Map();
+    this.usernameIndex = new Map();
+    for (const u of userList) {
+      this.users.set(u.userId, u);
+      this.usernameIndex.set(u.username.toLowerCase(), u.userId);
+    }
+
+    const sessionList = await loadJson<StoredSession[]>(this.sessionsPath, []);
+    this.sessions = new Map();
+    for (const s of sessionList) {
+      this.sessions.set(s.token, s);
+    }
+
+    this.matches = await loadJson<MatchSummaryRecord[]>(this.matchesPath, []);
+    this.loaded = true;
+  }
+
+  private enqueueWrite(key: string, fn: () => Promise<void>): Promise<void> {
+    const prev = this.writeChains.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    this.writeChains.set(key, next);
+    return next;
+  }
+
+  private async atomicWriteJson(filePath: string, data: unknown): Promise<void> {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
+    await fs.rename(tmp, filePath);
+  }
+
+  async getUserById(userId: string): Promise<StoredUser | null> {
+    await this.ensureLoaded();
+    const u = this.users.get(userId);
+    return u ? { ...u } : null;
+  }
+
+  async getUserByUsername(username: string): Promise<StoredUser | null> {
+    await this.ensureLoaded();
+    const id = this.usernameIndex.get(username.toLowerCase());
+    if (!id) return null;
+    return this.getUserById(id);
+  }
+
+  async saveUser(user: StoredUser): Promise<void> {
+    await this.ensureLoaded();
+    const prev = this.users.get(user.userId);
+    if (prev && prev.username.toLowerCase() !== user.username.toLowerCase()) {
+      this.usernameIndex.delete(prev.username.toLowerCase());
+    }
+    this.users.set(user.userId, { ...user });
+    this.usernameIndex.set(user.username.toLowerCase(), user.userId);
+    await this.enqueueWrite('users', () => this.atomicWriteJson(this.usersPath, Array.from(this.users.values())));
+  }
+
+  async listUsers(): Promise<StoredUser[]> {
+    await this.ensureLoaded();
+    return Array.from(this.users.values(), (u) => ({ ...u }));
+  }
+
+  async saveSession(session: StoredSession): Promise<void> {
+    await this.ensureLoaded();
+    this.sessions.set(session.token, { ...session });
+    await this.enqueueWrite('sessions', () =>
+      this.atomicWriteJson(this.sessionsPath, Array.from(this.sessions.values())),
+    );
+  }
+
+  async getSession(token: string): Promise<StoredSession | null> {
+    await this.ensureLoaded();
+    const s = this.sessions.get(token);
+    return s ? { ...s } : null;
+  }
+
+  async deleteSession(token: string): Promise<void> {
+    await this.ensureLoaded();
+    this.sessions.delete(token);
+    await this.enqueueWrite('sessions', () =>
+      this.atomicWriteJson(this.sessionsPath, Array.from(this.sessions.values())),
+    );
+  }
+
+  async saveMatch(match: MatchSummaryRecord): Promise<void> {
+    await this.ensureLoaded();
+    this.matches.unshift(structuredClone(match));
+    if (this.matches.length > 500) {
+      this.matches.length = 500;
+    }
+    await this.enqueueWrite('matches', () => this.atomicWriteJson(this.matchesPath, this.matches));
+  }
+
+  async listRecentMatches(limit: number, userId?: string): Promise<MatchSummaryRecord[]> {
+    await this.ensureLoaded();
+    const source = userId
+      ? this.matches.filter((m) => m.players.some((p) => p.userId === userId))
+      : this.matches;
+    return source.slice(0, Math.max(0, limit)).map((m) => structuredClone(m));
+  }
+
+  private replayFilePath(replayId: string): string {
+    const safe = replayId.replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(this.replaysDir, `${safe}.json`);
+  }
+
+  async saveReplay(replay: StoredReplay): Promise<void> {
+    await this.ensureLoaded();
+    const filePath = this.replayFilePath(replay.replayId);
+    await this.enqueueWrite(`replay:${replay.replayId}`, () => this.atomicWriteJson(filePath, replay));
+  }
+
+  async getReplay(replayId: string): Promise<StoredReplay | null> {
+    await this.ensureLoaded();
+    try {
+      const raw = await fs.readFile(this.replayFilePath(replayId), 'utf8');
+      return JSON.parse(raw) as StoredReplay;
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async appendAnomaly(entry: AnomalyLogEntry): Promise<void> {
+    await this.ensureLoaded();
+    await this.enqueueWrite('anomalies', async () => {
+      await fs.mkdir(this.dataDir, { recursive: true });
+      await fs.appendFile(this.anomaliesPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    });
+  }
+
+  async listAnomalies(limit: number): Promise<AnomalyLogEntry[]> {
+    await this.ensureLoaded();
+    try {
+      const raw = await fs.readFile(this.anomaliesPath, 'utf8');
+      const lines = raw.trim().split('\n').filter(Boolean);
+      const slice = lines.slice(-Math.max(0, limit)).reverse();
+      return slice.map((line) => JSON.parse(line) as AnomalyLogEntry);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  private soloFilePath(userId: string): string {
+    const safe = userId.replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(this.soloDir, `${safe}.json`);
+  }
+
+  async listSoloRuns(userId: string): Promise<SoloRunRecord[]> {
+    await this.ensureLoaded();
+    try {
+      const raw = await fs.readFile(this.soloFilePath(userId), 'utf8');
+      return JSON.parse(raw) as SoloRunRecord[];
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  async saveSoloRun(userId: string, run: SoloRunRecord): Promise<void> {
+    await this.ensureLoaded();
+    const filePath = this.soloFilePath(userId);
+    await this.enqueueWrite(`solo:${userId}`, async () => {
+      let existing: SoloRunRecord[] = [];
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        existing = JSON.parse(raw) as SoloRunRecord[];
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+      const next = [structuredClone(run), ...existing.filter((r) => r.id !== run.id)]
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        .slice(0, 200);
+      await this.atomicWriteJson(filePath, next);
+    });
+  }
+
+  async deleteSoloRun(userId: string, runId: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const filePath = this.soloFilePath(userId);
+    let deleted = false;
+    await this.enqueueWrite(`solo:${userId}`, async () => {
+      let existing: SoloRunRecord[] = [];
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        existing = JSON.parse(raw) as SoloRunRecord[];
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        throw err;
+      }
+      const next = existing.filter((r) => r.id !== runId);
+      if (next.length !== existing.length) {
+        deleted = true;
+        await this.atomicWriteJson(filePath, next);
+      }
+    });
+    return deleted;
+  }
+}

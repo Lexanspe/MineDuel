@@ -1,0 +1,434 @@
+import type { PublicCellState } from '@minesweeper/protocol';
+
+export type CellAnimationType = 'reveal' | 'flag_place' | 'flag_remove' | 'mine_hit';
+export type BoardFinishOutcome = 'win' | 'loss' | 'draw';
+
+export interface ActiveCellAnimation {
+  readonly type: CellAnimationType;
+  readonly startedAtMs: number;
+  readonly durationMs: number;
+}
+
+export interface SampledCellAnimation {
+  readonly type: CellAnimationType;
+  /** Eased progress in [0, 1]. */
+  readonly progress: number;
+  /** Linear progress in [0, 1]. */
+  readonly raw: number;
+}
+
+export interface BoardEffectSample {
+  readonly shakeX: number;
+  readonly shakeY: number;
+  readonly flashAlpha: number;
+}
+
+export interface MineBlastSample {
+  readonly cellIndex: number;
+  readonly progress: number;
+  readonly raw: number;
+}
+
+export interface BoardFinishSample {
+  readonly outcome: BoardFinishOutcome;
+  readonly frameAlpha: number;
+  readonly mineSweepProgress: number;
+}
+
+export interface LongPressCueSample {
+  readonly cellIndex: number;
+  readonly action: 'reveal' | 'flag' | 'chord';
+  readonly progress: number;
+}
+
+const REVEAL_DURATION_MS = 100;
+const FLAG_PLACE_DURATION_MS = 110;
+const FLAG_REMOVE_DURATION_MS = 90;
+const MINE_CELL_DURATION_MS = 260;
+const MINE_SHAKE_DURATION_MS = 180;
+const MINE_FLASH_DURATION_MS = 220;
+const MINE_BLAST_DURATION_MS = 340;
+const START_SNAP_DURATION_MS = 140;
+const FINISH_WIN_FRAME_MS = 360;
+const FINISH_LOSS_FRAME_MS = 320;
+const FINISH_DRAW_FRAME_MS = 300;
+const MINE_OVERLAY_SWEEP_MS = 340;
+const MINE_OVERLAY_LOSS_DELAY_MS = 110;
+const LONG_PRESS_CUE_MS = 220;
+export const CHASE_URGENCY_MS = 5000;
+
+/**
+ * Clamped remaining-time ratio in [0, 1] for the Classic chase drain bar.
+ */
+export function computeChaseDrainRatio(remainingMs: number, totalMs: number): number {
+  if (totalMs <= 0 || remainingMs <= 0) return 0;
+  if (remainingMs >= totalMs) return 1;
+  return remainingMs / totalMs;
+}
+
+/**
+ * Returns restrained urgency cue metadata when the chasing player is under 5s left.
+ */
+export function getChaseUrgency(
+  remainingMs: number,
+  amChasing: boolean,
+): { readonly isUrgent: boolean; readonly tickSecond: number } {
+  const tickSecond = remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+  const isUrgent = amChasing && remainingMs > 0 && remainingMs <= CHASE_URGENCY_MS;
+  return { isUrgent, tickSecond };
+}
+
+function easeOutCubic(t: number): number {
+  const inv = 1 - t;
+  return 1 - inv * inv * inv;
+}
+
+/**
+ * Diagonal reveal sweep factor in [0, 1] for post-round mine overlays.
+ */
+export function sampleMineSweepCell(
+  progress: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): number {
+  if (progress <= 0) return 0;
+  if (progress >= 1) return 1;
+  const diagSpan = width + height - 2;
+  const diag = diagSpan > 0 ? (x + y) / diagSpan : 0;
+  const window = 0.45;
+  const start = diag * (1 - window);
+  const local = Math.max(0, Math.min(1, (progress - start) / window));
+  return easeOutCubic(local);
+}
+
+/**
+ * Tabular Elo count-up/down tick interpolation clamped to [before, after].
+ */
+export function sampleEloTick(
+  before: number,
+  after: number,
+  elapsedMs: number,
+  durationMs = 380,
+): number {
+  if (elapsedMs <= 0) return before;
+  if (durationMs <= 0 || elapsedMs >= durationMs) return after;
+  return Math.round(before + (after - before) * easeOutCubic(elapsedMs / durationMs));
+}
+
+export interface ConfettiPieceSpec {
+  readonly xPct: number;
+  readonly dxPx: number;
+  readonly dyPx: number;
+  readonly rotDeg: number;
+  readonly delayMs: number;
+  readonly durationMs: number;
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly color: string;
+}
+
+const CONFETTI_PALETTE = ['#81b64c', '#93c55f', '#5c9ce6', '#d6a64f', '#f0f0ed'] as const;
+
+/**
+ * Deterministic, restrained flat-palette confetti burst (~1.05–1.38s) for round/match wins.
+ */
+export function createConfettiSpecs(count = 28): ConfettiPieceSpec[] {
+  const n = Math.max(0, Math.floor(count));
+  const out: ConfettiPieceSpec[] = [];
+  for (let i = 0; i < n; i++) {
+    const frac = n <= 1 ? 0.5 : i / (n - 1);
+    const wave = Math.sin(i * 2.39996 + 0.4);
+    const alt = Math.cos(i * 1.61803 + 0.9);
+    out.push({
+      xPct: Number((8 + frac * 84 + wave * 3.5).toFixed(1)),
+      dxPx: Math.round(wave * 58),
+      dyPx: Math.round(130 + ((alt + 1) / 2) * 145),
+      rotDeg: Math.round((wave >= 0 ? 1 : -1) * (160 + ((i * 53) % 240))),
+      delayMs: (i * 29) % 165,
+      durationMs: 1050 + ((i * 67) % 331),
+      widthPx: i % 3 === 0 ? 7 : 5,
+      heightPx: i % 2 === 0 ? 4 : 7,
+      color: CONFETTI_PALETTE[i % CONFETTI_PALETTE.length]!,
+    });
+  }
+  return out;
+}
+
+/**
+ * Pure, DOM-free cosmetic animation state tracker for BoardRenderer.
+ * Never blocks input or mutates authoritative board state.
+ */
+export class BoardAnimationController {
+  private enabled = true;
+  private boardKey: string | null = null;
+  private prevCells: PublicCellState[] | null = null;
+  private cellAnims = new Map<number, ActiveCellAnimation>();
+  private mineEffectStartedAtMs: number | null = null;
+  private mineBlast: { cellIndex: number; startedAtMs: number } | null = null;
+  private startSnapStartedAtMs: number | null = null;
+  private roundFinish: { outcome: BoardFinishOutcome; startedAtMs: number } | null = null;
+  private longPressCue: { cellIndex: number; action: 'reveal' | 'flag' | 'chord'; startedAtMs: number } | null = null;
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.clearActive();
+    }
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  clearActive(): void {
+    this.cellAnims.clear();
+    this.mineEffectStartedAtMs = null;
+    this.mineBlast = null;
+    this.startSnapStartedAtMs = null;
+    this.roundFinish = null;
+    this.longPressCue = null;
+  }
+
+  triggerLongPressCue(cellIndex: number, action: 'reveal' | 'flag' | 'chord', nowMs: number): void {
+    if (!this.enabled) return;
+    this.longPressCue = { cellIndex, action, startedAtMs: nowMs };
+  }
+
+  getLongPressCue(nowMs: number): LongPressCueSample | null {
+    if (!this.enabled || !this.longPressCue) return null;
+    const elapsed = nowMs - this.longPressCue.startedAtMs;
+    if (elapsed < 0 || elapsed >= LONG_PRESS_CUE_MS) {
+      this.longPressCue = null;
+      return null;
+    }
+    return {
+      cellIndex: this.longPressCue.cellIndex,
+      action: this.longPressCue.action,
+      progress: easeOutCubic(elapsed / LONG_PRESS_CUE_MS),
+    };
+  }
+
+  triggerRoundFinish(outcome: BoardFinishOutcome, nowMs: number): void {
+    if (!this.enabled) return;
+    this.roundFinish = { outcome, startedAtMs: nowMs };
+  }
+
+  private finishFrameDuration(outcome: BoardFinishOutcome): number {
+    if (outcome === 'win') return FINISH_WIN_FRAME_MS;
+    if (outcome === 'loss') return FINISH_LOSS_FRAME_MS;
+    return FINISH_DRAW_FRAME_MS;
+  }
+
+  getRoundFinish(nowMs: number): BoardFinishSample | null {
+    if (!this.enabled || !this.roundFinish) return null;
+    const { outcome, startedAtMs } = this.roundFinish;
+    const elapsed = nowMs - startedAtMs;
+    if (elapsed < 0) {
+      return { outcome, frameAlpha: 0, mineSweepProgress: 0 };
+    }
+    const frameDur = this.finishFrameDuration(outcome);
+    const delay = outcome === 'loss' ? MINE_OVERLAY_LOSS_DELAY_MS : 0;
+    const totalDur = Math.max(frameDur, delay + MINE_OVERLAY_SWEEP_MS);
+    if (elapsed >= totalDur) {
+      this.roundFinish = null;
+      return null;
+    }
+
+    let frameAlpha = 0;
+    if (elapsed < frameDur) {
+      const t = elapsed / frameDur;
+      frameAlpha = t < 0.18 ? t / 0.18 : 1 - easeOutCubic((t - 0.18) / 0.82);
+    }
+
+    const mineSweepProgress =
+      elapsed <= delay ? 0 : Math.min(1, (elapsed - delay) / MINE_OVERLAY_SWEEP_MS);
+    return { outcome, frameAlpha, mineSweepProgress };
+  }
+
+  triggerStartSnap(nowMs: number): void {
+    if (!this.enabled) return;
+    this.startSnapStartedAtMs = nowMs;
+  }
+
+  getStartSnapProgress(nowMs: number): number | null {
+    if (!this.enabled || this.startSnapStartedAtMs === null) return null;
+    const elapsed = nowMs - this.startSnapStartedAtMs;
+    if (elapsed < 0 || elapsed >= START_SNAP_DURATION_MS) {
+      this.startSnapStartedAtMs = null;
+      return null;
+    }
+    return easeOutCubic(elapsed / START_SNAP_DURATION_MS);
+  }
+
+  reset(): void {
+    this.boardKey = null;
+    this.prevCells = null;
+    this.clearActive();
+  }
+
+  syncBoard(boardKey: string, cells: readonly PublicCellState[], nowMs: number): void {
+    if (this.boardKey !== boardKey || !this.prevCells || this.prevCells.length !== cells.length) {
+      this.boardKey = boardKey;
+      this.prevCells = cells.slice();
+      this.clearActive();
+      return;
+    }
+
+    if (this.enabled) {
+      let triggeredMine = false;
+      for (let i = 0; i < cells.length; i++) {
+        const prev = this.prevCells[i]!;
+        const next = cells[i]!;
+        if (prev === next) continue;
+
+        if (next === 'mine_hit') {
+          this.cellAnims.set(i, {
+            type: 'mine_hit',
+            startedAtMs: nowMs,
+            durationMs: MINE_CELL_DURATION_MS,
+          });
+          this.mineBlast = { cellIndex: i, startedAtMs: nowMs };
+          triggeredMine = true;
+        } else if (next === 'revealed' && (prev === 'hidden' || prev === 'flagged')) {
+          this.cellAnims.set(i, {
+            type: 'reveal',
+            startedAtMs: nowMs,
+            durationMs: REVEAL_DURATION_MS,
+          });
+        } else if (next === 'flagged' && prev === 'hidden') {
+          this.cellAnims.set(i, {
+            type: 'flag_place',
+            startedAtMs: nowMs,
+            durationMs: FLAG_PLACE_DURATION_MS,
+          });
+        } else if (next === 'hidden' && prev === 'flagged') {
+          this.cellAnims.set(i, {
+            type: 'flag_remove',
+            startedAtMs: nowMs,
+            durationMs: FLAG_REMOVE_DURATION_MS,
+          });
+        }
+      }
+      if (triggeredMine) {
+        this.mineEffectStartedAtMs = nowMs;
+      }
+    }
+
+    for (let i = 0; i < cells.length; i++) {
+      this.prevCells[i] = cells[i]!;
+    }
+    this.prune(nowMs);
+  }
+
+  private prune(nowMs: number): void {
+    for (const [idx, anim] of this.cellAnims.entries()) {
+      if (nowMs - anim.startedAtMs >= anim.durationMs) {
+        this.cellAnims.delete(idx);
+      }
+    }
+    if (
+      this.mineEffectStartedAtMs !== null &&
+      nowMs - this.mineEffectStartedAtMs >= Math.max(MINE_SHAKE_DURATION_MS, MINE_FLASH_DURATION_MS)
+    ) {
+      this.mineEffectStartedAtMs = null;
+    }
+    if (this.mineBlast !== null && nowMs - this.mineBlast.startedAtMs >= MINE_BLAST_DURATION_MS) {
+      this.mineBlast = null;
+    }
+    if (
+      this.startSnapStartedAtMs !== null &&
+      nowMs - this.startSnapStartedAtMs >= START_SNAP_DURATION_MS
+    ) {
+      this.startSnapStartedAtMs = null;
+    }
+    if (this.roundFinish !== null) {
+      const frameDur = this.finishFrameDuration(this.roundFinish.outcome);
+      const delay = this.roundFinish.outcome === 'loss' ? MINE_OVERLAY_LOSS_DELAY_MS : 0;
+      const totalDur = Math.max(frameDur, delay + MINE_OVERLAY_SWEEP_MS);
+      if (nowMs - this.roundFinish.startedAtMs >= totalDur) {
+        this.roundFinish = null;
+      }
+    }
+    if (this.longPressCue !== null && nowMs - this.longPressCue.startedAtMs >= LONG_PRESS_CUE_MS) {
+      this.longPressCue = null;
+    }
+  }
+
+  getCellAnim(idx: number, nowMs: number): SampledCellAnimation | null {
+    if (!this.enabled) return null;
+    const anim = this.cellAnims.get(idx);
+    if (!anim) return null;
+    const elapsed = nowMs - anim.startedAtMs;
+    if (elapsed < 0 || elapsed >= anim.durationMs) {
+      this.cellAnims.delete(idx);
+      return null;
+    }
+    const raw = elapsed / anim.durationMs;
+    return {
+      type: anim.type,
+      raw,
+      progress: easeOutCubic(raw),
+    };
+  }
+
+  getBoardEffect(nowMs: number): BoardEffectSample {
+    if (!this.enabled || this.mineEffectStartedAtMs === null) {
+      return { shakeX: 0, shakeY: 0, flashAlpha: 0 };
+    }
+    const elapsed = nowMs - this.mineEffectStartedAtMs;
+    if (elapsed < 0) {
+      return { shakeX: 0, shakeY: 0, flashAlpha: 0 };
+    }
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (elapsed < MINE_SHAKE_DURATION_MS) {
+      const t = elapsed / MINE_SHAKE_DURATION_MS;
+      const damp = 1 - t;
+      shakeX = Math.sin(elapsed * 0.14) * 3.5 * damp;
+      shakeY = Math.cos(elapsed * 0.19) * 2.2 * damp;
+    }
+
+    let flashAlpha = 0;
+    if (elapsed < MINE_FLASH_DURATION_MS) {
+      const t = elapsed / MINE_FLASH_DURATION_MS;
+      flashAlpha = 0.22 * (1 - t);
+    }
+
+    if (elapsed >= Math.max(MINE_SHAKE_DURATION_MS, MINE_FLASH_DURATION_MS)) {
+      this.mineEffectStartedAtMs = null;
+    }
+
+    return { shakeX, shakeY, flashAlpha };
+  }
+
+  getMineBlast(nowMs: number): MineBlastSample | null {
+    if (!this.enabled || !this.mineBlast) return null;
+    const elapsed = nowMs - this.mineBlast.startedAtMs;
+    if (elapsed < 0 || elapsed >= MINE_BLAST_DURATION_MS) {
+      this.mineBlast = null;
+      return null;
+    }
+    const raw = elapsed / MINE_BLAST_DURATION_MS;
+    return {
+      cellIndex: this.mineBlast.cellIndex,
+      raw,
+      progress: easeOutCubic(raw),
+    };
+  }
+
+  hasActive(nowMs: number): boolean {
+    if (!this.enabled) return false;
+    this.prune(nowMs);
+    return (
+      this.cellAnims.size > 0 ||
+      this.mineEffectStartedAtMs !== null ||
+      this.mineBlast !== null ||
+      this.startSnapStartedAtMs !== null ||
+      this.roundFinish !== null ||
+      this.longPressCue !== null
+    );
+  }
+}

@@ -1,0 +1,805 @@
+import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import type { SoundEngine } from '../audio/soundEngine';
+import {
+  BOARD_PRESETS,
+  CUSTOM_BOARD_LIMITS,
+  type BoardConfig,
+  type GameMode,
+  type SoloPresetId,
+  type SoloRunRecord,
+  type StoredReplay,
+} from '@minesweeper/protocol';
+import { BoardAnimationController } from '../canvas/boardAnimations';
+import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
+import { BoardRenderer } from '../canvas/boardRenderer';
+import {
+  loadInputMode,
+  loadLeftClickChord,
+  saveInputMode,
+  type BoardInputMode,
+} from '../settings/preferences';
+import {
+  resolvePresetId,
+  SoloGameSession,
+  soloRunToStoredReplay,
+} from '../solo/soloEngine';
+import { filterPersonalLeaderboard, SoloRunStore } from '../solo/soloStorage';
+import { escapeHtml, formatTimeMs, modeLabel } from './format';
+
+function formatRunDate(tsMs: number): string {
+  const d = new Date(tsMs);
+  const mon = d.toLocaleString('en-US', { month: 'short' });
+  const day = d.getDate();
+  const yr = d.getFullYear();
+  return `${mon} ${day}, ${yr}`;
+}
+
+export class SoloViewController {
+  private readonly boardAnim = new BoardAnimationController();
+  private renderer: BoardRenderer | null = null;
+  private boundCanvas: HTMLCanvasElement | null = null;
+  private rafId: number | null = null;
+
+  private subView: 'menu' | 'play' = 'menu';
+  private preset: SoloPresetId = 'intermediate';
+  private mode: GameMode = 'no_guess';
+  private customWidth = 16;
+  private customHeight = 16;
+  private customMines = 40;
+  private leftClickChord = loadLeftClickChord();
+  private showMinesAfterEnd = true;
+  private inputMode: BoardInputMode = loadInputMode();
+  private boardZoom = 1;
+
+  private session: SoloGameSession | null = null;
+  private lastRunRecord: SoloRunRecord | null = null;
+  private lastRunSaved = false;
+  private lastRunDiscarded = false;
+  private lastResultKey = '';
+  private activeScopeKey = 'guest_local';
+  private cachedRuns: SoloRunRecord[] = [];
+  private syncing = false;
+  private setupError = '';
+
+  constructor(
+    private readonly client: GameClient,
+    private readonly store: SoloRunStore,
+    private readonly onBackToLobby: () => void,
+    private readonly onOpenLocalReplay: (
+      replay: StoredReplay,
+      seedCtx: { mode: GameMode; boardConfig: BoardConfig; seed: string },
+    ) => void,
+    private readonly onRerender: () => void,
+    private readonly isAnimationsEnabled: () => boolean,
+    private readonly sound?: SoundEngine,
+  ) {
+    this.cachedRuns = this.store.listRuns(this.activeScopeKey);
+  }
+
+  setLeftClickChord(enabled: boolean): void {
+    this.leftClickChord = enabled;
+  }
+
+  private getScopeKey(snap = this.client.getSnapshot()): string {
+    return snap.user?.userId ?? 'guest_local';
+  }
+
+  private ensureScopeSynced(): void {
+    const scope = this.getScopeKey();
+    if (scope !== this.activeScopeKey) {
+      this.activeScopeKey = scope;
+      this.cachedRuns = this.store.listRuns(scope);
+    }
+  }
+
+  isPlaying(): boolean {
+    return this.subView === 'play' && this.session !== null;
+  }
+
+  getMountKey(): string {
+    return this.subView === 'play' && this.session ? `play:${this.session.runId}` : 'menu';
+  }
+
+  openMenu(): void {
+    this.stopLoop();
+    this.subView = 'menu';
+    this.setupError = '';
+    this.ensureScopeSynced();
+    this.onRerender();
+    void this.syncCloud();
+  }
+
+  private getSelectedBoardConfig(): BoardConfig | null {
+    if (this.preset !== 'custom') {
+      const p = BOARD_PRESETS.find((x) => x.id === this.preset) ?? BOARD_PRESETS[1]!;
+      return { width: p.width, height: p.height, mines: p.mines };
+    }
+    const width = Math.floor(this.customWidth);
+    const height = Math.floor(this.customHeight);
+    const mines = Math.floor(this.customMines);
+    if (
+      width < CUSTOM_BOARD_LIMITS.minWidth ||
+      width > CUSTOM_BOARD_LIMITS.maxWidth ||
+      height < CUSTOM_BOARD_LIMITS.minHeight ||
+      height > CUSTOM_BOARD_LIMITS.maxHeight
+    ) {
+      this.setupError = `Board size must be ${CUSTOM_BOARD_LIMITS.minWidth}–${CUSTOM_BOARD_LIMITS.maxWidth} × ${CUSTOM_BOARD_LIMITS.minHeight}–${CUSTOM_BOARD_LIMITS.maxHeight}.`;
+      return null;
+    }
+    const maxMines = width * height - CUSTOM_BOARD_LIMITS.reservedStartSafeCells;
+    if (mines < CUSTOM_BOARD_LIMITS.minMines || mines > maxMines) {
+      this.setupError = `Mines must be between ${CUSTOM_BOARD_LIMITS.minMines} and ${maxMines}.`;
+      return null;
+    }
+    return { width, height, mines };
+  }
+
+  startRun(opts?: {
+    mode?: GameMode;
+    boardConfig?: BoardConfig;
+    seed?: string;
+    isSeedReplay?: boolean;
+  }): void {
+    this.setupError = '';
+    if (opts?.mode) this.mode = opts.mode;
+    if (opts?.boardConfig) {
+      const resolved = resolvePresetId(opts.boardConfig);
+      this.preset = resolved;
+      if (resolved === 'custom') {
+        this.customWidth = opts.boardConfig.width;
+        this.customHeight = opts.boardConfig.height;
+        this.customMines = opts.boardConfig.mines;
+      }
+    }
+
+    const cfg = opts?.boardConfig ?? this.getSelectedBoardConfig();
+    if (!cfg) {
+      this.onRerender();
+      return;
+    }
+
+    this.ensureScopeSynced();
+    this.boardAnim.reset();
+    this.boardZoom = 1;
+    this.lastRunRecord = null;
+    this.lastRunSaved = false;
+    this.lastRunDiscarded = false;
+    this.lastResultKey = '';
+    this.session = new SoloGameSession({
+      mode: this.mode,
+      boardConfig: cfg,
+      seed: opts?.seed,
+      isSeedReplay: opts?.isSeedReplay,
+    });
+    this.subView = 'play';
+    this.onRerender();
+  }
+
+  async syncCloud(): Promise<void> {
+    const snap = this.client.getSnapshot();
+    const scope = this.getScopeKey(snap);
+    this.activeScopeKey = scope;
+    if (!snap.token) {
+      this.cachedRuns = this.store.listRuns(scope);
+      return;
+    }
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      this.cachedRuns = await this.store.syncWithCloud(scope, {
+        fetchSoloRuns: () => this.client.fetchSoloRuns(),
+        saveSoloRun: (run) => this.client.saveSoloRun(run),
+        deleteSoloRun: (runId) => this.client.deleteSoloRun(runId),
+      });
+    } finally {
+      this.syncing = false;
+      if (this.subView === 'menu') {
+        this.onRerender();
+      }
+    }
+  }
+
+  setAnimationsEnabled(enabled: boolean, root: HTMLElement): void {
+    this.renderer?.setAnimationsEnabled(enabled);
+    this.paintFrame(root);
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  destroy(): void {
+    this.stopLoop();
+    this.boardAnim.reset();
+    if (this.renderer) {
+      this.renderer.destroy();
+      this.renderer = null;
+    }
+    this.boundCanvas = null;
+  }
+
+  private handleRunFinished(root: HTMLElement): void {
+    if (!this.session || !this.session.isFinished()) return;
+    if (!this.lastRunRecord) {
+      const record = this.session.toRunRecord();
+      this.lastRunRecord = record;
+      this.lastRunDiscarded = false;
+      const outcome = record.won ? 'win' : 'loss';
+      this.boardAnim.triggerRoundFinish(outcome, performance.now());
+
+      // Auto-save winning runs locally by default and queue cloud sync when authenticated.
+      if (record.won) {
+        this.ensureScopeSynced();
+        this.cachedRuns = this.store.saveLocalAndQueue(this.activeScopeKey, record);
+        this.lastRunSaved = true;
+        if (this.client.getSnapshot().token) {
+          void this.syncCloud();
+        }
+      } else {
+        this.lastRunSaved = false;
+      }
+    }
+    this.patchResultSlot(root);
+  }
+
+  private discardLastRun(root: HTMLElement): void {
+    if (!this.lastRunRecord || this.lastRunDiscarded) return;
+    const runId = this.lastRunRecord.id;
+    this.ensureScopeSynced();
+    this.cachedRuns = this.store.discardLocalAndQueue(this.activeScopeKey, runId);
+    this.lastRunSaved = false;
+    this.lastRunDiscarded = true;
+    this.lastResultKey = '';
+    if (this.client.getSnapshot().token) {
+      void this.syncCloud();
+    }
+    this.patchResultSlot(root);
+  }
+
+  private ensureRenderer(canvas: HTMLCanvasElement, root: HTMLElement): void {
+    if (this.boundCanvas === canvas && this.renderer) return;
+    this.renderer?.destroy();
+    this.boundCanvas = canvas;
+    this.renderer = new BoardRenderer(canvas, {
+      interactive: true,
+      maxWidthPx: 880,
+      maxHeightPx: 560,
+      anim: this.boardAnim,
+      callbacks: {
+        onReveal: (x, y) => {
+          if (!this.session) return;
+          this.sound?.unlock();
+          const out = this.session.reveal(x, y);
+          if (out.changed) {
+            if (out.event) {
+              this.sound?.play(out.event, { fatal: out.fatalMineHit });
+            }
+            if (out.won) {
+              this.sound?.play('win');
+            }
+            this.afterAction(root);
+          }
+        },
+        onFlag: (x, y) => {
+          if (!this.session) return;
+          this.sound?.unlock();
+          const out = this.session.toggleFlag(x, y);
+          if (out.changed) {
+            if (out.event) {
+              this.sound?.play(out.event);
+            }
+            this.afterAction(root);
+          }
+        },
+        onChord: (x, y) => {
+          if (!this.session) return;
+          this.sound?.unlock();
+          const out = this.session.chord(x, y);
+          if (out.changed) {
+            if (out.event) {
+              this.sound?.play(out.event, { fatal: out.fatalMineHit });
+            }
+            if (out.won) {
+              this.sound?.play('win');
+            }
+            this.afterAction(root);
+          }
+        },
+        isLeftClickChordEnabled: () => this.leftClickChord,
+        getInputMode: () => this.inputMode,
+        onZoomChange: (zoom) => {
+          this.boardZoom = zoom;
+          this.syncZoomControls(root);
+        },
+        isInputEnabled: () => Boolean(this.session && !this.session.isFinished()),
+        isAnimationsEnabled: () => this.isAnimationsEnabled(),
+      },
+    });
+  }
+
+  private afterAction(root: HTMLElement): void {
+    this.paintFrame(root);
+    if (this.session?.isFinished()) {
+      this.handleRunFinished(root);
+    }
+    this.startLoop(root);
+  }
+
+  private syncZoomControls(root: HTMLElement): void {
+    const readout = root.querySelector('#solo-btn-zoom-reset');
+    const isZoomed = this.boardZoom > BOARD_MIN_ZOOM + 0.001;
+    root.querySelector('.zoom-controls')?.classList.toggle('is-zoomed', isZoomed);
+    if (readout) {
+      readout.textContent = `${Math.round(this.boardZoom * 100)}%`;
+      readout.classList.toggle('is-zoomed', isZoomed);
+    }
+    const outBtn = root.querySelector('#solo-btn-zoom-out') as HTMLButtonElement | null;
+    if (outBtn) outBtn.disabled = !isZoomed;
+    const inBtn = root.querySelector('#solo-btn-zoom-in') as HTMLButtonElement | null;
+    if (inBtn) inBtn.disabled = this.boardZoom >= BOARD_MAX_ZOOM - 0.001;
+  }
+
+  private paintFrame(root: HTMLElement): void {
+    if (!this.session) return;
+    const perfNow = performance.now();
+    const snap = this.session.getSnapshot(perfNow);
+
+    const canvas = root.querySelector('#solo-board-canvas') as HTMLCanvasElement | null;
+    if (canvas) {
+      this.ensureRenderer(canvas, root);
+      this.renderer?.render(this.session.getRenderData(this.showMinesAfterEnd, perfNow));
+    }
+
+    const minesEl = root.querySelector('#solo-hud-mines');
+    if (minesEl) minesEl.textContent = String(snap.remainingMinesEstimate);
+    const elapsedEl = root.querySelector('#solo-hud-elapsed');
+    if (elapsedEl) elapsedEl.textContent = formatTimeMs(snap.elapsedMs, 2);
+    const col3Label = root.querySelector('#solo-hud-col3-label');
+    const col3Val = root.querySelector('#solo-hud-col3');
+    const myPct = snap.totalSafeCells > 0 ? ((snap.revealedSafeCount / snap.totalSafeCells) * 100).toFixed(1) : '0.0';
+    if (col3Label) col3Label.textContent = snap.mode === 'classic' ? `Penalty (${snap.mistakeCount})` : 'Cleared';
+    if (col3Val) {
+      col3Val.textContent = snap.mode === 'classic' ? `+${(snap.penaltyMs / 1000).toFixed(0)}s` : `${myPct}%`;
+      col3Val.classList.toggle('penalty', snap.penaltyMs > 0);
+    }
+    const col4Val = root.querySelector('#solo-hud-col4');
+    if (col4Val) {
+      if (snap.mode === 'classic') {
+        col4Val.textContent = formatTimeMs(snap.elapsedMs + snap.penaltyMs, 2);
+        col4Val.className = `value mono${snap.status === 'LOST_MINE' ? ' danger' : ''}`;
+      } else {
+        const text = snap.status === 'FINISHED' ? 'CLEARED' : snap.status === 'LOST_MINE' ? 'MINE' : 'LIVE';
+        col4Val.textContent = text;
+        col4Val.className = `value mono${snap.status === 'FINISHED' ? ' success' : snap.status === 'LOST_MINE' ? ' danger' : ''}`;
+      }
+    }
+  }
+
+  private startLoop(root: HTMLElement): void {
+    this.stopLoop();
+    if (!this.session || typeof requestAnimationFrame !== 'function') return;
+    const live = !this.session.isFinished();
+    const animating = Boolean(this.renderer?.hasActiveAnimations(performance.now()));
+    if (!live && !animating) return;
+
+    const tick = () => {
+      if (!this.session) {
+        this.rafId = null;
+        return;
+      }
+      this.paintFrame(root);
+      const stillLive = !this.session.isFinished();
+      const stillAnimating = Boolean(this.renderer?.hasActiveAnimations(performance.now()));
+      if (!stillLive && !stillAnimating) {
+        this.rafId = null;
+        return;
+      }
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private patchResultSlot(root: HTMLElement): void {
+    const slot = root.querySelector('#solo-result-slot');
+    if (!slot) return;
+    if (!this.lastRunRecord) {
+      if (this.lastResultKey !== '') {
+        this.lastResultKey = '';
+        slot.innerHTML = '';
+      }
+      return;
+    }
+
+    const r = this.lastRunRecord;
+    const key = `${r.id}|${this.lastRunSaved ? '1' : '0'}|${this.lastRunDiscarded ? '1' : '0'}|${this.showMinesAfterEnd ? '1' : '0'}`;
+    if (key === this.lastResultKey) return;
+    this.lastResultKey = key;
+
+    const tagCls = r.won ? 'is-win' : 'is-loss';
+    const tagText = r.won ? 'CLEARED' : 'MINE HIT';
+    const statusNote = r.won
+      ? this.lastRunDiscarded
+        ? `<span class="muted mono" style="font-size:11px">Discarded</span>`
+        : `<span class="muted mono" style="font-size:11px">Saved</span>`
+      : `<span class="muted mono" style="font-size:11px">Not ranked</span>`;
+
+    slot.innerHTML = `
+      <div class="card result-panel${this.isAnimationsEnabled() ? ' result-animate' : ''}">
+        <div class="result-banner">
+          <div class="result-banner-main">
+            <span class="result-outcome-tag mono ${tagCls}">${tagText}</span>
+            <span class="result-headline mono">${formatTimeMs(r.finalTimeMs, 2)}</span>
+            <span class="result-reason mono">3BV ${r.threeBv} · ${r.threeBvPerSec.toFixed(2)} 3BV/s · ${r.efficiency.toFixed(1)}% IOE</span>
+            ${statusNote}
+          </div>
+          <label class="pill toggle-pill${this.showMinesAfterEnd ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
+            <input type="checkbox" id="solo-chk-show-mines" ${this.showMinesAfterEnd ? 'checked' : ''} /> Show Mines
+          </label>
+        </div>
+        <div class="result-table-wrap table-scroll">
+          <table class="table">
+            <thead>
+              <tr><th>Time</th><th>Penalty</th><th>Final</th><th>3BV</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">${formatTimeMs(r.elapsedMs, 2)}</td>
+                <td class="mono" style="color:${r.penaltyMs > 0 ? 'var(--danger)' : 'var(--text-muted)'}">+${(r.penaltyMs / 1000).toFixed(0)}s (${r.mistakeCount})</td>
+                <td class="mono"><strong>${formatTimeMs(r.finalTimeMs, 2)}</strong></td>
+                <td class="mono">${r.threeBv}</td>
+                <td class="mono">${r.threeBvPerSec.toFixed(2)}</td>
+                <td class="mono">${r.efficiency.toFixed(1)}%</td>
+                <td class="mono">${r.clicks.left}/${r.clicks.right}/${r.clicks.chord}</td>
+                <td class="mono">${r.flagCount}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="row result-actions" style="margin-top:14px">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-solo-new-board">New Board</button>
+          <button type="button" class="btn btn-sm" id="btn-solo-same-seed">Replay this Seed</button>
+          <button type="button" class="btn btn-sm" id="btn-solo-watch-replay">Watch Replay</button>
+          ${r.won && this.lastRunSaved && !this.lastRunDiscarded ? `<button type="button" class="btn btn-sm solo-discard-btn" id="btn-solo-discard">Discard</button>` : ''}
+          <div class="spacer"></div>
+          <span class="muted mono" style="font-size:11px">Seed: ${escapeHtml(r.seed)}</span>
+        </div>
+      </div>
+    `;
+
+    slot.querySelector('#solo-chk-show-mines')?.addEventListener('change', (ev) => {
+      const checked = (ev.target as HTMLInputElement).checked;
+      this.showMinesAfterEnd = checked;
+      (ev.target as HTMLElement).closest('.toggle-pill')?.classList.toggle('is-checked', checked);
+      this.paintFrame(root);
+    });
+    slot.querySelector('#btn-solo-new-board')?.addEventListener('click', () => {
+      this.startRun({ mode: r.mode, boardConfig: r.boardConfig });
+    });
+    slot.querySelector('#btn-solo-same-seed')?.addEventListener('click', () => {
+      this.startRun({ mode: r.mode, boardConfig: r.boardConfig, seed: r.seed, isSeedReplay: true });
+    });
+    slot.querySelector('#btn-solo-watch-replay')?.addEventListener('click', () => {
+      const playerName = this.client.getSnapshot().user?.username ?? 'Solo';
+      this.onOpenLocalReplay(soloRunToStoredReplay(r, playerName), {
+        mode: r.mode,
+        boardConfig: { ...r.boardConfig },
+        seed: r.seed,
+      });
+    });
+    slot.querySelector('#btn-solo-discard')?.addEventListener('click', () => {
+      this.discardLastRun(root);
+    });
+  }
+
+  private buildLeaderboardMetaAndRows(): { presetMeta: string; rowsHtml: string } {
+    this.ensureScopeSynced();
+    const customCfg =
+      this.preset === 'custom'
+        ? { width: this.customWidth, height: this.customHeight, mines: this.customMines }
+        : undefined;
+    const presetMeta =
+      this.preset === 'custom'
+        ? `Custom ${this.customWidth}×${this.customHeight}/${this.customMines}`
+        : (() => {
+            const p = BOARD_PRESETS.find((x) => x.id === this.preset) ?? BOARD_PRESETS[1]!;
+            return `${p.label} ${p.width}×${p.height}/${p.mines}`;
+          })();
+    const runs = filterPersonalLeaderboard(this.cachedRuns, this.preset, this.mode, customCfg);
+
+    // Strictly 3 columns only: DATE, TIME, REPLAY.
+    const rowsHtml =
+      runs.length === 0
+        ? `<tr><td colspan="3" class="muted">No solo runs saved yet.</td></tr>`
+        : runs
+            .slice(0, 50)
+            .map(
+              (r) => `
+                <tr>
+                  <td class="mono muted">${escapeHtml(formatRunDate(r.createdAtMs))}</td>
+                  <td class="mono"><strong>${formatTimeMs(r.finalTimeMs, 2)}</strong></td>
+                  <td style="text-align:right"><button type="button" class="btn btn-sm" data-solo-replay-id="${escapeHtml(r.id)}">Replay</button></td>
+                </tr>
+              `,
+            )
+            .join('');
+    return { presetMeta, rowsHtml };
+  }
+
+  private bindLeaderboardReplayButtons(root: HTMLElement): void {
+    root.querySelectorAll<HTMLElement>('[data-solo-replay-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.soloReplayId;
+        if (!id) return;
+        this.ensureScopeSynced();
+        const run = this.cachedRuns.find((r) => r.id === id);
+        if (!run) return;
+        const playerName = this.client.getSnapshot().user?.username ?? 'Solo';
+        this.onOpenLocalReplay(soloRunToStoredReplay(run, playerName), {
+          mode: run.mode,
+          boardConfig: { ...run.boardConfig },
+          seed: run.seed,
+        });
+      });
+    });
+  }
+
+  patchMenu(root: HTMLElement): void {
+    if (this.subView !== 'menu') return;
+    const { presetMeta, rowsHtml } = this.buildLeaderboardMetaAndRows();
+
+    root.querySelectorAll<HTMLElement>('[data-solo-preset]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.soloPreset === this.preset);
+    });
+    root.querySelectorAll<HTMLElement>('[data-solo-mode]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.soloMode === this.mode);
+    });
+    root.querySelector('#solo-custom-fields')?.classList.toggle('is-hidden', this.preset !== 'custom');
+
+    const errEl = root.querySelector('#solo-setup-error');
+    if (errEl) {
+      errEl.textContent = this.setupError;
+      errEl.classList.toggle('is-hidden', !this.setupError);
+    }
+
+    const metaEl = root.querySelector('#solo-lb-meta');
+    if (metaEl) metaEl.textContent = `${modeLabel(this.mode)} · ${presetMeta}`;
+
+    const tbody = root.querySelector('#solo-leaderboard-tbody');
+    if (tbody) {
+      tbody.innerHTML = rowsHtml;
+      this.bindLeaderboardReplayButtons(root);
+    }
+  }
+
+  private renderMenu(): string {
+    const { presetMeta, rowsHtml } = this.buildLeaderboardMetaAndRows();
+
+    const presetButtons = [
+      ...BOARD_PRESETS.map(
+        (p) =>
+          `<button type="button" class="filter-chip${this.preset === p.id ? ' is-active' : ''}" data-solo-preset="${p.id}">${p.label} (${p.width}×${p.height}/${p.mines})</button>`,
+      ),
+      `<button type="button" class="filter-chip${this.preset === 'custom' ? ' is-active' : ''}" data-solo-preset="custom">Custom</button>`,
+    ].join('');
+
+    return `
+      <div class="stack" id="solo-menu-root">
+        <div class="card profile-header">
+          <div class="row" style="gap:10px">
+            <button type="button" class="btn btn-sm" id="btn-solo-back-lobby">← Lobby</button>
+            <div>
+              <div class="row" style="gap:8px">
+                <h1 class="profile-username">Singleplayer</h1>
+                <span class="pill mono" style="padding:2px 8px;font-size:10.5px">Offline · Local</span>
+              </div>
+              <div class="muted" style="font-size:12px;margin-top:2px">100% client-side. Runs stay private to your account and device.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="solo-menu-grid">
+          <div class="card stack">
+            <h2 class="card-title"><span>Setup</span></h2>
+            <div class="toast-error${this.setupError ? '' : ' is-hidden'}" id="solo-setup-error" style="margin-bottom:0">${escapeHtml(this.setupError)}</div>
+            <div class="profile-filter-group">
+              <div class="profile-filter-label mono">Difficulty</div>
+              <div class="solo-preset-grid" role="group" aria-label="Difficulty preset">
+                ${presetButtons}
+              </div>
+            </div>
+            <div class="field-row${this.preset === 'custom' ? '' : ' is-hidden'}" id="solo-custom-fields">
+              <div class="field">
+                <label>Width (${CUSTOM_BOARD_LIMITS.minWidth}–${CUSTOM_BOARD_LIMITS.maxWidth})</label>
+                <input class="input mono" type="number" id="solo-custom-width" min="${CUSTOM_BOARD_LIMITS.minWidth}" max="${CUSTOM_BOARD_LIMITS.maxWidth}" value="${this.customWidth}" />
+              </div>
+              <div class="field">
+                <label>Height (${CUSTOM_BOARD_LIMITS.minHeight}–${CUSTOM_BOARD_LIMITS.maxHeight})</label>
+                <input class="input mono" type="number" id="solo-custom-height" min="${CUSTOM_BOARD_LIMITS.minHeight}" max="${CUSTOM_BOARD_LIMITS.maxHeight}" value="${this.customHeight}" />
+              </div>
+              <div class="field">
+                <label>Mines</label>
+                <input class="input mono" type="number" id="solo-custom-mines" min="${CUSTOM_BOARD_LIMITS.minMines}" value="${this.customMines}" />
+              </div>
+            </div>
+            <div class="profile-filter-group">
+              <div class="profile-filter-label mono">Mode</div>
+              <div class="mode-actions" role="group" aria-label="Game mode">
+                <button type="button" class="filter-chip${this.mode === 'no_guess' ? ' is-active' : ''}" data-solo-mode="no_guess">No-Guess</button>
+                <button type="button" class="filter-chip${this.mode === 'classic' ? ' is-active' : ''}" data-solo-mode="classic">Classic (50/50)</button>
+              </div>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-solo-play" style="width:100%;margin-top:4px">Play</button>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title">
+              <span>Personal Bests</span>
+              <span class="mono muted" id="solo-lb-meta" style="font-size:11px">${escapeHtml(modeLabel(this.mode))} · ${escapeHtml(presetMeta)}</span>
+            </h2>
+            <div class="table-scroll">
+              <table class="table" id="solo-leaderboard-table">
+                <thead>
+                  <tr><th>Date</th><th>Time</th><th style="text-align:right">Replay</th></tr>
+                </thead>
+                <tbody id="solo-leaderboard-tbody">${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderPlay(): string {
+    if (!this.session) return this.renderMenu();
+    const s = this.session.getSnapshot();
+    const myPct = s.totalSafeCells > 0 ? ((s.revealedSafeCount / s.totalSafeCells) * 100).toFixed(1) : '0.0';
+
+    return `
+      <div class="match-header">
+        <div class="row">
+          <button type="button" class="btn btn-sm" id="btn-solo-menu">← Solo</button>
+          <span class="pill is-active">${modeLabel(s.mode)}</span>
+          <span class="pill mono">${s.boardConfig.width}×${s.boardConfig.height} / ${s.boardConfig.mines}</span>
+          <span class="pill mono">Local</span>
+          ${s.isSeedReplay ? `<span class="pill mono">Seed Replay</span>` : ''}
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-sm" id="btn-solo-restart">Restart</button>
+        </div>
+      </div>
+
+      <div class="solo-play-layout">
+        <div class="hud-strip">
+          <div class="hud-stat">
+            <div class="label">Mines Left</div>
+            <div class="value mono" id="solo-hud-mines">${s.remainingMinesEstimate}</div>
+          </div>
+          <div class="hud-stat">
+            <div class="label">Elapsed</div>
+            <div class="value mono" id="solo-hud-elapsed">${formatTimeMs(s.elapsedMs, 2)}</div>
+          </div>
+          <div class="hud-stat">
+            <div class="label" id="solo-hud-col3-label">${s.mode === 'classic' ? `Penalty (${s.mistakeCount})` : 'Cleared'}</div>
+            <div class="value mono${s.penaltyMs > 0 ? ' penalty' : ''}" id="solo-hud-col3">${s.mode === 'classic' ? `+${(s.penaltyMs / 1000).toFixed(0)}s` : `${myPct}%`}</div>
+          </div>
+          <div class="hud-stat">
+            <div class="label">${s.mode === 'classic' ? 'Effective Time' : 'Status'}</div>
+            <div class="value mono" id="solo-hud-col4">${s.mode === 'classic' ? formatTimeMs(s.elapsedMs + s.penaltyMs, 2) : 'LIVE'}</div>
+          </div>
+        </div>
+
+        <div class="board-stage-frame">
+          <div class="board-viewport${s.status === 'PLAYING' ? ' is-live' : ''}" id="solo-board-viewport">
+            <canvas id="solo-board-canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="board-controls-bar">
+          <div class="mode-switch" role="group" aria-label="Board input mode">
+            <button type="button" class="mode-switch-btn${this.inputMode === 'reveal' ? ' is-active' : ''}" id="solo-btn-mode-reveal" aria-pressed="${this.inputMode === 'reveal' ? 'true' : 'false'}">Reveal</button>
+            <button type="button" class="mode-switch-btn mode-flag${this.inputMode === 'flag' ? ' is-active' : ''}" id="solo-btn-mode-flag" aria-pressed="${this.inputMode === 'flag' ? 'true' : 'false'}"><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</button>
+          </div>
+          <span class="board-mode-hint mono" id="solo-board-mode-hint">${this.inputMode === 'flag' ? 'Tap: Flag · Hold: Reveal' : 'Tap: Reveal · Hold: Flag'}</span>
+          <div class="spacer"></div>
+          <div class="zoom-controls${this.boardZoom > BOARD_MIN_ZOOM + 0.001 ? ' is-zoomed' : ''}" role="group" aria-label="Board zoom">
+            <button type="button" class="btn btn-sm zoom-btn" id="solo-btn-zoom-out" aria-label="Zoom out" ${this.boardZoom <= BOARD_MIN_ZOOM ? 'disabled' : ''}>−</button>
+            <button type="button" class="btn btn-sm zoom-readout mono${this.boardZoom > BOARD_MIN_ZOOM + 0.001 ? ' is-zoomed' : ''}" id="solo-btn-zoom-reset" title="Reset zoom">${Math.round(this.boardZoom * 100)}%</button>
+            <button type="button" class="btn btn-sm zoom-btn" id="solo-btn-zoom-in" aria-label="Zoom in" ${this.boardZoom >= BOARD_MAX_ZOOM ? 'disabled' : ''}>+</button>
+          </div>
+        </div>
+
+        <div id="solo-result-slot"></div>
+      </div>
+    `;
+  }
+
+  render(_snap: ClientSnapshot): string {
+    return this.subView === 'play' ? this.renderPlay() : this.renderMenu();
+  }
+
+  bind(root: HTMLElement): void {
+    if (this.subView === 'menu') {
+      root.querySelector('#btn-solo-back-lobby')?.addEventListener('click', () => this.onBackToLobby());
+      root.querySelectorAll<HTMLElement>('[data-solo-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.dataset.soloPreset as SoloPresetId | undefined;
+          if (!next) return;
+          this.preset = next;
+          this.setupError = '';
+          this.patchMenu(root);
+        });
+      });
+      root.querySelectorAll<HTMLElement>('[data-solo-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.dataset.soloMode as GameMode | undefined;
+          if (!next) return;
+          this.mode = next;
+          this.patchMenu(root);
+        });
+      });
+      const onCustomChange = (field: 'w' | 'h' | 'm', ev: Event) => {
+        const val = Number((ev.target as HTMLInputElement).value);
+        if (field === 'w') this.customWidth = val || 16;
+        else if (field === 'h') this.customHeight = val || 16;
+        else this.customMines = val || 40;
+        this.setupError = '';
+        this.patchMenu(root);
+      };
+      root.querySelector('#solo-custom-width')?.addEventListener('change', (ev) => onCustomChange('w', ev));
+      root.querySelector('#solo-custom-height')?.addEventListener('change', (ev) => onCustomChange('h', ev));
+      root.querySelector('#solo-custom-mines')?.addEventListener('change', (ev) => onCustomChange('m', ev));
+      root.querySelector('#btn-solo-play')?.addEventListener('click', () => {
+        this.startRun();
+      });
+      this.bindLeaderboardReplayButtons(root);
+      return;
+    }
+
+    // Play view bindings
+    const canvas = root.querySelector('#solo-board-canvas') as HTMLCanvasElement | null;
+    if (canvas) {
+      this.ensureRenderer(canvas, root);
+    }
+
+    root.querySelector('#btn-solo-menu')?.addEventListener('click', () => this.openMenu());
+    root.querySelector('#btn-solo-restart')?.addEventListener('click', () => {
+      if (!this.session) return;
+      this.startRun({ mode: this.session.mode, boardConfig: this.session.boardConfig });
+    });
+
+    const setInputMode = (nextMode: BoardInputMode) => {
+      if (this.inputMode === nextMode) return;
+      this.inputMode = nextMode;
+      saveInputMode(nextMode);
+      root.querySelector('#solo-btn-mode-reveal')?.classList.toggle('is-active', nextMode === 'reveal');
+      root.querySelector('#solo-btn-mode-reveal')?.setAttribute('aria-pressed', nextMode === 'reveal' ? 'true' : 'false');
+      root.querySelector('#solo-btn-mode-flag')?.classList.toggle('is-active', nextMode === 'flag');
+      root.querySelector('#solo-btn-mode-flag')?.setAttribute('aria-pressed', nextMode === 'flag' ? 'true' : 'false');
+      const hint = root.querySelector('#solo-board-mode-hint');
+      if (hint) hint.textContent = nextMode === 'flag' ? 'Tap: Flag · Hold: Reveal' : 'Tap: Reveal · Hold: Flag';
+    };
+    root.querySelector('#solo-btn-mode-reveal')?.addEventListener('click', () => setInputMode('reveal'));
+    root.querySelector('#solo-btn-mode-flag')?.addEventListener('click', () => setInputMode('flag'));
+
+    const updateZoom = (zoom: number, center = false) => {
+      this.renderer?.setZoom(zoom, { center });
+      this.boardZoom = this.renderer?.getZoom() ?? Math.max(BOARD_MIN_ZOOM, Math.min(BOARD_MAX_ZOOM, zoom));
+      this.syncZoomControls(root);
+    };
+    root.querySelector('#solo-btn-zoom-out')?.addEventListener('click', () => updateZoom((this.renderer?.getZoom() ?? 1) - 0.25));
+    root.querySelector('#solo-btn-zoom-reset')?.addEventListener('click', () => updateZoom(1, true));
+    root.querySelector('#solo-btn-zoom-in')?.addEventListener('click', () => updateZoom((this.renderer?.getZoom() ?? 1) + 0.25));
+    this.syncZoomControls(root);
+
+    this.paintFrame(root);
+    if (this.session?.isFinished()) {
+      this.handleRunFinished(root);
+    } else {
+      this.startLoop(root);
+    }
+  }
+}

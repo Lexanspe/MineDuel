@@ -1,0 +1,533 @@
+import { promises as fs } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import {
+  isGameMode,
+  PROTOCOL_VERSION,
+  validateCustomBoardConfig,
+  type GameMode,
+  type LeaderboardEntry,
+  type SoloPresetId,
+  type SoloRunRecord,
+  type UserSettings,
+  type UserSoundPresetId,
+} from '@minesweeper/protocol';
+import { AuthError, type AuthService } from '../auth/authService';
+import type { ServerConfig } from '../config';
+import type { MatchManager } from '../game/matchManager';
+import {
+  parseModeFilter,
+  parseProfileScope,
+  parseQueueFilter,
+  ProfileService,
+} from '../profile/profileService';
+import type { RoomManager } from '../rooms/roomManager';
+import {
+  resolveUserSettings,
+  toPublicUser,
+  type StorageRepository,
+} from '../storage/repository';
+
+const VALID_SOUND_PRESETS = new Set<UserSoundPresetId>([
+  'off',
+  'mat_tok',
+  'thock',
+  'soft_drop',
+  'muted_retro',
+]);
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 32768): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new AuthError('INVALID_PAYLOAD', 'Request body too large', 413);
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('Not an object');
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new AuthError('INVALID_PAYLOAD', 'Malformed JSON body', 400);
+  }
+}
+
+export interface ApiDeps {
+  readonly config: ServerConfig;
+  readonly storage: StorageRepository;
+  readonly authService: AuthService;
+  readonly matchManager: MatchManager;
+  readonly roomManager: RoomManager;
+  readonly isUserOnline?: (userId: string) => boolean;
+}
+
+export function createApiHandler(deps: ApiDeps) {
+  const profileService = new ProfileService(deps.storage, deps.isUserOnline ?? (() => false));
+  const resolveBearerUser = async (req: IncomingMessage) => {
+    const authHeader = req.headers.authorization ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) return { hasToken: false, user: null };
+    const user = await deps.authService.resolveToken(token);
+    return { hasToken: true, user };
+  };
+
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const method = req.method ?? 'GET';
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = url.pathname;
+
+    // Minimal CORS support for local Vite dev proxy or future app clients.
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    if (method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    try {
+      if (method === 'GET' && pathname === '/api/health') {
+        sendJson(res, 200, {
+          ok: true,
+          protocolVersion: PROTOCOL_VERSION,
+          serverNowMs: deps.config.clockNowMs(),
+          activeMatches: deps.matchManager.activeCount,
+          activeRooms: deps.roomManager.activeCount,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/guest') {
+        const body = await readJsonBody(req);
+        const result = await deps.authService.createGuest(
+          typeof body.displayName === 'string' ? body.displayName : undefined,
+        );
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/register') {
+        const body = await readJsonBody(req);
+        const result = await deps.authService.register(body.username, body.password);
+        sendJson(res, 201, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        const body = await readJsonBody(req);
+        const result = await deps.authService.login(body.username, body.password);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/me') {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Missing bearer token' });
+          return;
+        }
+        if (!user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Invalid session token' });
+          return;
+        }
+        sendJson(res, 200, { user });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/leaderboard') {
+        const modeParam = url.searchParams.get('mode') ?? 'no_guess';
+        const mode: GameMode = isGameMode(modeParam) ? modeParam : 'no_guess';
+        const users = await deps.storage.listUsers();
+        const registeredUsers = users.filter((u) => !u.isGuest);
+        const sorted = [...registeredUsers].sort((a, b) =>
+          mode === 'no_guess' ? b.noGuessElo - a.noGuessElo : b.classicElo - a.classicElo,
+        );
+        const entries: LeaderboardEntry[] = sorted.slice(0, 50).map((u, idx) => ({
+          rank: idx + 1,
+          userId: u.userId,
+          username: u.username,
+          isGuest: u.isGuest,
+          elo: mode === 'no_guess' ? u.noGuessElo : u.classicElo,
+          wins: mode === 'no_guess' ? u.noGuessWins : u.classicWins,
+          losses: mode === 'no_guess' ? u.noGuessLosses : u.classicLosses,
+          draws: mode === 'no_guess' ? u.noGuessDraws : u.classicDraws,
+        }));
+        sendJson(res, 200, { mode, entries });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/matches/recent') {
+        const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') ?? 20) || 20));
+        const { user } = await resolveBearerUser(req);
+        if (!user) {
+          sendJson(res, 200, { matches: [] });
+          return;
+        }
+        const matches = await deps.storage.listRecentMatches(limit, user.userId);
+        sendJson(res, 200, { matches });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/settings') {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        if (user.isGuest) {
+          sendJson(res, 403, {
+            code: 'GUEST_RANKED_FORBIDDEN',
+            message: 'Registered account required for synced settings',
+          });
+          return;
+        }
+        const stored = await deps.storage.getUserById(user.userId);
+        if (!stored) {
+          sendJson(res, 404, { code: 'NOT_FOUND', message: 'User not found' });
+          return;
+        }
+        sendJson(res, 200, { settings: resolveUserSettings(stored) });
+        return;
+      }
+
+      if ((method === 'PATCH' || method === 'PUT') && pathname === '/api/settings') {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        if (user.isGuest) {
+          sendJson(res, 403, {
+            code: 'GUEST_RANKED_FORBIDDEN',
+            message: 'Registered account required for synced settings',
+          });
+          return;
+        }
+        const stored = await deps.storage.getUserById(user.userId);
+        if (!stored) {
+          sendJson(res, 404, { code: 'NOT_FOUND', message: 'User not found' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const current = resolveUserSettings(stored);
+        let soundPreset = current.soundPreset;
+        let soundVolume = current.soundVolume;
+        let enableAnimations = current.enableAnimations;
+        let leftClickChord = current.leftClickChord;
+        let isProfilePublic = current.isProfilePublic;
+
+        if ('soundPreset' in body) {
+          if (typeof body.soundPreset !== 'string' || !VALID_SOUND_PRESETS.has(body.soundPreset as UserSoundPresetId)) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid soundPreset' });
+            return;
+          }
+          soundPreset = body.soundPreset as UserSoundPresetId;
+        }
+        if ('soundVolume' in body) {
+          if (typeof body.soundVolume !== 'number' || !Number.isFinite(body.soundVolume) || body.soundVolume < 0 || body.soundVolume > 1) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'soundVolume must be a finite number between 0 and 1' });
+            return;
+          }
+          soundVolume = body.soundVolume;
+        }
+        if ('enableAnimations' in body) {
+          if (typeof body.enableAnimations !== 'boolean') {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'enableAnimations must be a boolean' });
+            return;
+          }
+          enableAnimations = body.enableAnimations;
+        }
+        if ('leftClickChord' in body) {
+          if (typeof body.leftClickChord !== 'boolean') {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'leftClickChord must be a boolean' });
+            return;
+          }
+          leftClickChord = body.leftClickChord;
+        }
+        if ('isProfilePublic' in body) {
+          if (typeof body.isProfilePublic !== 'boolean') {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'isProfilePublic must be a boolean' });
+            return;
+          }
+          isProfilePublic = body.isProfilePublic;
+        }
+
+        const nextSettings: UserSettings = {
+          soundPreset,
+          soundVolume,
+          enableAnimations,
+          leftClickChord,
+          isProfilePublic,
+        };
+        const updated = {
+          ...stored,
+          isProfilePublic,
+          settings: nextSettings,
+        };
+        await deps.storage.saveUser(updated);
+        sendJson(res, 200, { settings: nextSettings, user: toPublicUser(updated) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/profile/visibility') {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        if (user.isGuest) {
+          sendJson(res, 403, {
+            code: 'GUEST_RANKED_FORBIDDEN',
+            message: 'Registered account required for profile settings',
+          });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.isProfilePublic !== 'boolean') {
+          sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'isProfilePublic must be a boolean' });
+          return;
+        }
+        const updated = await profileService.updateVisibility(user.userId, body.isProfilePublic);
+        if (!updated) {
+          sendJson(res, 404, { code: 'NOT_FOUND', message: 'Profile not found' });
+          return;
+        }
+        sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/profile/')) {
+        const rest = pathname.slice('/api/profile/'.length);
+        const { user: viewer } = await resolveBearerUser(req);
+        const viewerId = viewer?.userId ?? null;
+
+        if (rest.endsWith('/matches')) {
+          const usernameOrId = decodeURIComponent(rest.slice(0, -'/matches'.length));
+          const queue = parseQueueFilter(url.searchParams.get('queue'));
+          const mode = parseModeFilter(url.searchParams.get('mode'));
+          const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 50) || 50));
+          const matchesRes = await profileService.getProfileMatches(usernameOrId, viewerId, queue, mode, limit);
+          if (!matchesRes) {
+            sendJson(res, 404, { code: 'NOT_FOUND', message: 'Profile not found' });
+            return;
+          }
+          sendJson(res, 200, matchesRes);
+          return;
+        }
+
+        const usernameOrId = decodeURIComponent(rest);
+        const scope = parseProfileScope(url.searchParams.get('scope'));
+        const profile = await profileService.getProfile(usernameOrId, viewerId, scope);
+        if (!profile) {
+          sendJson(res, 404, { code: 'NOT_FOUND', message: 'Profile not found' });
+          return;
+        }
+        sendJson(res, 200, profile);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/solo/runs') {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const runs = await deps.storage.listSoloRuns(user.userId);
+        sendJson(res, 200, { runs });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/solo/runs') {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const body = await readJsonBody(req, 262144);
+        const validPresets = new Set<SoloPresetId>(['beginner', 'intermediate', 'expert', 'custom']);
+        const boardRes = validateCustomBoardConfig(body.boardConfig);
+        const startCell = body.startCell as { x?: unknown; y?: unknown } | undefined;
+        const clicks = body.clicks as { left?: unknown; right?: unknown; chord?: unknown; wasted?: unknown } | undefined;
+        if (
+          typeof body.id !== 'string' ||
+          !/^[a-zA-Z0-9_-]{4,80}$/.test(body.id) ||
+          !isGameMode(body.mode) ||
+          typeof body.preset !== 'string' ||
+          !validPresets.has(body.preset as SoloPresetId) ||
+          !boardRes.ok ||
+          typeof body.seed !== 'string' ||
+          body.seed.length === 0 ||
+          body.seed.length > 64 ||
+          !Array.isArray(body.mines) ||
+          body.mines.length !== boardRes.value.mines ||
+          !body.mines.every((idx) => typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < boardRes.value.width * boardRes.value.height) ||
+          !startCell ||
+          typeof startCell.x !== 'number' ||
+          typeof startCell.y !== 'number' ||
+          typeof body.threeBv !== 'number' ||
+          !Number.isFinite(body.threeBv) ||
+          typeof body.won !== 'boolean' ||
+          typeof body.elapsedMs !== 'number' ||
+          !Number.isFinite(body.elapsedMs) ||
+          typeof body.penaltyMs !== 'number' ||
+          !Number.isFinite(body.penaltyMs) ||
+          typeof body.finalTimeMs !== 'number' ||
+          !Number.isFinite(body.finalTimeMs) ||
+          typeof body.mistakeCount !== 'number' ||
+          !Number.isFinite(body.mistakeCount) ||
+          !clicks ||
+          typeof clicks.left !== 'number' ||
+          typeof clicks.right !== 'number' ||
+          typeof clicks.chord !== 'number' ||
+          typeof clicks.wasted !== 'number' ||
+          typeof body.flagCount !== 'number' ||
+          typeof body.threeBvPerSec !== 'number' ||
+          typeof body.efficiency !== 'number' ||
+          !Array.isArray(body.moves) ||
+          body.moves.length > 5000 ||
+          typeof body.createdAtMs !== 'number' ||
+          !Number.isFinite(body.createdAtMs)
+        ) {
+          sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid solo run payload' });
+          return;
+        }
+        const run: SoloRunRecord = {
+          id: body.id,
+          mode: body.mode,
+          preset: body.preset as SoloPresetId,
+          boardConfig: boardRes.value,
+          seed: body.seed,
+          mines: body.mines as number[],
+          startCell: { x: startCell.x, y: startCell.y },
+          threeBv: body.threeBv,
+          noGuessFallback: Boolean(body.noGuessFallback),
+          won: body.won,
+          elapsedMs: Math.max(0, body.elapsedMs),
+          penaltyMs: Math.max(0, body.penaltyMs),
+          finalTimeMs: Math.max(0, body.finalTimeMs),
+          mistakeCount: Math.max(0, Math.floor(body.mistakeCount)),
+          clicks: {
+            left: Math.max(0, Math.floor(clicks.left)),
+            right: Math.max(0, Math.floor(clicks.right)),
+            chord: Math.max(0, Math.floor(clicks.chord)),
+            wasted: Math.max(0, Math.floor(clicks.wasted)),
+          },
+          flagCount: Math.max(0, Math.floor(body.flagCount)),
+          threeBvPerSec: body.threeBvPerSec,
+          efficiency: body.efficiency,
+          moves: body.moves as SoloRunRecord['moves'],
+          createdAtMs: body.createdAtMs,
+        };
+        await deps.storage.saveSoloRun(user.userId, run);
+        sendJson(res, 201, { run });
+        return;
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/solo/runs/')) {
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const runId = decodeURIComponent(pathname.slice('/api/solo/runs/'.length));
+        const deleted = await deps.storage.deleteSoloRun(user.userId, runId);
+        sendJson(res, 200, { ok: true, deleted });
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/replays/')) {
+        const replayId = decodeURIComponent(pathname.slice('/api/replays/'.length));
+        const replay = await deps.storage.getReplay(replayId);
+        if (!replay) {
+          sendJson(res, 404, { code: 'NOT_FOUND', message: 'Replay not found' });
+          return;
+        }
+        sendJson(res, 200, replay);
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/rooms/')) {
+        const code = decodeURIComponent(pathname.slice('/api/rooms/'.length));
+        const room = deps.roomManager.getRoomSnapshot(code);
+        if (!room) {
+          sendJson(res, 404, { code: 'ROOM_NOT_FOUND', message: 'Room not found' });
+          return;
+        }
+        sendJson(res, 200, { room });
+        return;
+      }
+
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 404, { code: 'NOT_FOUND', message: 'Endpoint not found' });
+        return;
+      }
+
+      // Serve built web app static files if configured.
+      if (deps.config.staticDir && (method === 'GET' || method === 'HEAD')) {
+        const resolvedRoot = path.resolve(deps.config.staticDir);
+        const safeRel = path.normalize(pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, ''));
+        let target = path.resolve(resolvedRoot, safeRel);
+        if (!target.startsWith(resolvedRoot)) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        try {
+          const stat = await fs.stat(target);
+          if (stat.isDirectory()) target = path.join(target, 'index.html');
+        } catch {
+          target = path.join(resolvedRoot, 'index.html');
+        }
+        try {
+          const content = await fs.readFile(target);
+          const ext = path.extname(target).toLowerCase();
+          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+          res.end(method === 'HEAD' ? undefined : content);
+          return;
+        } catch {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+      }
+
+      res.writeHead(404);
+      res.end('Not found');
+    } catch (err) {
+      if (err instanceof AuthError) {
+        sendJson(res, err.statusCode, { code: err.code, message: err.message });
+        return;
+      }
+      console.error('[http] Unhandled error:', err);
+      sendJson(res, 500, { code: 'INTERNAL_ERROR', message: 'Internal server error' });
+    }
+  };
+}

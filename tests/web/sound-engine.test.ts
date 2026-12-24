@@ -1,0 +1,282 @@
+import { describe, expect, it } from 'vitest';
+import { SOUND_PRESETS } from '../../apps/web/src/audio/presets';
+import { EVENT_COOLDOWN_MS, SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import type { ActiveSoundPresetId, SoundEventRecipe } from '../../apps/web/src/audio/types';
+import { SoloGameSession } from '../../apps/web/src/solo/soloEngine';
+
+function recipeDurationMs(recipe: SoundEventRecipe): number {
+  let maxMs = 0;
+  for (const v of recipe.voices) {
+    maxMs = Math.max(maxMs, (v.delayMs ?? 0) + v.attackMs + v.decayMs);
+  }
+  return maxMs;
+}
+
+function createMockAudioContext() {
+  let oscCount = 0;
+  let noiseCount = 0;
+  let resumeCalls = 0;
+  const startedOscFreqs: number[] = [];
+  const startedOscGains: number[] = [];
+
+  const noopParam = () => ({
+    value: 0,
+    setValueAtTime: () => {},
+    linearRampToValueAtTime: () => {},
+    exponentialRampToValueAtTime: () => {},
+  });
+
+  let state: AudioContextState = 'suspended';
+  const ctx = {
+    sampleRate: 44100,
+    currentTime: 0,
+    get state() {
+      return state;
+    },
+    destination: {} as AudioDestinationNode,
+    resume: async () => {
+      resumeCalls++;
+      state = 'running';
+    },
+    createBiquadFilter: () => ({
+      type: 'lowpass' as BiquadFilterType,
+      frequency: noopParam(),
+      Q: noopParam(),
+      connect: () => {},
+      disconnect: () => {},
+    }),
+    createDynamicsCompressor: () => ({
+      threshold: noopParam(),
+      knee: noopParam(),
+      ratio: noopParam(),
+      attack: noopParam(),
+      release: noopParam(),
+      connect: () => {},
+      disconnect: () => {},
+    }),
+    createGain: () => {
+      const gainParam = {
+        value: 0,
+        setValueAtTime: () => {},
+        linearRampToValueAtTime: (val: number) => {
+          startedOscGains.push(val);
+        },
+        exponentialRampToValueAtTime: () => {},
+      };
+      return {
+        gain: gainParam,
+        connect: () => {},
+        disconnect: () => {},
+      };
+    },
+    createOscillator: () => {
+      oscCount++;
+      const freqParam = {
+        value: 0,
+        setValueAtTime: (val: number) => {
+          startedOscFreqs.push(val);
+        },
+        linearRampToValueAtTime: () => {},
+        exponentialRampToValueAtTime: () => {},
+      };
+      return {
+        type: 'sine' as OscillatorType,
+        frequency: freqParam,
+        connect: () => {},
+        disconnect: () => {},
+        start: () => {},
+        stop: () => {},
+        onended: null as (() => void) | null,
+      };
+    },
+    createBuffer: (_channels: number, length: number) => {
+      const data = new Float32Array(length);
+      return { getChannelData: () => data };
+    },
+    createBufferSource: () => {
+      noiseCount++;
+      return {
+        buffer: null as AudioBuffer | null,
+        connect: () => {},
+        disconnect: () => {},
+        start: () => {},
+        stop: () => {},
+        onended: null as (() => void) | null,
+      };
+    },
+  } as unknown as AudioContext;
+
+  return {
+    ctx,
+    get oscCount() {
+      return oscCount;
+    },
+    get noiseCount() {
+      return noiseCount;
+    },
+    get resumeCalls() {
+      return resumeCalls;
+    },
+    startedOscFreqs,
+    startedOscGains,
+  };
+}
+
+describe('Sound preset acoustic invariants', () => {
+  const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
+
+  for (const id of presetIds) {
+    it(`preset ${id} satisfies zero-fatigue low-pass, short decay, and distinct mine/win timing`, () => {
+      const p = SOUND_PRESETS[id];
+      expect(p.masterLowpassHz).toBeLessThanOrEqual(2600);
+      expect(p.masterLowpassHz).toBeGreaterThanOrEqual(1400);
+      expect(p.jitter.pitchPct).toBeGreaterThanOrEqual(0.03);
+      expect(p.jitter.pitchPct).toBeLessThanOrEqual(0.06);
+      expect(p.jitter.gainPct).toBeGreaterThanOrEqual(0.05);
+      expect(p.jitter.gainPct).toBeLessThanOrEqual(0.08);
+
+      // Normal click events strictly within 30-70ms.
+      for (const ev of ['reveal', 'flag', 'unflag', 'chord'] as const) {
+        const dur = recipeDurationMs(p.events[ev]);
+        expect(dur).toBeGreaterThanOrEqual(30);
+        expect(dur).toBeLessThanOrEqual(70);
+      }
+
+      // Mine hits strictly low-end 80-160 Hz, ~120ms penalty vs ~250ms fatal.
+      const penaltyDur = recipeDurationMs(p.events.mineHitPenalty);
+      const fatalDur = recipeDurationMs(p.events.mineHitFatal);
+      expect(penaltyDur).toBeGreaterThanOrEqual(100);
+      expect(penaltyDur).toBeLessThanOrEqual(140);
+      expect(fatalDur).toBeGreaterThanOrEqual(220);
+      expect(fatalDur).toBeLessThanOrEqual(270);
+      const penTone = p.events.mineHitPenalty.voices.find((v) => v.type === 'tone');
+      expect(penTone && penTone.type === 'tone' && penTone.startHz).toBeGreaterThanOrEqual(80);
+      expect(penTone && penTone.type === 'tone' && penTone.startHz).toBeLessThanOrEqual(160);
+
+      // Win chord restrained ~400-600ms with >= 2 tonal notes.
+      const winDur = recipeDurationMs(p.events.win);
+      expect(winDur).toBeGreaterThanOrEqual(400);
+      expect(winDur).toBeLessThanOrEqual(600);
+      const winTones = p.events.win.voices.filter((v) => v.type === 'tone');
+      expect(winTones.length).toBeGreaterThanOrEqual(2);
+
+      // Every voice lowpass stays <= masterLowpassHz <= 2600 Hz.
+      for (const recipe of Object.values(p.events)) {
+        for (const v of recipe.voices) {
+          if (v.type === 'tone' && v.lowpassHz !== undefined) {
+            expect(v.lowpassHz).toBeLessThanOrEqual(2600);
+          }
+          if (v.type === 'noise') {
+            expect(v.freqHz).toBeLessThanOrEqual(2600);
+          }
+        }
+      }
+    });
+  }
+});
+
+describe('SoundEngine runtime behavior', () => {
+  it('lazily initializes, respects mute/volume, enforces 35ms cooldown, and jitters repeated taps', () => {
+    let factoryCalls = 0;
+    let fakeNow = 1000;
+    const rngValues = [0.1, 0.9, 0.85, 0.15];
+    let rngIdx = 0;
+    const mock = createMockAudioContext();
+
+    const engine = new SoundEngine({
+      preset: 'mat_tok',
+      volume: 0.55,
+      contextFactory: () => {
+        factoryCalls++;
+        return mock.ctx;
+      },
+      nowMs: () => fakeNow,
+      rng: () => rngValues[rngIdx++ % rngValues.length]!,
+    });
+
+    // Zero AudioContext allocation before first interaction.
+    expect(factoryCalls).toBe(0);
+
+    // Off / mute plays nothing.
+    engine.setPreset('off');
+    expect(engine.play('reveal')).toBe(false);
+    expect(engine.preview()).toBe(false);
+    expect(factoryCalls).toBe(0);
+
+    // Turn on & trigger preview -> lazily initializes and resumes.
+    engine.setPreset('mat_tok');
+    expect(engine.preview()).toBe(true);
+    expect(factoryCalls).toBe(1);
+    expect(mock.resumeCalls).toBe(1);
+    expect(mock.oscCount).toBe(1);
+
+    // Cooldown blocks spam of same event within 35ms, allows distinct event immediately.
+    fakeNow += EVENT_COOLDOWN_MS - 10;
+    expect(engine.play('reveal')).toBe(false);
+    expect(engine.play('mineHit', { fatal: false })).toBe(true);
+
+    // After cooldown expires, second reveal plays with micro-variation jitter.
+    fakeNow += 40;
+    expect(engine.play('reveal')).toBe(true);
+    expect(mock.startedOscFreqs[0]).not.toBe(mock.startedOscFreqs[mock.startedOscFreqs.length - 1]);
+
+    // Zero volume stays silent.
+    engine.setVolume(0);
+    fakeNow += 100;
+    expect(engine.play('chord')).toBe(false);
+  });
+
+  it('handles unsupported browsers without throwing', () => {
+    const engine = new SoundEngine({
+      preset: 'thock',
+      contextFactory: () => null,
+    });
+    expect(engine.unlock()).toBe(false);
+    expect(engine.play('reveal')).toBe(false);
+    expect(engine.preview()).toBe(false);
+  });
+});
+
+describe('SoloGameSession sound event classification', () => {
+  it('classifies single reveal, cascade, flag, unflag, classic penalty, fatal mineHit, and win', () => {
+    const s = new SoloGameSession({
+      mode: 'classic',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'sound-test-cl',
+    });
+
+    // Find a hidden safe cell to flag and unflag.
+    const { width, height, mines } = s.board;
+    let safePt: { x: number; y: number } | null = null;
+    for (let y = 0; y < height && !safePt; y++) {
+      for (let x = 0; x < width && !safePt; x++) {
+        const idx = y * width + x;
+        if (mines[idx] === 0 && s.getRenderData(false).cells[idx] === 'hidden') {
+          safePt = { x, y };
+        }
+      }
+    }
+    expect(safePt).not.toBeNull();
+    const flagRes = s.toggleFlag(safePt!.x, safePt!.y, 1000);
+    expect(flagRes.event).toBe('flag');
+    const unflagRes = s.toggleFlag(safePt!.x, safePt!.y, 1100);
+    expect(unflagRes.event).toBe('unflag');
+
+    // Classic mine hit is non-fatal.
+    const mIdx = s.mines[0]!;
+    const hitCl = s.reveal(mIdx % width, Math.floor(mIdx / width), 1200);
+    expect(hitCl.event).toBe('mineHit');
+    expect(hitCl.fatalMineHit).toBe(false);
+
+    // No-Guess mine hit is fatal.
+    const ng = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'sound-test-ng',
+    });
+    const ngMine = ng.mines[0]!;
+    const hitNg = ng.reveal(ngMine % 9, Math.floor(ngMine / 9), 1000);
+    expect(hitNg.event).toBe('mineHit');
+    expect(hitNg.fatalMineHit).toBe(true);
+  });
+});

@@ -1,0 +1,16 @@
+{
+  "name": "@minesweeper/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "vite build --config vite.config.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@minesweeper/protocol": "*",
+    "@minesweeper/core": "*",
+    "ws": "^8.18.0"
+  }
+}

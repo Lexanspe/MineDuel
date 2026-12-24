@@ -1,0 +1,1488 @@
+import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import type { SoundEngine } from '../audio/soundEngine';
+import type { EloDelta, GameMode, MatchPhase, PlayerRoundStatus, RoundEndedPayload } from '@minesweeper/protocol';
+import {
+  BoardAnimationController,
+  computeChaseDrainRatio,
+  createConfettiSpecs,
+  getChaseUrgency,
+  sampleEloTick,
+  type BoardFinishOutcome,
+} from '../canvas/boardAnimations';
+import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
+import { BoardRenderer } from '../canvas/boardRenderer';
+import {
+  loadInputMode,
+  loadLeftClickChord,
+  saveInputMode,
+  type BoardInputMode,
+} from '../settings/preferences';
+import { flashTextIfChanged, triggerAnimClass } from './animUtils';
+import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
+
+export type StatusTone = 'neutral' | 'live' | 'win' | 'loss';
+
+export interface HudStatusBadge {
+  readonly text: string;
+  readonly tone: StatusTone;
+}
+
+export function resolveHudStatusBadge(m: ActiveMatchView, myId: string): HudStatusBadge {
+  if (m.status === 'LOST_MINE') return { text: 'MINE!', tone: 'loss' };
+  if (m.status === 'FORFEITED') return { text: 'FORFEIT', tone: 'loss' };
+  if (m.status === 'WON') return { text: 'WON', tone: 'win' };
+  if (m.lastRoundEnded && m.lastRoundEnded.roundNumber === m.roundNumber) {
+    if (m.lastRoundEnded.winnerUserId === null) return { text: 'DRAW', tone: 'neutral' };
+    return m.lastRoundEnded.winnerUserId === myId
+      ? { text: 'WON', tone: 'win' }
+      : { text: 'LOST', tone: 'loss' };
+  }
+  if (m.status === 'FINISHED') return { text: 'SOLVED', tone: 'win' };
+  if (m.phase === 'COUNTDOWN') return { text: 'READY', tone: 'neutral' };
+  return { text: 'LIVE', tone: 'live' };
+}
+
+export function formatHumanOutcomeReason(r: RoundEndedPayload, myId: string): string {
+  const wonByMe = r.winnerUserId === myId;
+  const winnerStats = r.winnerUserId ? r.stats.find((s) => s.userId === r.winnerUserId) : undefined;
+  const loserStats = r.winnerUserId ? r.stats.find((s) => s.userId !== r.winnerUserId) : undefined;
+  const bothFinished =
+    winnerStats !== undefined &&
+    loserStats !== undefined &&
+    winnerStats.completionTimeMs !== null &&
+    loserStats.completionTimeMs !== null &&
+    winnerStats.finalTimeMs !== null &&
+    loserStats.finalTimeMs !== null;
+  const rawDiffMs = bothFinished ? loserStats.finalTimeMs! - winnerStats.finalTimeMs! : 0;
+  const formattedDiff = bothFinished && rawDiffMs >= 50 ? (rawDiffMs / 1000).toFixed(1) : null;
+  const diffSec = formattedDiff !== null && formattedDiff !== '0.0' ? formattedDiff : null;
+
+  switch (r.reason) {
+    case 'OPPONENT_HIT_MINE':
+      return wonByMe ? 'Opponent hit a mine' : 'You hit a mine';
+    case 'SOLVED_FIRST':
+      if (diffSec !== null) {
+        return wonByMe ? `Solved ${diffSec}s faster` : `Opponent solved ${diffSec}s faster`;
+      }
+      return wonByMe ? 'You solved faster than opponent' : 'Opponent solved faster than you';
+    case 'LOWER_FINAL_TIME':
+      if (
+        winnerStats &&
+        loserStats &&
+        loserStats.penaltyMs > winnerStats.penaltyMs &&
+        winnerStats.elapsedMs >= loserStats.elapsedMs
+      ) {
+        return 'Time penalty decided';
+      }
+      if (diffSec !== null) {
+        return wonByMe ? `Solved ${diffSec}s faster` : `Opponent solved ${diffSec}s faster`;
+      }
+      return wonByMe ? 'You solved faster than opponent' : 'Opponent solved faster than you';
+    case 'OPPONENT_EXCEEDED_TIME':
+      if (loserStats && loserStats.penaltyMs > 0) {
+        return 'Time penalty decided';
+      }
+      return wonByMe ? 'Opponent ran out of chase time' : 'Target time exceeded';
+    case 'FORFEIT':
+      return wonByMe ? 'Opponent forfeited' : 'You forfeited';
+    case 'DRAW':
+      return 'Both players tied';
+  }
+}
+
+export interface BoardOutcomeBannerData {
+  readonly tone: 'win' | 'loss' | 'draw';
+  readonly tag: string;
+  readonly detail: string;
+}
+
+export function buildBoardOutcomeBanner(
+  m: ActiveMatchView,
+  myId: string,
+): BoardOutcomeBannerData | null {
+  const r = m.lastRoundEnded;
+  if (!r || r.roundNumber !== m.roundNumber) return null;
+  const isMatchEnd = Boolean(m.matchEnded || r.seriesComplete);
+  const detail = formatHumanOutcomeReason(r, myId);
+  if (r.winnerUserId === null) {
+    return {
+      tone: 'draw',
+      tag: isMatchEnd ? 'DRAW' : 'ROUND DRAW',
+      detail,
+    };
+  }
+  if (r.winnerUserId === myId) {
+    return {
+      tone: 'win',
+      tag: isMatchEnd ? 'YOU WON' : 'ROUND WON',
+      detail,
+    };
+  }
+  return {
+    tone: 'loss',
+    tag: isMatchEnd ? 'YOU LOST' : 'ROUND LOST',
+    detail,
+  };
+}
+
+function resolveOppStripStatus(
+  opp: ReturnType<typeof buildProgressPanelPair>['opponent'],
+  m: ActiveMatchView,
+  myId: string,
+): { label: string; tone: StatusTone } {
+  if (!opp.connected && opp.status === 'PLAYING') return { label: 'DC', tone: 'loss' };
+  if (opp.status === 'LOST_MINE') return { label: 'MINE!', tone: 'loss' };
+  if (opp.status === 'FORFEITED') return { label: 'FF', tone: 'loss' };
+  if (opp.status === 'WON') return { label: 'WON', tone: 'win' };
+  if (opp.status === 'FINISHED') return { label: 'SOLVED', tone: 'win' };
+  if (m.lastRoundEnded && m.lastRoundEnded.roundNumber === m.roundNumber) {
+    if (m.lastRoundEnded.winnerUserId === null) return { label: 'DRAW', tone: 'neutral' };
+    return m.lastRoundEnded.winnerUserId !== myId
+      ? { label: 'WON', tone: 'win' }
+      : { label: 'LOST', tone: 'loss' };
+  }
+  if (opp.status === 'PLAYING' && opp.phase === 'COUNTDOWN') return { label: 'RDY', tone: 'neutral' };
+  return { label: 'LIVE', tone: 'live' };
+}
+
+function renderOutcomeBannerInner(banner: BoardOutcomeBannerData, dismissible = true): string {
+  const closeBtn = dismissible
+    ? `<button type="button" class="board-outcome-dismiss" id="btn-dismiss-outcome" aria-label="Dismiss outcome banner">×</button>`
+    : '';
+  return `<span class="board-outcome-copy"><span class="board-outcome-tag">${escapeHtml(banner.tag)}</span><span class="board-outcome-detail">${escapeHtml(banner.detail)}</span></span>${closeBtn}`;
+}
+
+function renderPips(
+  score: number,
+  winsNeeded: number,
+  prevScore: number | null,
+  animate: boolean,
+  role: 'self' | 'opp',
+): string {
+  const parts: string[] = [];
+  for (let i = 0; i < winsNeeded; i++) {
+    const filled = i < score;
+    const justFilled = animate && prevScore !== null && i >= prevScore && i < score;
+    parts.push(`<span class="series-pip is-${role}${filled ? ' is-filled' : ''}${justFilled ? ' pip-pop' : ''}"></span>`);
+  }
+  return `<span class="series-pips" aria-hidden="true">${parts.join('')}</span>`;
+}
+
+function renderSeriesScoreHtml(
+  m: ActiveMatchView,
+  myId: string,
+  prevScores: Record<string, number> | null,
+  animate: boolean,
+  compact = false,
+): string {
+  const meInfo = m.players.find((p) => p.userId === myId);
+  const oppInfo = m.players.find((p) => p.userId !== myId);
+  const oppId = oppInfo?.userId ?? '';
+  const myScore = m.scores[myId] ?? 0;
+  const oppScore = oppId ? (m.scores[oppId] ?? 0) : 0;
+  const prevMy = prevScores ? (prevScores[myId] ?? myScore) : null;
+  const prevOpp = prevScores && oppId ? (prevScores[oppId] ?? oppScore) : null;
+  const myBump = animate && prevMy !== null && myScore > prevMy;
+  const oppBump = animate && prevOpp !== null && oppScore > prevOpp;
+  const winsNeeded = Math.ceil(m.bestOf / 2);
+
+  return `
+    <span class="series-score${compact ? ' is-compact' : ''}">
+      <span class="score-side is-self">
+        <span class="score-marker is-self" aria-hidden="true"></span>
+        <span class="score-name">${escapeHtml(meInfo?.username ?? 'You')}</span>
+        ${compact ? '' : renderPips(myScore, winsNeeded, prevMy, animate, 'self')}
+      </span>
+      <span class="score-digits">
+        <span class="score-num is-self${myBump ? ' score-bump' : ''}">${myScore}</span>
+        <span class="score-sep">:</span>
+        <span class="score-num is-opp${oppBump ? ' score-bump' : ''}">${oppScore}</span>
+      </span>
+      <span class="score-side is-opp">
+        ${compact ? '' : renderPips(oppScore, winsNeeded, prevOpp, animate, 'opp')}
+        <span class="score-name">${escapeHtml(oppInfo?.username ?? 'Opponent')}</span>
+        <span class="score-marker is-opp" aria-hidden="true"></span>
+      </span>
+    </span>
+  `;
+}
+
+function renderIntroCardHtml(m: ActiveMatchView, myId: string): string {
+  const meInfo = m.players.find((p) => p.userId === myId);
+  const oppInfo = m.players.find((p) => p.userId !== myId);
+  const tierLabel = m.isRanked ? 'Ranked' : m.roomCode ? 'Custom' : 'Unranked';
+  const showMeElo = m.isRanked && typeof meInfo?.elo === 'number';
+  const showOppElo = m.isRanked && typeof oppInfo?.elo === 'number';
+  return `
+    <div class="match-intro-card">
+      <div class="match-intro-meta">
+        ${escapeHtml(modeLabel(m.mode))} · ${m.boardConfig.width}×${m.boardConfig.height} / ${m.boardConfig.mines} · Bo${m.bestOf} · ${tierLabel}
+      </div>
+      <div class="match-intro-vs">
+        <div class="match-intro-side left">
+          <div class="match-intro-name">${escapeHtml(meInfo?.username ?? 'You')}</div>
+          ${showMeElo ? `<div class="match-intro-elo">${meInfo!.elo} Elo</div>` : ''}
+        </div>
+        <div class="match-intro-sep">VS</div>
+        <div class="match-intro-side right">
+          <div class="match-intro-name">${escapeHtml(oppInfo?.username ?? 'Opponent')}</div>
+          ${showOppElo ? `<div class="match-intro-elo">${oppInfo!.elo} Elo</div>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export class MatchViewController {
+  private readonly boardAnim = new BoardAnimationController();
+  private renderer: BoardRenderer | null = null;
+  private boundCanvas: HTMLCanvasElement | null = null;
+  private rafId: number | null = null;
+  private leftClickChord = loadLeftClickChord();
+  private showMinesAfterRound = true;
+  private inputMode: BoardInputMode = loadInputMode();
+  private boardZoom = 1;
+  private mobileDetailsOpen = false;
+  private mobileFocusMode = false;
+
+  private introMatchId: string | null = null;
+  private introEndsAtMs: number | null = null;
+  private prevRoundNumber = 0;
+  private prevScores: Record<string, number> = {};
+  private lastCountdownLabel: string | null = null;
+  private lastChaseKey = '';
+  private chaseSpan: { key: string; totalMs: number } | null = null;
+  private lastChaseUrgentSec: number | null = null;
+  private chaseExitTimer: ReturnType<typeof setTimeout> | null = null;
+  private penaltyToastTimer: ReturnType<typeof setTimeout> | null = null;
+  private confettiTimer: ReturnType<typeof setTimeout> | null = null;
+  private resultStatsOpen = false;
+  private outcomeDismissedKey: string | null = null;
+  private winConfettiRoundKey: string | null = null;
+  private buzzedMineKey: string | null = null;
+  private lastOutcomeBannerKey = '';
+  private lastMistakeCount = 0;
+  private lastResultKey = '';
+  private lastEloKey = '';
+  private finishedRoundKey: string | null = null;
+  private animatedResultReplayId: string | null = null;
+  private animatedEloMatchId: string | null = null;
+  private eloAnim: {
+    startedAtMs: number;
+    durationMs: number;
+    entries: readonly EloDelta[];
+  } | null = null;
+  private audioRoundKey: string | null = null;
+  private prevAudioPhase: MatchPhase | null = null;
+  private prevAudioRevealed = 0;
+  private prevAudioChords = 0;
+  private prevAudioMistakes = 0;
+  private prevAudioStatus: PlayerRoundStatus | null = null;
+  private winSoundRoundKey: string | null = null;
+
+  constructor(
+    private readonly client: GameClient,
+    private readonly onOpenReplay: (replayId: string) => void,
+    private readonly onBackToLobby: () => void,
+    private readonly isAnimationsEnabled: () => boolean,
+    private readonly onOpenProfile?: (username: string) => void,
+    private readonly sound?: SoundEngine,
+    private readonly onNewGame?: (mode: GameMode, isRanked: boolean) => void,
+  ) {}
+
+  setLeftClickChord(enabled: boolean): void {
+    this.leftClickChord = enabled;
+  }
+
+  private resetAudioBaseline(m: ActiveMatchView): void {
+    this.audioRoundKey = `${m.matchId}:${m.roundNumber}`;
+    this.prevAudioPhase = m.phase;
+    this.prevAudioRevealed = m.revealedSafeCount;
+    this.prevAudioChords = m.clicks.chord;
+    this.prevAudioMistakes = m.mistakeCount;
+    this.prevAudioStatus = m.status;
+  }
+
+  setAnimationsEnabled(enabled: boolean, root: HTMLElement): void {
+    this.renderer?.setAnimationsEnabled(enabled);
+    if (!enabled) {
+      if (this.introEndsAtMs !== null) {
+        this.introEndsAtMs = null;
+        root.querySelector('#match-intro-slot')?.classList.add('is-hidden');
+      }
+      if (this.eloAnim) {
+        this.applyEloValues(root, true);
+        this.eloAnim = null;
+      }
+      root.querySelector('.board-stage-frame')?.classList.remove('stage-finish-win', 'stage-finish-loss', 'stage-blast-loss');
+      root.querySelector('#board-outcome-banner')?.classList.remove('outcome-banner-in');
+      this.clearConfetti(root);
+    }
+    this.paintFrame(root);
+  }
+
+  private clearConfetti(root?: HTMLElement): void {
+    if (this.confettiTimer) {
+      clearTimeout(this.confettiTimer);
+      this.confettiTimer = null;
+    }
+    if (root) {
+      const layer = root.querySelector('#match-confetti-layer');
+      if (layer) layer.innerHTML = '';
+    }
+  }
+
+  private prefersReducedMotion(): boolean {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  private spawnWinConfetti(root: HTMLElement): void {
+    if (!this.isAnimationsEnabled() || this.prefersReducedMotion()) return;
+    const layer = root.querySelector('#match-confetti-layer');
+    if (!layer) return;
+    this.clearConfetti(root);
+    const specs = createConfettiSpecs(28);
+    layer.innerHTML = specs
+      .map(
+        (p) =>
+          `<span class="confetti-piece" style="left:${p.xPct}%;width:${p.widthPx}px;height:${p.heightPx}px;background:${p.color};--dx:${p.dxPx}px;--dy:${p.dyPx}px;--rot:${p.rotDeg}deg;--delay:${p.delayMs}ms;--dur:${p.durationMs}ms"></span>`,
+      )
+      .join('');
+    this.confettiTimer = setTimeout(() => {
+      this.confettiTimer = null;
+      const curLayer = root.querySelector('#match-confetti-layer');
+      if (curLayer) curLayer.innerHTML = '';
+    }, 1550);
+  }
+
+  private triggerMineHaptic(key: string): void {
+    if (this.buzzedMineKey === key) return;
+    this.buzzedMineKey = key;
+    try {
+      navigator.vibrate?.(40);
+    } catch {
+      // ignore unsupported vibrate API
+    }
+  }
+
+  private applyEloValues(root: HTMLElement, snapFinal: boolean, perfNow = 0): void {
+    if (!this.eloAnim) return;
+    const byId = new Map(this.eloAnim.entries.map((ec) => [ec.userId, ec]));
+    const elapsed = snapFinal ? this.eloAnim.durationMs : perfNow - this.eloAnim.startedAtMs;
+    root.querySelectorAll<HTMLElement>('[data-elo-user]').forEach((el) => {
+      const uid = el.dataset.eloUser;
+      const ec = uid ? byId.get(uid) : undefined;
+      if (!ec) return;
+      el.textContent = String(sampleEloTick(ec.before, ec.after, elapsed, this.eloAnim!.durationMs));
+    });
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private clearChaseExitTimer(): void {
+    if (this.chaseExitTimer) {
+      clearTimeout(this.chaseExitTimer);
+      this.chaseExitTimer = null;
+    }
+  }
+
+  private clearPenaltyToastTimer(): void {
+    if (this.penaltyToastTimer) {
+      clearTimeout(this.penaltyToastTimer);
+      this.penaltyToastTimer = null;
+    }
+  }
+
+  destroy(): void {
+    this.stopLoop();
+    this.clearChaseExitTimer();
+    this.clearPenaltyToastTimer();
+    this.clearConfetti();
+    this.boardAnim.reset();
+    if (this.renderer) {
+      this.renderer.destroy();
+      this.renderer = null;
+    }
+    this.boundCanvas = null;
+    this.boardZoom = 1;
+    this.mobileDetailsOpen = false;
+    this.mobileFocusMode = false;
+    if (typeof document !== 'undefined') {
+      document.querySelector('.app-shell')?.classList.remove('focus-mode', 'has-result');
+    }
+    this.introEndsAtMs = null;
+    this.prevRoundNumber = 0;
+    this.prevScores = {};
+    this.lastCountdownLabel = null;
+    this.lastChaseKey = '';
+    this.chaseSpan = null;
+    this.lastChaseUrgentSec = null;
+    this.resultStatsOpen = false;
+    this.outcomeDismissedKey = null;
+    this.winConfettiRoundKey = null;
+    this.buzzedMineKey = null;
+    this.lastOutcomeBannerKey = '';
+    this.lastMistakeCount = 0;
+    this.lastResultKey = '';
+    this.lastEloKey = '';
+    this.finishedRoundKey = null;
+    this.animatedResultReplayId = null;
+    this.animatedEloMatchId = null;
+    this.eloAnim = null;
+    this.audioRoundKey = null;
+    this.prevAudioPhase = null;
+    this.prevAudioRevealed = 0;
+    this.prevAudioChords = 0;
+    this.prevAudioMistakes = 0;
+    this.prevAudioStatus = null;
+    this.winSoundRoundKey = null;
+  }
+
+  private ensureRenderer(canvas: HTMLCanvasElement): void {
+    if (this.boundCanvas === canvas && this.renderer) return;
+    this.renderer?.destroy();
+    this.boundCanvas = canvas;
+    this.renderer = new BoardRenderer(canvas, {
+      interactive: true,
+      maxWidthPx: 820,
+      maxHeightPx: 540,
+      anim: this.boardAnim,
+      callbacks: {
+        onReveal: (x, y) => {
+          this.sound?.unlock();
+          this.client.revealCell(x, y);
+        },
+        onFlag: (x, y) => {
+          this.sound?.unlock();
+          const m = this.client.getSnapshot().match;
+          if (m && m.phase === 'ACTIVE' && m.status === 'PLAYING') {
+            const idx = y * m.boardConfig.width + x;
+            const cell = m.cells[idx];
+            if (cell === 'hidden') this.sound?.play('flag');
+            else if (cell === 'flagged') this.sound?.play('unflag');
+          }
+          this.client.toggleFlag(x, y);
+        },
+        onChord: (x, y) => {
+          this.sound?.unlock();
+          this.client.chordCell(x, y);
+        },
+        isLeftClickChordEnabled: () => this.leftClickChord,
+        getInputMode: () => this.inputMode,
+        onZoomChange: (zoom) => {
+          this.boardZoom = zoom;
+          const layout = this.boundCanvas?.closest('.match-layout') as HTMLElement | null;
+          if (layout) this.syncZoomControls(layout);
+        },
+        isInputEnabled: () => {
+          const m = this.client.getSnapshot().match;
+          return Boolean(m && m.phase === 'ACTIVE' && m.status === 'PLAYING');
+        },
+        isAnimationsEnabled: () => this.isAnimationsEnabled(),
+      },
+    });
+  }
+
+  private triggerClassAnimation(el: Element | null, cls: string): void {
+    triggerAnimClass(el, cls, this.isAnimationsEnabled());
+  }
+
+  private patchChaseSlot(root: HTMLElement, m: ActiveMatchView, myId: string): void {
+    const chaseKey =
+      m.chase && m.phase === 'ACTIVE'
+        ? `${m.chase.chasingUserId}:${m.chase.leaderFinalTimeMs}:${m.chase.chasingPenaltyMs}`
+        : '';
+    if (chaseKey === this.lastChaseKey) return;
+    this.lastChaseKey = chaseKey;
+
+    const shell = root.querySelector('#match-chase-shell');
+    const slot = root.querySelector('#match-chase-slot');
+    if (!slot) return;
+
+    if (!m.chase || m.phase !== 'ACTIVE') {
+      shell?.classList.remove('is-open');
+      this.chaseSpan = null;
+      this.lastChaseUrgentSec = null;
+      this.clearChaseExitTimer();
+      if (this.isAnimationsEnabled() && slot.innerHTML.trim() !== '') {
+        this.chaseExitTimer = setTimeout(() => {
+          this.chaseExitTimer = null;
+          if (this.lastChaseKey === '') {
+            slot.innerHTML = '';
+          }
+        }, 200);
+      } else {
+        slot.innerHTML = '';
+      }
+      return;
+    }
+
+    this.clearChaseExitTimer();
+    const serverNow = this.client.getServerNowMs();
+    const rem = Math.max(0, m.chase.deadlineMs - serverNow);
+    const spanKey = `${m.matchId}:${m.roundNumber}`;
+    const wasOpen = Boolean(shell?.classList.contains('is-open'));
+    if (!this.chaseSpan || this.chaseSpan.key !== spanKey) {
+      this.chaseSpan = { key: spanKey, totalMs: Math.max(1000, rem) };
+      this.lastChaseUrgentSec = null;
+    }
+    const ratio = computeChaseDrainRatio(rem, this.chaseSpan.totalMs);
+    const amChasing = m.chase.chasingUserId === myId;
+    const urgency = getChaseUrgency(rem, amChasing);
+    const anim = this.isAnimationsEnabled();
+
+    slot.innerHTML = `
+      <div class="chase-banner${amChasing ? ' danger' : ''}${urgency.isUrgent ? ' is-urgent' : ''}${!wasOpen && anim ? ' chase-enter' : ''}">
+        <div class="chase-copy">
+          <strong>${
+            amChasing
+              ? 'Beat the Clock!'
+              : 'Waiting for Opponent<span class="wait-steps mono" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>'
+          }</strong>
+          <span class="chase-meta">
+            Target Final Time: <span class="mono">${formatTimeMs(m.chase.leaderFinalTimeMs, 2)}</span>
+            ${m.chase.chasingPenaltyMs > 0 ? ` · Chaser Penalty: <span class="mono">+${(m.chase.chasingPenaltyMs / 1000).toFixed(0)}s</span>` : ''}
+          </span>
+        </div>
+        <div class="mono chase-timer">
+          <span id="chase-remaining">${formatTimeMs(rem, 2)}</span> left
+        </div>
+        <div class="chase-drain-track" aria-hidden="true">
+          <div class="chase-drain-fill" id="chase-drain-fill" style="transform:scaleX(${ratio.toFixed(4)})"></div>
+        </div>
+      </div>
+    `;
+
+    if (shell && !wasOpen) {
+      if (anim && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (this.lastChaseKey !== '') shell.classList.add('is-open');
+        });
+      } else {
+        shell.classList.add('is-open');
+      }
+    }
+  }
+
+  private patchEloSlot(root: HTMLElement, m: ActiveMatchView, myId: string): void {
+    const eloSlot = root.querySelector('#match-elo-slot');
+    if (!eloSlot) return;
+    const changes = m.matchEnded?.eloChanges ?? [];
+    if (!m.isRanked || !m.matchEnded || changes.length === 0) {
+      if (this.lastEloKey !== '') {
+        this.lastEloKey = '';
+        eloSlot.innerHTML = '';
+      }
+      return;
+    }
+
+    const eloKey = `${m.matchId}|${changes.map((e) => `${e.userId}:${e.after}`).join(',')}`;
+    if (eloKey === this.lastEloKey) return;
+    this.lastEloKey = eloKey;
+
+    const animateElo = this.isAnimationsEnabled() && this.animatedEloMatchId !== m.matchId;
+    if (animateElo) {
+      this.animatedEloMatchId = m.matchId;
+      this.eloAnim = {
+        startedAtMs: performance.now(),
+        durationMs: 380,
+        entries: changes,
+      };
+    }
+
+    eloSlot.innerHTML = `
+      <div class="elo-strip">
+        ${changes
+          .map((ec) => {
+            const name = m.players.find((p) => p.userId === ec.userId)?.username ?? ec.userId;
+            const sign = ec.delta >= 0 ? '+' : '';
+            const deltaClass = ec.delta > 0 ? 'is-gain' : ec.delta < 0 ? 'is-loss' : 'is-flat';
+            const isSelf = ec.userId === myId;
+            const startValue = animateElo ? ec.before : ec.after;
+            return `
+              <div class="elo-card${isSelf ? ' is-self' : ''}">
+                <span class="elo-card-name">${escapeHtml(name)}</span>
+                <span class="elo-value mono" data-elo-user="${escapeHtml(ec.userId)}">${startValue}</span>
+                <span class="elo-delta mono ${deltaClass}${animateElo ? ' elo-delta-in' : ''}">${sign}${ec.delta}</span>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private patchResultSlot(root: HTMLElement, snap: ClientSnapshot): void {
+    const m = snap.match;
+    if (!m) return;
+    const myId = snap.user?.userId ?? '';
+    const r = m.lastRoundEnded;
+    root.closest('.app-shell')?.classList.toggle('has-result', Boolean(r));
+    if (!r) {
+      if (this.lastResultKey !== '') {
+        this.lastResultKey = '';
+        this.lastEloKey = '';
+        const slot = root.querySelector('#match-result-slot');
+        if (slot) slot.innerHTML = '';
+      }
+      return;
+    }
+
+    const isMatchComplete = Boolean(m.matchEnded || r.seriesComplete);
+    const resultKey = `${r.replayId}|${isMatchComplete ? 'final' : 'inter'}|${snap.room ? 'room' : 'noroom'}`;
+    if (resultKey === this.lastResultKey) {
+      this.patchEloSlot(root, m, myId);
+      return;
+    }
+    this.lastResultKey = resultKey;
+    this.lastEloKey = '';
+
+    const slot = root.querySelector('#match-result-slot');
+    if (!slot) return;
+
+    const animatePanel = this.isAnimationsEnabled() && this.animatedResultReplayId !== r.replayId;
+    this.animatedResultReplayId = r.replayId;
+
+    const isDraw = r.winnerUserId === null;
+    const wonByMe = r.winnerUserId === myId;
+    const outcomeTone = isDraw ? 'draw' : wonByMe ? 'win' : 'loss';
+    const outcomeTitle = isMatchComplete
+      ? isDraw
+        ? 'DRAW'
+        : wonByMe
+          ? 'YOU WON'
+          : 'YOU LOST'
+      : isDraw
+        ? 'ROUND DRAW'
+        : wonByMe
+          ? 'ROUND WON'
+          : 'ROUND LOST';
+    const outcomeReason = formatHumanOutcomeReason(r, myId);
+
+    const rows = r.stats
+      .map((s) => {
+        const pInfo = m.players.find((pl) => pl.userId === s.userId);
+        const nameHtml =
+          isMatchComplete && pInfo && !pInfo.isGuest
+            ? `<button type="button" class="player-link" data-profile-username="${escapeHtml(s.username)}">${escapeHtml(s.username)}</button>`
+            : `<strong>${escapeHtml(s.username)}</strong>`;
+        return `
+        <tr>
+          <td>${nameHtml}<div class="muted mono" style="font-size:10.5px">${s.status}</div></td>
+          <td class="mono">${formatTimeMs(s.elapsedMs, 2)}</td>
+          <td class="mono" style="color:${s.penaltyMs > 0 ? 'var(--danger)' : 'var(--text-muted)'}">+${(s.penaltyMs / 1000).toFixed(0)}s (${s.mistakeCount})</td>
+          <td class="mono"><strong>${formatTimeMs(s.finalTimeMs, 2)}</strong></td>
+          <td class="mono">${s.threeBvPerSec.toFixed(2)}</td>
+          <td class="mono">${s.efficiency.toFixed(1)}%</td>
+          <td class="mono">${s.clicks.left}/${s.clicks.right}/${s.clicks.chord}</td>
+          <td class="mono">${s.flagCount}</td>
+        </tr>
+      `;
+      })
+      .join('');
+
+    const actionsHtml = isMatchComplete
+      ? snap.room
+        ? `
+          <button type="button" class="btn btn-success btn-sm result-primary-btn" id="btn-rematch">Return to Room</button>
+          <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
+          <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
+        `
+        : `
+          <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-new-game">New Game</button>
+          <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
+          <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
+        `
+      : `
+        <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-next-round">Next Round</button>
+        <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
+      `;
+
+    slot.innerHTML = `
+      <div class="card result-card tone-${outcomeTone}${animatePanel ? ' result-animate' : ''}">
+        <div class="result-card-head">
+          <div class="result-outcome-title">${outcomeTitle}</div>
+          <div class="result-outcome-reason">${escapeHtml(outcomeReason)}</div>
+        </div>
+        <div id="match-elo-slot"></div>
+        <div class="result-primary-actions">
+          ${actionsHtml}
+        </div>
+        <div class="result-footer-bar">
+          <button type="button" class="btn btn-sm result-stats-toggle" id="btn-toggle-result-stats" aria-controls="result-stats-drawer" aria-expanded="${this.resultStatsOpen ? 'true' : 'false'}">${this.resultStatsOpen ? 'Stats ▴' : 'Stats ▾'}</button>
+          <label class="pill toggle-pill${this.showMinesAfterRound ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
+            <input type="checkbox" id="chk-show-mines" ${this.showMinesAfterRound ? 'checked' : ''} /> Show Mines
+          </label>
+        </div>
+        <div class="result-stats-drawer${this.resultStatsOpen ? ' is-open' : ''}" id="result-stats-drawer">
+          <div class="result-stats-drawer-inner">
+            <div class="result-table-wrap table-scroll">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Player</th><th>Time</th><th>Penalty</th><th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+            <div class="result-stats-meta mono muted">
+              <span>3BV: ${r.threeBv}</span>
+              <span>Seed: ${escapeHtml(r.seed)}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    slot.querySelector('#btn-toggle-result-stats')?.addEventListener('click', () => {
+      this.resultStatsOpen = !this.resultStatsOpen;
+      const drawer = slot.querySelector('#result-stats-drawer');
+      const toggle = slot.querySelector('#btn-toggle-result-stats');
+      drawer?.classList.toggle('is-open', this.resultStatsOpen);
+      if (toggle) {
+        toggle.setAttribute('aria-expanded', this.resultStatsOpen ? 'true' : 'false');
+        toggle.textContent = this.resultStatsOpen ? 'Stats ▴' : 'Stats ▾';
+      }
+    });
+    slot.querySelector('#chk-show-mines')?.addEventListener('change', (ev) => {
+      const checked = (ev.target as HTMLInputElement).checked;
+      this.showMinesAfterRound = checked;
+      (ev.target as HTMLElement).closest('.toggle-pill')?.classList.toggle('is-checked', checked);
+      this.paintFrame(root);
+    });
+    slot.querySelector('#btn-next-round')?.addEventListener('click', () => {
+      this.client.readyNextRound();
+    });
+    slot.querySelector('#btn-watch-replay')?.addEventListener('click', () => {
+      const cur = this.client.getSnapshot().match;
+      const id = cur?.lastRoundEnded?.replayId ?? cur?.matchEnded?.replayIds[0];
+      if (id) this.onOpenReplay(id);
+    });
+    slot.querySelector('#btn-new-game')?.addEventListener('click', () => {
+      const cur = this.client.getSnapshot().match;
+      if (!cur) return;
+      if (this.onNewGame) {
+        this.onNewGame(cur.mode, cur.isRanked);
+      } else {
+        this.onBackToLobby();
+      }
+    });
+    slot.querySelector('#btn-rematch')?.addEventListener('click', () => {
+      this.client.clearMatchView();
+    });
+    slot.querySelector('#btn-back-lobby')?.addEventListener('click', () => {
+      this.onBackToLobby();
+    });
+    slot.querySelectorAll<HTMLElement>('[data-profile-username]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const username = btn.dataset.profileUsername;
+        if (username) this.onOpenProfile?.(username);
+      });
+    });
+
+    this.patchEloSlot(root, m, myId);
+  }
+
+  /** Updates match HUD, series pips, chase slot, result panel, and round swaps without remounting header/panels/canvas. */
+  syncMatchState(root: HTMLElement, snap: ClientSnapshot): void {
+    const m = snap.match;
+    if (!m) return;
+    const myId = snap.user?.userId ?? '';
+
+    const roundChanged = m.roundNumber !== this.prevRoundNumber;
+    const roundKey = `${m.matchId}:${m.roundNumber}`;
+
+    if (this.sound) {
+      if (roundChanged || this.audioRoundKey !== roundKey) {
+        this.resetAudioBaseline(m);
+      } else {
+        const startedNow = this.prevAudioPhase === 'COUNTDOWN' && m.phase === 'ACTIVE';
+        const fatalMineNow = this.prevAudioStatus === 'PLAYING' && m.status === 'LOST_MINE';
+        const penaltyMineNow = m.mistakeCount > this.prevAudioMistakes && m.status !== 'LOST_MINE';
+        const deltaRevealed = m.revealedSafeCount - this.prevAudioRevealed;
+        const deltaChords = m.clicks.chord - this.prevAudioChords;
+        const wonNow =
+          (this.prevAudioStatus === 'PLAYING' && (m.status === 'FINISHED' || m.status === 'WON')) ||
+          (this.prevAudioPhase === 'ACTIVE' && m.lastRoundEnded?.winnerUserId === myId);
+
+        if (startedNow) {
+          this.sound.play('cascade');
+        } else if (fatalMineNow) {
+          this.sound.play('mineHit', { fatal: true });
+        } else if (penaltyMineNow) {
+          this.sound.play('mineHit', { fatal: false });
+        } else if (deltaRevealed > 0) {
+          if (deltaChords > 0) {
+            this.sound.play('chord');
+          } else if (deltaRevealed >= 2) {
+            this.sound.play('cascade');
+          } else {
+            this.sound.play('reveal');
+          }
+        }
+
+        if (wonNow && this.winSoundRoundKey !== roundKey) {
+          this.winSoundRoundKey = roundKey;
+          this.sound.play('win');
+        }
+
+        this.resetAudioBaseline(m);
+      }
+    }
+
+    const scoresChanged = Object.keys(m.scores).some((uid) => (m.scores[uid] ?? 0) !== (this.prevScores[uid] ?? 0));
+
+    if (scoresChanged) {
+      const scoreEl = root.querySelector('#match-series-score');
+      if (scoreEl) {
+        scoreEl.innerHTML = renderSeriesScoreHtml(m, myId, this.prevScores, this.isAnimationsEnabled());
+      }
+      this.prevScores = { ...m.scores };
+    }
+
+    if (roundChanged) {
+      const roundEl = root.querySelector('#match-round-pill');
+      if (roundEl) roundEl.textContent = `Round ${m.roundNumber} · Bo${m.bestOf}`;
+      const canvas = root.querySelector('#match-board-canvas');
+      this.triggerClassAnimation(canvas, 'board-round-swap');
+      this.lastCountdownLabel = null;
+      this.lastMistakeCount = m.mistakeCount;
+      this.outcomeDismissedKey = null;
+      this.resultStatsOpen = false;
+      this.prevRoundNumber = m.roundNumber;
+    }
+
+    const forfeitBtn = root.querySelector('#btn-forfeit') as HTMLElement | null;
+    if (forfeitBtn) {
+      forfeitBtn.style.display = m.phase === 'ACTIVE' || m.phase === 'COUNTDOWN' ? '' : 'none';
+    }
+
+    const anim = this.isAnimationsEnabled();
+    flashTextIfChanged(root.querySelector('#hud-mines-left'), String(m.remainingMinesEstimate), 'num-tick', anim);
+    const penaltyWrap = root.querySelector('#hud-penalty-wrap');
+    if (penaltyWrap) {
+      penaltyWrap.classList.toggle('is-penalty', m.penaltyMs > 0);
+    }
+    const col3El = root.querySelector('#hud-col3');
+    if (col3El && m.mode === 'classic') {
+      flashTextIfChanged(col3El, `+${(m.penaltyMs / 1000).toFixed(0)}s`, 'num-tick-danger', anim);
+    }
+
+    const elapsed = this.client.getSelfElapsedMs();
+    const hudStatus = resolveHudStatusBadge(m, myId);
+    const selfStatusEl = root.querySelector('#hud-self-status');
+    if (selfStatusEl) {
+      const prevText = selfStatusEl.textContent ?? '';
+      selfStatusEl.className = `status-badge tone-${hudStatus.tone}`;
+      selfStatusEl.textContent = hudStatus.text;
+      if (prevText !== '' && prevText !== hudStatus.text && anim) {
+        triggerAnimClass(selfStatusEl, 'badge-snap', true);
+      }
+    }
+    const elapsedEl = root.querySelector('#hud-elapsed');
+    if (elapsedEl) {
+      elapsedEl.textContent = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
+      elapsedEl.classList.toggle('is-danger', m.status === 'LOST_MINE' || hudStatus.tone === 'loss');
+    }
+
+    const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
+    patchProgressCard(root, pair.self, anim);
+    patchProgressCard(root, pair.opponent, anim);
+    this.patchMobileOppStrip(root, pair.opponent, m, myId);
+
+    const vpEl = root.querySelector('#match-board-viewport');
+    vpEl?.classList.toggle('is-live', m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE');
+
+    if (m.mode === 'classic' && m.phase === 'ACTIVE' && m.mistakeCount > this.lastMistakeCount) {
+      this.triggerMineHaptic(`${roundKey}:pen:${m.mistakeCount}`);
+      this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-blast-loss');
+      this.triggerClassicPenaltyToast(root, m.mistakeCount);
+    }
+    this.lastMistakeCount = m.mistakeCount;
+
+    if (m.status === 'LOST_MINE') {
+      this.triggerMineHaptic(`${roundKey}:fatal`);
+    }
+
+    if (m.lastRoundEnded) {
+      const finKey = `${m.matchId}:${m.lastRoundEnded.roundNumber}`;
+      if (finKey !== this.finishedRoundKey) {
+        this.finishedRoundKey = finKey;
+        const outcome: BoardFinishOutcome =
+          m.lastRoundEnded.winnerUserId === null
+            ? 'draw'
+            : m.lastRoundEnded.winnerUserId === myId
+              ? 'win'
+              : 'loss';
+        this.boardAnim.triggerRoundFinish(outcome, performance.now());
+        if (outcome === 'win') {
+          this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-finish-win');
+          if (this.winConfettiRoundKey !== finKey) {
+            this.winConfettiRoundKey = finKey;
+            this.spawnWinConfetti(root);
+          }
+        } else if (outcome === 'loss' || m.status === 'LOST_MINE') {
+          this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-blast-loss');
+        }
+      }
+    } else {
+      this.finishedRoundKey = null;
+    }
+
+    this.patchOutcomeBanner(root, m, myId, anim);
+    this.patchChaseSlot(root, m, myId);
+    this.patchResultSlot(root, snap);
+
+    const live = m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE';
+    if (live || roundChanged) {
+      this.startLoop(root);
+    } else {
+      this.paintFrame(root);
+      if (this.renderer?.hasActiveAnimations(performance.now()) || this.eloAnim !== null) {
+        this.startLoop(root);
+      }
+    }
+  }
+
+  private paintFrame(root: HTMLElement): void {
+    const snap = this.client.getSnapshot();
+    const m = snap.match;
+    if (!m) return;
+
+    const perfNow = performance.now();
+    const serverNow = this.client.getServerNowMs();
+    const isCountdown = m.phase === 'COUNTDOWN';
+
+    // Handle Match Found intro fade-out (never blocks countdown or input).
+    const introSlot = root.querySelector('#match-intro-slot');
+    if (this.introEndsAtMs !== null) {
+      if (!this.isAnimationsEnabled() || !isCountdown || perfNow >= this.introEndsAtMs) {
+        this.introEndsAtMs = null;
+        introSlot?.classList.add('is-hidden');
+      }
+    }
+
+    const rem = isCountdown ? Math.max(0, m.playStartMs - serverNow) : 0;
+    const countdownPulse = isCountdown ? Math.pow((rem % 1000) / 1000, 0.75) : 0;
+
+    // Update live or final Canvas frame.
+    const canvas = root.querySelector('#match-board-canvas') as HTMLCanvasElement | null;
+    if (canvas) {
+      this.ensureRenderer(canvas);
+      const minesOverlay =
+        this.showMinesAfterRound && m.lastRoundEnded && m.lastRoundEnded.roundNumber === m.roundNumber
+          ? m.lastRoundEnded.mines
+          : undefined;
+
+      this.renderer?.render({
+        boardKey: `${m.matchId}:${m.roundNumber}`,
+        width: m.boardConfig.width,
+        height: m.boardConfig.height,
+        cells: m.cells,
+        values: m.values,
+        startCell: m.startCell,
+        isCountdown,
+        countdownPulse,
+        minesOverlay,
+        nowMs: perfNow,
+      });
+    }
+
+    // Update timers directly (locked to server elapsedMs once round ends).
+    const elapsed = this.client.getSelfElapsedMs();
+    const elapsedEl = root.querySelector('#hud-elapsed');
+    if (elapsedEl) {
+      elapsedEl.textContent = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
+    }
+
+    // Sync countdown overlay, numeral tick snap, and countdown rail.
+    const cdOverlay = root.querySelector('#countdown-overlay');
+    if (cdOverlay) {
+      cdOverlay.classList.toggle('is-hidden', !isCountdown || this.introEndsAtMs !== null);
+    }
+    if (isCountdown) {
+      const totalCd = Math.max(1, m.playStartMs - m.countdownStartMs);
+      const barFill = root.querySelector('#countdown-bar-fill') as HTMLElement | null;
+      if (barFill) {
+        barFill.style.width = `${Math.max(0, Math.min(100, (rem / totalCd) * 100)).toFixed(2)}%`;
+      }
+      const label = rem > 0 ? String(Math.ceil(rem / 1000)) : 'GO';
+      if (label !== this.lastCountdownLabel) {
+        const cdNum = root.querySelector('#countdown-num');
+        if (cdNum) {
+          cdNum.textContent = label;
+          this.triggerClassAnimation(cdNum, 'cd-tick');
+        }
+        this.lastCountdownLabel = label;
+      }
+    }
+
+    const chaseEl = root.querySelector('#chase-remaining');
+    if (chaseEl && m.chase) {
+      const chaseRem = Math.max(0, m.chase.deadlineMs - serverNow);
+      chaseEl.textContent = formatTimeMs(chaseRem, 2);
+
+      const drainFill = root.querySelector('#chase-drain-fill') as HTMLElement | null;
+      if (drainFill && this.chaseSpan) {
+        const ratio = computeChaseDrainRatio(chaseRem, this.chaseSpan.totalMs);
+        drainFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      }
+
+      const amChasing = m.chase.chasingUserId === (snap.user?.userId ?? '');
+      const urgency = getChaseUrgency(chaseRem, amChasing);
+      const bannerEl = root.querySelector('#match-chase-slot .chase-banner');
+      bannerEl?.classList.toggle('is-urgent', urgency.isUrgent);
+      if (urgency.isUrgent && urgency.tickSecond !== this.lastChaseUrgentSec) {
+        this.lastChaseUrgentSec = urgency.tickSecond;
+        this.triggerClassAnimation(chaseEl, 'chase-tick');
+      } else if (!urgency.isUrgent) {
+        this.lastChaseUrgentSec = null;
+      }
+    }
+
+    if (this.eloAnim) {
+      const elapsedElo = perfNow - this.eloAnim.startedAtMs;
+      if (elapsedElo >= this.eloAnim.durationMs) {
+        this.applyEloValues(root, true);
+        this.eloAnim = null;
+      } else {
+        this.applyEloValues(root, false, perfNow);
+      }
+    }
+  }
+
+  startLoop(root: HTMLElement): void {
+    this.stopLoop();
+    this.paintFrame(root);
+
+    const m = this.client.getSnapshot().match;
+    const live = Boolean(m && (m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE'));
+    const animating = Boolean(
+      this.renderer?.hasActiveAnimations(performance.now()) ||
+        this.introEndsAtMs !== null ||
+        this.eloAnim !== null,
+    );
+    if (!live && !animating) {
+      return;
+    }
+
+    const tick = () => {
+      const cur = this.client.getSnapshot().match;
+      if (!cur) {
+        this.rafId = null;
+        return;
+      }
+      this.paintFrame(root);
+      const stillLive = cur.phase === 'COUNTDOWN' || cur.phase === 'ACTIVE';
+      const stillAnimating = Boolean(
+        this.renderer?.hasActiveAnimations(performance.now()) ||
+          this.introEndsAtMs !== null ||
+          this.eloAnim !== null,
+      );
+      if (!stillLive && !stillAnimating) {
+        this.rafId = null;
+        return;
+      }
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  render(snap: ClientSnapshot): string {
+    const m = snap.match;
+    if (!m) return '';
+    const myId = snap.user?.userId ?? '';
+    const elapsed = this.client.getSelfElapsedMs();
+    const hudStatus = resolveHudStatusBadge(m, myId);
+    const initialBanner = buildBoardOutcomeBanner(m, myId);
+    const bannerDismissed =
+      initialBanner !== null &&
+      this.outcomeDismissedKey === `${m.matchId}:${m.roundNumber}`;
+    const showInitialBanner = initialBanner !== null && !bannerDismissed;
+    const panelPair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
+    const oppBadge = resolveOppStripStatus(panelPair.opponent, m, myId);
+    const fallbackNotice = m.noGuessFallback
+      ? `<span class="pill classic" style="font-size:11px">Solver Fallback Board</span>`
+      : '';
+    const showForfeit = m.phase === 'ACTIVE' || m.phase === 'COUNTDOWN';
+    const meInfo = m.players.find((p) => p.userId === myId);
+    const oppInfo = m.players.find((p) => p.userId !== myId);
+    const meName = meInfo?.username ?? 'You';
+    const oppName = oppInfo?.username ?? 'Opponent';
+    const meEloHtml =
+      m.isRanked && typeof meInfo?.elo === 'number'
+        ? ` <span class="player-bar-elo mono">(${meInfo.elo})</span>`
+        : '';
+    const oppEloHtml =
+      m.isRanked && typeof oppInfo?.elo === 'number'
+        ? ` <span class="player-bar-elo mono">(${oppInfo.elo})</span>`
+        : '';
+
+    return `
+      <div class="match-header-shell">
+        <div class="match-header-inner">
+          <div class="match-header" id="match-header">
+            <div class="row match-header-meta">
+              <span class="pill is-active">${modeLabel(m.mode)}</span>
+              <span class="pill">${m.isRanked ? 'Ranked' : m.roomCode ? 'Custom' : 'Unranked'}</span>
+              <span class="pill mono" id="match-round-pill">Round ${m.roundNumber} · Bo${m.bestOf}</span>
+              ${fallbackNotice}
+            </div>
+            <div class="row match-header-controls">
+              <button class="btn btn-danger btn-sm" id="btn-forfeit" style="${showForfeit ? '' : 'display:none'}">Forfeit</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chase-shell" id="match-chase-shell" aria-live="polite">
+        <div class="chase-shell-inner" id="match-chase-slot"></div>
+      </div>
+
+      <div class="match-layout match-column">
+        <aside class="progress-drawer${this.mobileDetailsOpen ? ' is-open' : ''}" id="match-progress-drawer">
+          <div class="progress-drawer-inner">
+            <div class="progress-drawer-grid">
+              ${renderProgressCard(panelPair.opponent)}
+              ${renderProgressCard(panelPair.self)}
+            </div>
+          </div>
+        </aside>
+
+        <div class="player-bar is-opponent${this.mobileDetailsOpen ? ' is-details-open' : ''}" id="match-opp-bar">
+          <div class="player-bar-main">
+            <span class="score-marker is-opp" aria-hidden="true"></span>
+            <span class="player-bar-name">${escapeHtml(oppName)}</span>${oppEloHtml}
+            <span class="mobile-opp-status opp-status-badge mono tone-${oppBadge.tone}" id="mobile-opp-status">${escapeHtml(oppBadge.label)}</span>
+            <div class="mobile-opp-track" aria-hidden="true">
+              <div class="mobile-opp-fill${panelPair.opponent.status === 'LOST_MINE' || panelPair.opponent.status === 'FORFEITED' ? ' lost' : ''}" id="mobile-opp-fill" style="width:${panelPair.opponent.percentCleared}%"></div>
+            </div>
+            <span class="player-bar-pct mono" id="mobile-opp-pct">${panelPair.opponent.percentCleared.toFixed(0)}%</span>
+          </div>
+          <div class="player-bar-right">
+            <div class="series-score-bar mono" id="match-series-score">${renderSeriesScoreHtml(m, myId, null, false, true)}</div>
+            <div class="mobile-strip-actions">
+              <button type="button" class="btn btn-sm mobile-details-btn" id="btn-toggle-mobile-panels" aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}">${this.mobileDetailsOpen ? 'Details ▴' : 'Details ▾'}</button>
+              <button type="button" class="btn btn-sm mobile-focus-btn${this.mobileFocusMode ? ' is-active' : ''}" id="btn-toggle-mobile-focus" aria-pressed="${this.mobileFocusMode ? 'true' : 'false'}">Focus</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="match-board-stack">
+          <div class="board-stage-frame">
+            <div class="board-viewport${m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE' ? ' is-live' : ''}" id="match-board-viewport">
+              <canvas id="match-board-canvas"></canvas>
+            </div>
+            <div class="confetti-layer" id="match-confetti-layer" aria-hidden="true"></div>
+            <div class="board-outcome-banner${showInitialBanner ? ` is-visible tone-${initialBanner.tone}` : ' is-hidden'}" id="board-outcome-banner" aria-live="polite">${showInitialBanner ? renderOutcomeBannerInner(initialBanner) : ''}</div>
+            <div class="match-intro-overlay is-hidden" id="match-intro-slot"></div>
+            <div class="countdown-overlay ${m.phase === 'COUNTDOWN' ? '' : 'is-hidden'}" id="countdown-overlay">
+              <div class="countdown-num mono" id="countdown-num">3</div>
+              <div class="countdown-bar-track"><div class="countdown-bar-fill" id="countdown-bar-fill"></div></div>
+              <div class="countdown-hint">3×3 safe zone opens automatically</div>
+            </div>
+          </div>
+
+          <div class="player-bar is-self" id="match-self-bar">
+            <div class="player-bar-main">
+              <span class="score-marker is-self" aria-hidden="true"></span>
+              <span class="player-bar-name">${escapeHtml(meName)}</span>${meEloHtml}
+              <span class="status-badge mono tone-${hudStatus.tone}" id="hud-self-status">${escapeHtml(hudStatus.text)}</span>
+            </div>
+            <div class="player-bar-metrics">
+              <span class="bar-metric">
+                <span class="bar-metric-label">Mines</span>
+                <span class="bar-metric-val mono" id="hud-mines-left">${m.remainingMinesEstimate}</span>
+              </span>
+              ${
+                m.mode === 'classic'
+                  ? `<span class="bar-metric${m.penaltyMs > 0 ? ' is-penalty' : ''}" id="hud-penalty-wrap">
+                      <span class="bar-metric-label" id="hud-col3-label">Penalty</span>
+                      <span class="bar-metric-val mono" id="hud-col3">+${(m.penaltyMs / 1000).toFixed(0)}s</span>
+                    </span>`
+                  : ''
+              }
+              <span class="bar-metric bar-metric-time">
+                <span class="bar-metric-label" id="hud-time-label">${m.mode === 'classic' ? 'Effective' : 'Time'}</span>
+                <span class="bar-metric-val mono${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="hud-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="board-controls-bar">
+            <div class="mode-switch" role="group" aria-label="Board input mode">
+              <button
+                type="button"
+                class="mode-switch-btn${this.inputMode === 'reveal' ? ' is-active' : ''}"
+                id="btn-mode-reveal"
+                aria-pressed="${this.inputMode === 'reveal' ? 'true' : 'false'}"
+              >Reveal</button>
+              <button
+                type="button"
+                class="mode-switch-btn mode-flag${this.inputMode === 'flag' ? ' is-active' : ''}"
+                id="btn-mode-flag"
+                aria-pressed="${this.inputMode === 'flag' ? 'true' : 'false'}"
+              ><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</button>
+            </div>
+            <span class="board-mode-hint mono" id="board-mode-hint">
+              ${this.inputMode === 'flag' ? 'Tap: Flag · Hold: Reveal' : 'Tap: Reveal · Hold: Flag'}
+            </span>
+            <div class="spacer"></div>
+            <div class="zoom-controls${this.boardZoom > BOARD_MIN_ZOOM + 0.001 ? ' is-zoomed' : ''}" role="group" aria-label="Board zoom">
+              <button type="button" class="btn btn-sm zoom-btn" id="btn-zoom-out" aria-label="Zoom out" ${this.boardZoom <= BOARD_MIN_ZOOM ? 'disabled' : ''}>−</button>
+              <button type="button" class="btn btn-sm zoom-readout mono${this.boardZoom > BOARD_MIN_ZOOM + 0.001 ? ' is-zoomed' : ''}" id="btn-zoom-reset" title="Reset zoom">${Math.round(this.boardZoom * 100)}%</button>
+              <button type="button" class="btn btn-sm zoom-btn" id="btn-zoom-in" aria-label="Zoom in" ${this.boardZoom >= BOARD_MAX_ZOOM ? 'disabled' : ''}>+</button>
+            </div>
+          </div>
+
+          <div class="muted match-controls-hint" style="font-size:11.5px;margin-top:8px">
+            Controls: Tap or Left-click primary · Long-press or Right-click secondary · Tap or Left-click number to chord · Flagging is optional.
+          </div>
+          <div id="match-result-slot"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  private triggerClassicPenaltyToast(root: HTMLElement, mistakeCount: number): void {
+    const el = root.querySelector('#board-outcome-banner');
+    if (!el) return;
+    this.clearPenaltyToastTimer();
+    const banner: BoardOutcomeBannerData = {
+      tone: 'loss',
+      tag: 'MINE HIT',
+      detail: `+${mistakeCount * 5}s penalty`,
+    };
+    this.lastOutcomeBannerKey = `penalty:${mistakeCount}`;
+    el.innerHTML = renderOutcomeBannerInner(banner, false);
+    el.className = 'board-outcome-banner is-visible tone-loss';
+    if (this.isAnimationsEnabled()) {
+      triggerAnimClass(el, 'outcome-banner-in', true);
+    }
+    this.penaltyToastTimer = setTimeout(() => {
+      this.penaltyToastTimer = null;
+      const cur = this.client.getSnapshot().match;
+      if (!cur || cur.lastRoundEnded) return;
+      if (this.lastOutcomeBannerKey === `penalty:${mistakeCount}`) {
+        this.lastOutcomeBannerKey = '';
+        el.className = 'board-outcome-banner is-hidden';
+        el.innerHTML = '';
+      }
+    }, 1600);
+  }
+
+  private patchOutcomeBanner(
+    root: HTMLElement,
+    m: ActiveMatchView,
+    myId: string,
+    animate: boolean,
+  ): void {
+    const el = root.querySelector('#board-outcome-banner');
+    if (!el) return;
+    const banner = buildBoardOutcomeBanner(m, myId);
+    if (!banner) {
+      if (this.penaltyToastTimer === null && this.lastOutcomeBannerKey !== '') {
+        this.lastOutcomeBannerKey = '';
+        el.className = 'board-outcome-banner is-hidden';
+        el.innerHTML = '';
+      }
+      return;
+    }
+    this.clearPenaltyToastTimer();
+    const roundDismissKey = `${m.matchId}:${m.roundNumber}`;
+    if (this.outcomeDismissedKey === roundDismissKey) {
+      el.className = 'board-outcome-banner is-hidden';
+      el.innerHTML = '';
+      return;
+    }
+    const key = `${roundDismissKey}:${banner.tone}:${banner.tag}:${banner.detail}`;
+    if (key === this.lastOutcomeBannerKey) return;
+    this.lastOutcomeBannerKey = key;
+    el.innerHTML = renderOutcomeBannerInner(banner, true);
+    el.className = `board-outcome-banner is-visible tone-${banner.tone}`;
+    if (animate) {
+      triggerAnimClass(el, 'outcome-banner-in', true);
+    }
+  }
+
+  private patchMobileOppStrip(
+    root: HTMLElement,
+    opp: ReturnType<typeof buildProgressPanelPair>['opponent'],
+    m: ActiveMatchView,
+    myId: string,
+  ): void {
+    const pctEl = root.querySelector('#mobile-opp-pct');
+    if (pctEl) pctEl.textContent = `${opp.percentCleared.toFixed(0)}%`;
+    const fillEl = root.querySelector('#mobile-opp-fill') as HTMLElement | null;
+    if (fillEl) {
+      fillEl.style.width = `${opp.percentCleared}%`;
+      fillEl.classList.toggle('lost', opp.status === 'LOST_MINE' || opp.status === 'FORFEITED');
+    }
+    const statusEl = root.querySelector('#mobile-opp-status');
+    if (statusEl) {
+      const badge = resolveOppStripStatus(opp, m, myId);
+      const prevText = statusEl.textContent ?? '';
+      statusEl.textContent = badge.label;
+      statusEl.className = `mobile-opp-status opp-status-badge mono tone-${badge.tone}`;
+      if (prevText !== '' && prevText !== badge.label && this.isAnimationsEnabled()) {
+        triggerAnimClass(statusEl, 'badge-snap', true);
+      }
+    }
+  }
+
+  private syncMobileFocusChrome(root: HTMLElement): void {
+    root.closest('.app-shell')?.classList.toggle('focus-mode', this.mobileFocusMode);
+    const btn = root.querySelector('#btn-toggle-mobile-focus');
+    if (btn) {
+      btn.classList.toggle('is-active', this.mobileFocusMode);
+      btn.setAttribute('aria-pressed', this.mobileFocusMode ? 'true' : 'false');
+    }
+  }
+
+  private syncMobileDetailsUi(root: HTMLElement): void {
+    root.querySelector('#match-progress-drawer')?.classList.toggle('is-open', this.mobileDetailsOpen);
+    root.querySelector('#match-opp-bar')?.classList.toggle('is-details-open', this.mobileDetailsOpen);
+    const btn = root.querySelector('#btn-toggle-mobile-panels');
+    if (btn) {
+      btn.setAttribute('aria-expanded', this.mobileDetailsOpen ? 'true' : 'false');
+      btn.textContent = this.mobileDetailsOpen ? 'Details ▴' : 'Details ▾';
+    }
+  }
+
+  private syncZoomControls(root: HTMLElement): void {
+    const readout = root.querySelector('#btn-zoom-reset');
+    const isZoomed = this.boardZoom > BOARD_MIN_ZOOM + 0.001;
+    root.querySelector('.zoom-controls')?.classList.toggle('is-zoomed', isZoomed);
+    if (readout) {
+      readout.textContent = `${Math.round(this.boardZoom * 100)}%`;
+      readout.classList.toggle('is-zoomed', isZoomed);
+    }
+    const outBtn = root.querySelector('#btn-zoom-out') as HTMLButtonElement | null;
+    if (outBtn) outBtn.disabled = !isZoomed;
+    const inBtn = root.querySelector('#btn-zoom-in') as HTMLButtonElement | null;
+    if (inBtn) inBtn.disabled = this.boardZoom >= BOARD_MAX_ZOOM - 0.001;
+  }
+
+  bind(root: HTMLElement): void {
+    const snap = this.client.getSnapshot();
+    const m = snap.match;
+    if (!m) return;
+
+    const myId = snap.user?.userId ?? '';
+    this.prevRoundNumber = m.roundNumber;
+    this.prevScores = { ...m.scores };
+    this.lastCountdownLabel = null;
+    this.lastChaseKey = '';
+    this.chaseSpan = null;
+    this.lastChaseUrgentSec = null;
+    this.mobileDetailsOpen = false;
+    this.mobileFocusMode = false;
+    this.syncMobileDetailsUi(root);
+    this.syncMobileFocusChrome(root);
+    this.lastOutcomeBannerKey = '';
+    this.lastMistakeCount = m.mistakeCount;
+    this.lastResultKey = '';
+    this.lastEloKey = '';
+    this.finishedRoundKey = m.lastRoundEnded ? `${m.matchId}:${m.lastRoundEnded.roundNumber}` : null;
+    this.animatedResultReplayId = m.lastRoundEnded ? m.lastRoundEnded.replayId : null;
+    this.animatedEloMatchId = m.matchEnded ? m.matchId : null;
+    this.eloAnim = null;
+    this.resetAudioBaseline(m);
+
+    // Show crisp Match Found lock-in face-off once at match start if countdown leaves enough headroom.
+    const isFreshMatch = this.introMatchId !== m.matchId;
+    this.introMatchId = m.matchId;
+    const introSlot = root.querySelector('#match-intro-slot');
+    if (
+      isFreshMatch &&
+      m.phase === 'COUNTDOWN' &&
+      m.roundNumber === 1 &&
+      this.isAnimationsEnabled() &&
+      m.playStartMs - this.client.getServerNowMs() > 900
+    ) {
+      this.introEndsAtMs = performance.now() + 650;
+      if (introSlot) {
+        introSlot.innerHTML = renderIntroCardHtml(m, myId);
+        introSlot.classList.remove('is-hidden');
+      }
+    } else {
+      this.introEndsAtMs = null;
+      introSlot?.classList.add('is-hidden');
+    }
+
+    const canvas = root.querySelector('#match-board-canvas') as HTMLCanvasElement | null;
+    if (canvas) {
+      this.ensureRenderer(canvas);
+    }
+
+    const setInputMode = (nextMode: BoardInputMode) => {
+      if (this.inputMode === nextMode) return;
+      this.inputMode = nextMode;
+      saveInputMode(nextMode);
+      const revBtn = root.querySelector('#btn-mode-reveal');
+      const flagBtn = root.querySelector('#btn-mode-flag');
+      const hint = root.querySelector('#board-mode-hint');
+      revBtn?.classList.toggle('is-active', nextMode === 'reveal');
+      revBtn?.setAttribute('aria-pressed', nextMode === 'reveal' ? 'true' : 'false');
+      flagBtn?.classList.toggle('is-active', nextMode === 'flag');
+      flagBtn?.setAttribute('aria-pressed', nextMode === 'flag' ? 'true' : 'false');
+      if (hint) hint.textContent = nextMode === 'flag' ? 'Tap: Flag · Hold: Reveal' : 'Tap: Reveal · Hold: Flag';
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // ignore unsupported vibrate errors
+      }
+      this.triggerClassAnimation(nextMode === 'flag' ? flagBtn : revBtn, 'copy-snap');
+    };
+    root.querySelector('#btn-mode-reveal')?.addEventListener('click', () => setInputMode('reveal'));
+    root.querySelector('#btn-mode-flag')?.addEventListener('click', () => setInputMode('flag'));
+
+    root.querySelector('#btn-toggle-mobile-panels')?.addEventListener('click', () => {
+      this.mobileDetailsOpen = !this.mobileDetailsOpen;
+      this.syncMobileDetailsUi(root);
+    });
+    root.querySelector('#btn-toggle-mobile-focus')?.addEventListener('click', () => {
+      this.mobileFocusMode = !this.mobileFocusMode;
+      this.syncMobileFocusChrome(root);
+    });
+
+    const updateZoom = (zoom: number, center = false) => {
+      this.renderer?.setZoom(zoom, { center });
+      this.boardZoom = this.renderer?.getZoom() ?? Math.max(BOARD_MIN_ZOOM, Math.min(BOARD_MAX_ZOOM, zoom));
+      this.syncZoomControls(root);
+    };
+    root.querySelector('#btn-zoom-out')?.addEventListener('click', () => updateZoom((this.renderer?.getZoom() ?? 1) - 0.25));
+    root.querySelector('#btn-zoom-reset')?.addEventListener('click', () => updateZoom(1, true));
+    root.querySelector('#btn-zoom-in')?.addEventListener('click', () => updateZoom((this.renderer?.getZoom() ?? 1) + 0.25));
+    this.syncZoomControls(root);
+
+    root.querySelector('#btn-forfeit')?.addEventListener('click', () => {
+      this.client.forfeitMatch();
+    });
+    root.querySelector('#board-outcome-banner')?.addEventListener('click', (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest('#btn-dismiss-outcome')) return;
+      const cur = this.client.getSnapshot().match;
+      if (!cur) return;
+      this.outcomeDismissedKey = `${cur.matchId}:${cur.roundNumber}`;
+      const el = root.querySelector('#board-outcome-banner');
+      if (el) {
+        el.className = 'board-outcome-banner is-hidden';
+        el.innerHTML = '';
+      }
+    });
+
+    this.patchOutcomeBanner(root, m, myId, false);
+    this.patchChaseSlot(root, m, myId);
+    this.patchResultSlot(root, snap);
+    this.startLoop(root);
+  }
+}

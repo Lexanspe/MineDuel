@@ -1,0 +1,91 @@
+export interface BrandNavContext {
+  viewingReplay: boolean;
+  viewingProfile?: boolean;
+  viewingSolo?: boolean;
+  viewingSettings?: boolean;
+  hasActiveMatch: boolean;
+  hasEndedMatch: boolean;
+  hasRoom: boolean;
+  inQueue: boolean;
+}
+
+export type BrandNavDecision =
+  | { action: 'noop' }
+  | {
+      action: 'return_to_lobby';
+      closeReplay: boolean;
+      closeProfile?: boolean;
+      closeSolo?: boolean;
+      closeSettings?: boolean;
+      clearMatch: boolean;
+      leaveRoom: boolean;
+    }
+  | { action: 'confirm_leave_queue' }
+  | { action: 'confirm_leave_match' };
+
+export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
+  if (ctx.hasActiveMatch) {
+    return { action: 'confirm_leave_match' };
+  }
+  if (ctx.viewingReplay) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: true,
+      ...(ctx.viewingProfile ? { closeProfile: true } : {}),
+      ...(ctx.viewingSolo ? { closeSolo: true } : {}),
+      ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: ctx.hasRoom,
+    };
+  }
+  if (ctx.viewingProfile) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeProfile: true,
+      ...(ctx.viewingSolo ? { closeSolo: true } : {}),
+      ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: ctx.hasRoom,
+    };
+  }
+  if (ctx.viewingSolo) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeSolo: true,
+      ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: ctx.hasRoom,
+    };
+  }
+  if (ctx.viewingSettings) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeSettings: true,
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: ctx.hasRoom,
+    };
+  }
+  if (ctx.hasEndedMatch) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      clearMatch: true,
+      leaveRoom: ctx.hasRoom,
+    };
+  }
+  if (ctx.hasRoom) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      clearMatch: false,
+      leaveRoom: true,
+    };
+  }
+  if (ctx.inQueue) {
+    return { action: 'confirm_leave_queue' };
+  }
+  return { action: 'noop' };
+}

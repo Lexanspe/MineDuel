@@ -1,0 +1,49 @@
+import type { GameMode, RoundEndReason } from '@minesweeper/protocol';
+
+export function formatTimeMs(ms: number | null | undefined, digits = 2): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—';
+  const clamped = Math.max(0, ms);
+  const totalSec = clamped / 1000;
+  if (totalSec < 60) {
+    return `${totalSec.toFixed(digits)}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec - mins * 60;
+  return `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(digits)}`;
+}
+
+export function formatQueueClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+export function modeLabel(mode: GameMode): string {
+  return mode === 'no_guess' ? 'No-Guess' : 'Classic (50/50)';
+}
+
+export function reasonLabel(reason: RoundEndReason): string {
+  switch (reason) {
+    case 'SOLVED_FIRST':
+      return 'Solved First';
+    case 'OPPONENT_HIT_MINE':
+      return 'Opponent Hit Mine';
+    case 'LOWER_FINAL_TIME':
+      return 'Lower Final Time';
+    case 'OPPONENT_EXCEEDED_TIME':
+      return 'Opponent Exceeded Time';
+    case 'FORFEIT':
+      return 'Forfeit';
+    case 'DRAW':
+      return 'Draw';
+  }
+}
+
+export function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}

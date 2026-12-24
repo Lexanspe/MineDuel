@@ -1,0 +1,102 @@
+import type { MatchSummaryRecord, SoloRunRecord, StoredReplay } from '@minesweeper/protocol';
+import type { AnomalyLogEntry, StorageRepository, StoredSession, StoredUser } from './repository';
+
+export class InMemoryStorage implements StorageRepository {
+  private readonly users = new Map<string, StoredUser>();
+  private readonly usernameIndex = new Map<string, string>();
+  private readonly sessions = new Map<string, StoredSession>();
+  private readonly matches: MatchSummaryRecord[] = [];
+  private readonly replays = new Map<string, StoredReplay>();
+  private readonly anomalies: AnomalyLogEntry[] = [];
+  private readonly soloRuns = new Map<string, SoloRunRecord[]>();
+
+  async getUserById(userId: string): Promise<StoredUser | null> {
+    const u = this.users.get(userId);
+    return u ? { ...u } : null;
+  }
+
+  async getUserByUsername(username: string): Promise<StoredUser | null> {
+    const id = this.usernameIndex.get(username.toLowerCase());
+    if (!id) return null;
+    return this.getUserById(id);
+  }
+
+  async saveUser(user: StoredUser): Promise<void> {
+    const prev = this.users.get(user.userId);
+    if (prev && prev.username.toLowerCase() !== user.username.toLowerCase()) {
+      this.usernameIndex.delete(prev.username.toLowerCase());
+    }
+    this.users.set(user.userId, { ...user });
+    this.usernameIndex.set(user.username.toLowerCase(), user.userId);
+  }
+
+  async listUsers(): Promise<StoredUser[]> {
+    return Array.from(this.users.values(), (u) => ({ ...u }));
+  }
+
+  async saveSession(session: StoredSession): Promise<void> {
+    this.sessions.set(session.token, { ...session });
+  }
+
+  async getSession(token: string): Promise<StoredSession | null> {
+    const s = this.sessions.get(token);
+    return s ? { ...s } : null;
+  }
+
+  async deleteSession(token: string): Promise<void> {
+    this.sessions.delete(token);
+  }
+
+  async saveMatch(match: MatchSummaryRecord): Promise<void> {
+    this.matches.unshift(structuredClone(match));
+    if (this.matches.length > 500) {
+      this.matches.length = 500;
+    }
+  }
+
+  async listRecentMatches(limit: number, userId?: string): Promise<MatchSummaryRecord[]> {
+    const source = userId
+      ? this.matches.filter((m) => m.players.some((p) => p.userId === userId))
+      : this.matches;
+    return source.slice(0, Math.max(0, limit)).map((m) => structuredClone(m));
+  }
+
+  async saveReplay(replay: StoredReplay): Promise<void> {
+    this.replays.set(replay.replayId, structuredClone(replay));
+  }
+
+  async getReplay(replayId: string): Promise<StoredReplay | null> {
+    const r = this.replays.get(replayId);
+    return r ? structuredClone(r) : null;
+  }
+
+  async appendAnomaly(entry: AnomalyLogEntry): Promise<void> {
+    this.anomalies.push({ ...entry });
+  }
+
+  async listAnomalies(limit: number): Promise<AnomalyLogEntry[]> {
+    return this.anomalies.slice(-Math.max(0, limit)).reverse().map((a) => ({ ...a }));
+  }
+
+  async saveSoloRun(userId: string, run: SoloRunRecord): Promise<void> {
+    const existing = this.soloRuns.get(userId) ?? [];
+    const next = [structuredClone(run), ...existing.filter((r) => r.id !== run.id)]
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, 200);
+    this.soloRuns.set(userId, next);
+  }
+
+  async listSoloRuns(userId: string): Promise<SoloRunRecord[]> {
+    const existing = this.soloRuns.get(userId) ?? [];
+    return existing.map((r) => structuredClone(r));
+  }
+
+  async deleteSoloRun(userId: string, runId: string): Promise<boolean> {
+    const existing = this.soloRuns.get(userId);
+    if (!existing) return false;
+    const next = existing.filter((r) => r.id !== runId);
+    if (next.length === existing.length) return false;
+    this.soloRuns.set(userId, next);
+    return true;
+  }
+}

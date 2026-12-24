@@ -1,0 +1,31 @@
+{
+  "name": "minesweeper-comp",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@minesweeper/server",
+    "dev:web": "npm run dev --workspace=@minesweeper/web",
+    "build": "npm run build --workspace=@minesweeper/web && npm run build --workspace=@minesweeper/server",
+    "build:web": "npm run build --workspace=@minesweeper/web",
+    "build:server": "npm run build --workspace=@minesweeper/server",
+    "start": "node apps/server/dist/index.js",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.10",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

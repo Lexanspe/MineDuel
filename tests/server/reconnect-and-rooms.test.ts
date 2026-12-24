@@ -1,0 +1,280 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  C2S_EVENTS,
+  RANKED_BOARD_CONFIG,
+  S2C_EVENTS,
+  type BoardDeltaPayload,
+  type BoardSyncPayload,
+  type MatchCountdownPayload,
+  type MatchEndedPayload,
+  type MatchStartedPayload,
+  type RoundEndedPayload,
+} from '@minesweeper/protocol';
+import { createGameServer, type GameServerInstance } from '../../apps/server/src/server';
+import { InMemoryStorage } from '../../apps/server/src/storage/memoryStorage';
+import { createTestClient } from './testHelpers';
+
+describe('Disconnect/Reconnect, dual Elo pools, and custom Bo3 rooms', () => {
+  let server: GameServerInstance | null = null;
+
+  afterEach(async () => {
+    if (server) {
+      await server.close();
+      server = null;
+    }
+  });
+
+  it('keeps match running during disconnect and restores full state via board.sync on reconnect', async () => {
+    server = await createGameServer({ port: 0, storage: new InMemoryStorage(), countdownMs: 60 });
+    const p1 = await createTestClient(server.url, server.wsUrl, 'Reconnector');
+    const p2 = await createTestClient(server.url, server.wsUrl, 'Stayer');
+
+    try {
+      p1.send(C2S_EVENTS.ROOM_CREATE, {
+        mode: 'classic',
+        boardConfig: { width: 9, height: 9, mines: 10 },
+        bestOf: 1,
+      });
+      const r1 = await p1.waitFor<{ room: { roomCode: string } }>(S2C_EVENTS.ROOM_STATE);
+      p2.send(C2S_EVENTS.ROOM_JOIN, { roomCode: r1.room.roomCode });
+      await p2.waitFor(S2C_EVENTS.ROOM_STATE);
+      p2.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await p1.waitFor<{ room: { members: Array<{ ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2 && x.room.members.every((m) => m.ready),
+      );
+      p1.send(C2S_EVENTS.ROOM_START, {});
+
+      const cd = await p1.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN);
+      await p1.waitFor<MatchStartedPayload>(S2C_EVENTS.MATCH_STARTED);
+
+      // Access internal board in test ONLY to click a real mine & flag a known cell.
+      const session = server.managers.matchManager.getMatchById(cd.matchId)!;
+      const board = (session as unknown as { round: { board: { width: number; height: number; mines: Uint8Array } } }).round.board;
+      const mineIdx = board.mines.indexOf(1);
+      const mx = mineIdx % board.width;
+      const my = Math.floor(mineIdx / board.width);
+      const mineIdx2 = board.mines.indexOf(1, mineIdx + 1);
+      const fx = mineIdx2 % board.width;
+      const fy = Math.floor(mineIdx2 / board.width);
+
+      // Flag mine 2 and hit mine 1 (+5s penalty)
+      p1.send(C2S_EVENTS.GAME_FLAG, { matchId: cd.matchId, roundNumber: 1, x: fx, y: fy, flagged: true });
+      await p1.waitFor<BoardDeltaPayload>(S2C_EVENTS.BOARD_DELTA, (d) => d.flagCount === 1);
+      p1.send(C2S_EVENTS.GAME_REVEAL, { matchId: cd.matchId, roundNumber: 1, x: mx, y: my });
+      await p1.waitFor<BoardDeltaPayload>(S2C_EVENTS.BOARD_DELTA, (d) => d.mistakeCount === 1);
+
+      // Disconnect p1; wait 120ms while match keeps running normally.
+      await p1.disconnect();
+      const oppDc = await p2.waitFor<{ connected: boolean }>(S2C_EVENTS.OPPONENT_CONNECTION, (e) => e.connected === false);
+      expect(oppDc.connected).toBe(false);
+      await new Promise((r) => setTimeout(r, 120));
+
+      // Reconnect p1 and verify board.sync restores revealed cells, flag, exploded mine, penalty, and elapsed > 100ms.
+      await p1.reconnect();
+      const sync = await p1.waitFor<BoardSyncPayload>(S2C_EVENTS.BOARD_SYNC);
+      expect('seed' in sync).toBe(false);
+      expect('mines' in sync).toBe(false);
+      expect(sync.self.mistakeCount).toBe(1);
+      expect(sync.self.penaltyMs).toBe(5000);
+      expect(sync.self.flagCount).toBe(1);
+      expect(sync.self.elapsedMs).toBeGreaterThanOrEqual(100);
+      expect(sync.self.cells.some((c) => c.x === mx && c.y === my && c.state === 'mine_hit')).toBe(true);
+      expect(sync.self.cells.some((c) => c.x === fx && c.y === fy && c.state === 'flagged')).toBe(true);
+
+      const oppBack = await p2.waitFor<{ connected: boolean }>(S2C_EVENTS.OPPONENT_CONNECTION, (e) => e.connected === true);
+      expect(oppBack.connected).toBe(true);
+    } finally {
+      await p1.close();
+      await p2.close();
+    }
+  });
+
+  it('uses fixed 16x16/40 for Ranked and separates No-Guess Elo from Classic Elo', async () => {
+    server = await createGameServer({ port: 0, storage: new InMemoryStorage(), countdownMs: 40 });
+    const p1 = await createTestClient(server.url, server.wsUrl, 'LadderA');
+    const p2 = await createTestClient(server.url, server.wsUrl, 'LadderB');
+
+    try {
+      // Ranked No-Guess match
+      p1.send(C2S_EVENTS.QUEUE_JOIN, { mode: 'no_guess' });
+      p2.send(C2S_EVENTS.QUEUE_JOIN, { mode: 'no_guess' });
+      const cd1 = await p1.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN);
+      expect(cd1.boardConfig).toEqual(RANKED_BOARD_CONFIG);
+      await p1.waitFor(S2C_EVENTS.MATCH_STARTED);
+      p2.send(C2S_EVENTS.GAME_FORFEIT, { matchId: cd1.matchId });
+      const end1 = await p1.waitFor<MatchEndedPayload>(S2C_EVENTS.MATCH_ENDED);
+      expect(end1.winnerUserId).toBe(p1.user.userId);
+      expect(end1.eloChanges[0]?.pool).toBe('no_guess');
+
+      const u1AfterNG = await server.managers.authService.getStoredUser(p1.user.userId);
+      const u2AfterNG = await server.managers.authService.getStoredUser(p2.user.userId);
+      expect(u1AfterNG!.noGuessElo).toBeGreaterThan(1200);
+      expect(u2AfterNG!.noGuessElo).toBeLessThan(1200);
+      // Classic Elo MUST remain untouched!
+      expect(u1AfterNG!.classicElo).toBe(1200);
+      expect(u2AfterNG!.classicElo).toBe(1200);
+
+      // Ranked Classic match
+      const idx2 = p1.messages.length;
+      p1.send(C2S_EVENTS.QUEUE_JOIN, { mode: 'classic' });
+      p2.send(C2S_EVENTS.QUEUE_JOIN, { mode: 'classic' });
+      const cd2 = await p1.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN, undefined, 5000, idx2);
+      expect(cd2.boardConfig).toEqual(RANKED_BOARD_CONFIG);
+      await p1.waitFor(S2C_EVENTS.MATCH_STARTED, undefined, 5000, idx2);
+      p1.send(C2S_EVENTS.GAME_FORFEIT, { matchId: cd2.matchId });
+      const end2 = await p1.waitFor<MatchEndedPayload>(S2C_EVENTS.MATCH_ENDED, undefined, 5000, idx2);
+      expect(end2.winnerUserId).toBe(p2.user.userId);
+
+      const u1AfterCL = await server.managers.authService.getStoredUser(p1.user.userId);
+      const u2AfterCL = await server.managers.authService.getStoredUser(p2.user.userId);
+      // No-Guess Elo MUST remain unchanged from Classic match!
+      expect(u1AfterCL!.noGuessElo).toBe(u1AfterNG!.noGuessElo);
+      expect(u2AfterCL!.noGuessElo).toBe(u2AfterNG!.noGuessElo);
+      expect(u1AfterCL!.classicElo).toBeLessThan(1200);
+      expect(u2AfterCL!.classicElo).toBeGreaterThan(1200);
+    } finally {
+      await p1.close();
+      await p2.close();
+    }
+  });
+
+  it('supports Custom Bo3 series with configurable board size and zero Elo impact', async () => {
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+      intermissionMs: 5000,
+    });
+    const host = await createTestClient(server.url, server.wsUrl, 'Host');
+    const guest = await createTestClient(server.url, server.wsUrl, 'Guest');
+
+    try {
+      host.send(C2S_EVENTS.ROOM_CREATE, {
+        mode: 'no_guess',
+        boardConfig: { width: 12, height: 10, mines: 15 },
+        bestOf: 3,
+      });
+      const rs = await host.waitFor<{ room: { roomCode: string; sharePath: string } }>(S2C_EVENTS.ROOM_STATE);
+      expect(rs.room.sharePath).toBe(`/?room=${rs.room.roomCode}`);
+
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode: rs.room.roomCode });
+      await guest.waitFor(S2C_EVENTS.ROOM_STATE);
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await host.waitFor<{ room: { members: Array<{ ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2 && x.room.members.every((m) => m.ready),
+      );
+      host.send(C2S_EVENTS.ROOM_START, {});
+
+      // Round 1 -> Guest forfeits (Host leads 1-0, series NOT complete)
+      const cd1 = await host.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN, (c) => c.roundNumber === 1);
+      expect(cd1.boardConfig).toEqual({ width: 12, height: 10, mines: 15 });
+      await host.waitFor(S2C_EVENTS.MATCH_STARTED, (s: { roundNumber: number }) => s.roundNumber === 1);
+      guest.send(C2S_EVENTS.GAME_FORFEIT, { matchId: cd1.matchId });
+      const r1End = await host.waitFor<RoundEndedPayload>(S2C_EVENTS.ROUND_ENDED, (r) => r.roundNumber === 1);
+      expect(r1End.seriesComplete).toBe(false);
+      expect(r1End.scores[host.user.userId]).toBe(1);
+
+      // Both players advance to Round 2 immediately via round.next
+      host.send(C2S_EVENTS.ROUND_NEXT, { matchId: cd1.matchId, roundNumber: 1 });
+      guest.send(C2S_EVENTS.ROUND_NEXT, { matchId: cd1.matchId, roundNumber: 1 });
+
+      await host.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN, (c) => c.roundNumber === 2);
+      await host.waitFor(S2C_EVENTS.MATCH_STARTED, (s: { roundNumber: number }) => s.roundNumber === 2);
+      guest.send(C2S_EVENTS.GAME_FORFEIT, { matchId: cd1.matchId });
+      const matchEnd = await host.waitFor<MatchEndedPayload>(S2C_EVENTS.MATCH_ENDED);
+      expect(matchEnd.winnerUserId).toBe(host.user.userId);
+      expect(matchEnd.eloChanges).toEqual([]);
+      expect(matchEnd.replayIds.length).toBe(2);
+
+      const hAfter = await server.managers.authService.getStoredUser(host.user.userId);
+      const gAfter = await server.managers.authService.getStoredUser(guest.user.userId);
+      expect(hAfter!.noGuessElo).toBe(1200);
+      expect(gAfter!.noGuessElo).toBe(1200);
+    } finally {
+      await host.close();
+      await guest.close();
+    }
+  });
+
+  it('enforces host authority on room.update_config, syncs live to non-host, and resets ready status on change', async () => {
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+    });
+    const host = await createTestClient(server.url, server.wsUrl, 'CfgHost');
+    const guest = await createTestClient(server.url, server.wsUrl, 'CfgGuest');
+
+    try {
+      host.send(C2S_EVENTS.ROOM_CREATE, {
+        mode: 'no_guess',
+        boardConfig: { width: 16, height: 16, mines: 40 },
+        bestOf: 3,
+      });
+      const rs = await host.waitFor<{ room: { roomCode: string } }>(S2C_EVENTS.ROOM_STATE);
+
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode: rs.room.roomCode });
+      await guest.waitFor(S2C_EVENTS.ROOM_STATE);
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await host.waitFor<{ room: { members: Array<{ ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2 && x.room.members.every((m) => m.ready),
+      );
+
+      // Non-host attempting to change settings must be rejected.
+      const gErrIdx = guest.messages.length;
+      guest.send(C2S_EVENTS.ROOM_UPDATE_CONFIG, { mode: 'classic' });
+      const err = await guest.waitFor<{ code: string }>(S2C_EVENTS.ERROR, undefined, 4000, gErrIdx);
+      expect(err.code).toBe('NOT_ROOM_HOST');
+
+      // Host changing settings updates both players and resets non-host ready state.
+      const hIdx = host.messages.length;
+      const gIdx = guest.messages.length;
+      host.send(C2S_EVENTS.ROOM_UPDATE_CONFIG, {
+        mode: 'classic',
+        boardConfig: { width: 9, height: 9, mines: 10 },
+        bestOf: 5,
+      });
+      const guestUpdate = await guest.waitFor<{
+        room: {
+          config: { mode: string; boardConfig: { width: number; height: number; mines: number }; bestOf: number };
+          members: Array<{ userId: string; isHost: boolean; ready: boolean }>;
+        };
+      }>(S2C_EVENTS.ROOM_STATE, undefined, 4000, gIdx);
+      expect(guestUpdate.room.config).toEqual({
+        mode: 'classic',
+        boardConfig: { width: 9, height: 9, mines: 10 },
+        bestOf: 5,
+      });
+      const guestMember = guestUpdate.room.members.find((m) => m.userId === guest.user.userId)!;
+      const hostMember = guestUpdate.room.members.find((m) => m.userId === host.user.userId)!;
+      expect(hostMember.ready).toBe(true);
+      expect(guestMember.ready).toBe(false);
+
+      // Starting before the non-host re-readies must fail with ROOM_NOT_READY.
+      const hErrIdx = host.messages.length;
+      host.send(C2S_EVENTS.ROOM_START, {});
+      const startErr = await host.waitFor<{ code: string }>(S2C_EVENTS.ERROR, undefined, 4000, hErrIdx);
+      expect(startErr.code).toBe('ROOM_NOT_READY');
+
+      // Once guest readies again, host can start with the updated rules.
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await host.waitFor<{ room: { members: Array<{ ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2 && x.room.members.every((m) => m.ready),
+        4000,
+        hIdx,
+      );
+      host.send(C2S_EVENTS.ROOM_START, {});
+      const cd = await host.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN);
+      expect(cd.mode).toBe('classic');
+      expect(cd.bestOf).toBe(5);
+      expect(cd.boardConfig).toEqual({ width: 9, height: 9, mines: 10 });
+    } finally {
+      await host.close();
+      await guest.close();
+    }
+  });
+});
