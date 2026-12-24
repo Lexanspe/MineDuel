@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { RoomSnapshot } from '@minesweeper/protocol';
 import { LobbyViewController } from '../../apps/web/src/views/lobbyView';
-import { RoomViewController } from '../../apps/web/src/views/roomView';
+import { RoomViewController, copyTextToClipboard } from '../../apps/web/src/views/roomView';
 
 function makeRoom(overrides: Partial<RoomSnapshot> = {}): RoomSnapshot {
   return {
@@ -130,5 +130,308 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(guestHtml).toContain('16×16 · 40 mines');
     expect(guestHtml).toContain('Best of 3');
     expect(guestHtml).toContain('Only the host can change room settings.');
+  });
+});
+
+interface FakeClassList {
+  add: (...tokens: string[]) => void;
+  remove: (...tokens: string[]) => void;
+  toggle: (token: string, force?: boolean) => boolean;
+  contains: (token: string) => boolean;
+}
+
+interface FakeElement {
+  innerHTML: string;
+  offsetWidth: number;
+  classList: FakeClassList;
+  attributes: Map<string, string>;
+  listeners: Map<string, Array<(ev: unknown) => void>>;
+  addEventListener: (event: string, listener: (ev: unknown) => void) => void;
+  dispatch: (event: string, payload?: unknown) => void;
+  setAttribute: (name: string, value: string) => void;
+  getAttribute: (name: string) => string | undefined;
+}
+
+function makeFakeElement(): FakeElement {
+  const classes = new Set<string>();
+  const attributes = new Map<string, string>();
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+  const classList: FakeClassList = {
+    add: (...tokens: string[]) => {
+      for (const token of tokens) classes.add(token);
+    },
+    remove: (...tokens: string[]) => {
+      for (const token of tokens) classes.delete(token);
+    },
+    toggle: (token: string, force?: boolean) => {
+      const next = force ?? !classes.has(token);
+      if (next) classes.add(token);
+      else classes.delete(token);
+      return next;
+    },
+    contains: (token: string) => classes.has(token),
+  };
+
+  return {
+    innerHTML: '',
+    offsetWidth: 0,
+    classList,
+    attributes,
+    listeners,
+    addEventListener: (event, listener) => {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+    dispatch: (event, payload) => {
+      for (const listener of listeners.get(event) ?? []) {
+        listener(payload);
+      }
+    },
+    setAttribute: (name, value) => {
+      attributes.set(name, value);
+    },
+    getAttribute: (name) => attributes.get(name),
+  };
+}
+
+function makeFakeRoot(elements: Record<string, FakeElement>): HTMLElement {
+  return {
+    querySelector: (selector: string) => elements[selector] ?? null,
+    querySelectorAll: () => [],
+  } as unknown as HTMLElement;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('Private Room code Copy button', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders room code badge and adjacent Copy button for both host and guest', () => {
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
+    const room = makeRoom();
+    const roomView = new RoomViewController({} as GameClient, () => {});
+
+    for (const userId of ['u_host', 'u_guest']) {
+      const html = roomView.render(makeSnapshot(userId, room));
+      expect(html).toContain('class="room-code-group"');
+      expect(html).toContain('id="room-code-value">AB12CD</span>');
+      expect(html).toContain('id="btn-copy-code"');
+      expect(html).toContain('aria-label="Copy room code"');
+      expect(html).toContain('<span class="room-code-copy-label">Copy</span>');
+      expect(html).toContain('<rect x="5.5" y="5.5"');
+      expect(html).not.toContain('room-code-copied');
+      expect(html).not.toContain('is-copied');
+    }
+  });
+
+  it('copies room code, switches to Copied confirmation across re-renders, and reverts after 1600ms', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const room = makeRoom();
+    const snap = makeSnapshot('u_host', room);
+    const fakeClient = { getSnapshot: () => snap } as unknown as GameClient;
+    const roomView = new RoomViewController(fakeClient, () => {});
+
+    const copyBtn = makeFakeElement();
+    const codeBadge = makeFakeElement();
+    const root = makeFakeRoot({
+      '#btn-copy-code': copyBtn,
+      '#room-code-value': codeBadge,
+    });
+    roomView.bind(root);
+
+    copyBtn.dispatch('click');
+    await flushMicrotasks();
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith('AB12CD');
+    expect(copyBtn.classList.contains('is-copied')).toBe(true);
+    expect(codeBadge.classList.contains('is-copied')).toBe(true);
+    expect(copyBtn.innerHTML).toContain('Copied');
+    expect(copyBtn.innerHTML).toContain('M3.2 8.4 6.4 11.6 12.8 4.8');
+    expect(copyBtn.getAttribute('aria-label')).toBe('Room code copied');
+    expect(copyBtn.getAttribute('title')).toBe('Copied');
+
+    const rerendered = roomView.render(snap);
+    expect(rerendered).toContain('room-code-badge mono is-copied');
+    expect(rerendered).toContain('room-code-copy-btn is-copied');
+    expect(rerendered).toContain('aria-label="Room code copied"');
+    expect(rerendered).toContain('<span class="room-code-copy-label">Copied</span>');
+
+    vi.advanceTimersByTime(1599);
+    expect(copyBtn.classList.contains('is-copied')).toBe(true);
+
+    vi.advanceTimersByTime(1);
+    expect(copyBtn.classList.contains('is-copied')).toBe(false);
+    expect(codeBadge.classList.contains('is-copied')).toBe(false);
+    expect(copyBtn.innerHTML).toContain('>Copy</span>');
+    expect(copyBtn.innerHTML).toContain('<rect x="5.5" y="5.5"');
+    expect(copyBtn.getAttribute('aria-label')).toBe('Copy room code');
+    expect(copyBtn.getAttribute('title')).toBe('Copy room code');
+  });
+
+  it('resets the 1600ms revert timer when clicked again', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const snap = makeSnapshot('u_host', makeRoom());
+    const roomView = new RoomViewController(
+      { getSnapshot: () => snap } as unknown as GameClient,
+      () => {},
+    );
+
+    const copyBtn = makeFakeElement();
+    const codeBadge = makeFakeElement();
+    roomView.bind(
+      makeFakeRoot({
+        '#btn-copy-code': copyBtn,
+        '#room-code-value': codeBadge,
+      }),
+    );
+
+    copyBtn.dispatch('click');
+    await flushMicrotasks();
+    vi.advanceTimersByTime(1000);
+
+    copyBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(writeText).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(1599);
+    expect(copyBtn.classList.contains('is-copied')).toBe(true);
+
+    vi.advanceTimersByTime(1);
+    expect(copyBtn.classList.contains('is-copied')).toBe(false);
+  });
+
+  it('clears timer, resets state, and ignores in-flight clipboard resolution on destroy()', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
+
+    const deferred: { resolve: () => void } = { resolve: () => {} };
+    const writeText = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const snap = makeSnapshot('u_host', makeRoom());
+    const roomView = new RoomViewController(
+      { getSnapshot: () => snap } as unknown as GameClient,
+      () => {},
+    );
+
+    const copyBtn = makeFakeElement();
+    const codeBadge = makeFakeElement();
+    roomView.bind(
+      makeFakeRoot({
+        '#btn-copy-code': copyBtn,
+        '#room-code-value': codeBadge,
+      }),
+    );
+
+    copyBtn.dispatch('click');
+    roomView.destroy();
+    deferred.resolve();
+    await flushMicrotasks();
+
+    expect(copyBtn.classList.contains('is-copied')).toBe(false);
+    expect(codeBadge.classList.contains('is-copied')).toBe(false);
+    expect(roomView.render(snap)).not.toContain('is-copied');
+
+    // Verify active timer is also cleared and state resets on destroy().
+    writeText.mockResolvedValueOnce(undefined);
+    copyBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(copyBtn.classList.contains('is-copied')).toBe(true);
+    roomView.destroy();
+    expect(roomView.render(snap)).not.toContain('is-copied');
+    vi.advanceTimersByTime(2000);
+    expect(roomView.render(snap)).not.toContain('is-copied');
+  });
+
+  it('falls back to document.execCommand when clipboard API is missing or rejects, and does not show Copied if both fail', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
+
+    const appended: unknown[] = [];
+    const remove = vi.fn();
+    const select = vi.fn();
+    const execCommand = vi.fn().mockReturnValue(true);
+    const fakeTextarea = {
+      value: '',
+      style: { position: '', opacity: '', pointerEvents: '' },
+      setAttribute: vi.fn(),
+      select,
+      remove,
+    };
+
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('document', {
+      body: {
+        appendChild: (node: unknown) => {
+          appended.push(node);
+        },
+      },
+      createElement: () => fakeTextarea,
+      execCommand,
+    });
+
+    expect(await copyTextToClipboard('AB12CD')).toBe(true);
+    expect(fakeTextarea.value).toBe('AB12CD');
+    expect(fakeTextarea.setAttribute).toHaveBeenCalledWith('readonly', '');
+    expect(appended).toHaveLength(1);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(execCommand).toHaveBeenCalledWith('copy');
+    expect(remove).toHaveBeenCalledTimes(1);
+
+    // Rejecting clipboard API falls back to execCommand.
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    expect(await copyTextToClipboard('XY99ZZ')).toBe(true);
+    expect(fakeTextarea.value).toBe('XY99ZZ');
+    expect(execCommand).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledTimes(2);
+
+    // If both clipboard API and execCommand fail, button stays unchanged.
+    execCommand.mockReturnValue(false);
+    const snap = makeSnapshot('u_host', makeRoom());
+    const roomView = new RoomViewController(
+      { getSnapshot: () => snap } as unknown as GameClient,
+      () => {},
+    );
+    const copyBtn = makeFakeElement();
+    const codeBadge = makeFakeElement();
+    roomView.bind(
+      makeFakeRoot({
+        '#btn-copy-code': copyBtn,
+        '#room-code-value': codeBadge,
+      }),
+    );
+
+    copyBtn.dispatch('click');
+    await flushMicrotasks();
+
+    expect(copyBtn.classList.contains('is-copied')).toBe(false);
+    expect(codeBadge.classList.contains('is-copied')).toBe(false);
+    expect(copyBtn.innerHTML).toBe('');
+    expect(roomView.render(snap)).not.toContain('is-copied');
   });
 });

@@ -3,9 +3,48 @@ import { BOARD_PRESETS, SERIES_LENGTHS, type GameMode, type SeriesLength } from 
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, modeLabel } from './format';
 
+const ROOM_CODE_COPIED_MS = 1600;
+
+function renderCopyCodeButtonContent(copied: boolean): string {
+  if (copied) {
+    return '<svg class="room-code-copy-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.4 11.6 12.8 4.8" /></svg><span class="room-code-copy-label">Copied</span>';
+  }
+  return '<svg class="room-code-copy-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2" /><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" /></svg><span class="room-code-copy-label">Copy</span>';
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy textarea copy for non-HTTPS LAN / ZeroTier contexts.
+    }
+  }
+  if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+    return false;
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  textarea.style.pointerEvents = 'none';
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    return typeof document.execCommand === 'function' && document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
 export class RoomViewController {
   private copied = false;
   private copiedCode = false;
+  private copyCodeEpoch = 0;
   private copyLinkTimer: ReturnType<typeof setTimeout> | null = null;
   private copyCodeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -16,6 +55,7 @@ export class RoomViewController {
   ) {}
 
   destroy(): void {
+    this.copyCodeEpoch += 1;
     if (this.copyLinkTimer) {
       clearTimeout(this.copyLinkTimer);
       this.copyLinkTimer = null;
@@ -76,8 +116,16 @@ export class RoomViewController {
           <div class="card-title">
             <span class="row" style="gap:6px">
               <span>Private Room</span>
-              <button type="button" class="room-code-btn mono${this.copiedCode ? ' is-copied' : ''}" id="btn-copy-code" title="Copy room code">${escapeHtml(room.roomCode)}</button>
-              <span class="copy-hint mono${this.copiedCode ? ' is-visible' : ''}" id="room-code-copied">${this.copiedCode ? 'Copied' : ''}</span>
+              <span class="room-code-group">
+                <span class="room-code-badge mono${this.copiedCode ? ' is-copied' : ''}" id="room-code-value">${escapeHtml(room.roomCode)}</span>
+                <button
+                  type="button"
+                  class="room-code-copy-btn${this.copiedCode ? ' is-copied' : ''}"
+                  id="btn-copy-code"
+                  aria-label="${this.copiedCode ? 'Room code copied' : 'Copy room code'}"
+                  title="${this.copiedCode ? 'Copied' : 'Copy room code'}"
+                >${renderCopyCodeButtonContent(this.copiedCode)}</button>
+              </span>
             </span>
             <span class="pill">Unranked</span>
           </div>
@@ -191,31 +239,18 @@ export class RoomViewController {
     });
 
     root.querySelector('#btn-copy-code')?.addEventListener('click', () => {
-      void navigator.clipboard?.writeText(room.roomCode);
-      this.copiedCode = true;
-      const anim = this.isAnimationsEnabled();
-      const codeBtn = root.querySelector('#btn-copy-code');
-      const hint = root.querySelector('#room-code-copied');
-      if (codeBtn) {
-        codeBtn.classList.add('is-copied');
-        triggerAnimClass(codeBtn, 'copy-snap', anim);
-      }
-      if (hint) {
-        hint.textContent = 'Copied';
-        hint.classList.add('is-visible');
-        triggerAnimClass(hint, 'copy-snap', anim);
-      }
-      if (this.copyCodeTimer) clearTimeout(this.copyCodeTimer);
-      this.copyCodeTimer = setTimeout(() => {
-        this.copyCodeTimer = null;
-        this.copiedCode = false;
-        root.querySelector('#btn-copy-code')?.classList.remove('is-copied');
-        const curHint = root.querySelector('#room-code-copied');
-        if (curHint) {
-          curHint.classList.remove('is-visible');
-          curHint.textContent = '';
-        }
-      }, 1600);
+      const epoch = ++this.copyCodeEpoch;
+      void copyTextToClipboard(room.roomCode).then((ok) => {
+        if (!ok || epoch !== this.copyCodeEpoch) return;
+        this.copiedCode = true;
+        this.syncCopyCodeUi(root, true, true);
+        if (this.copyCodeTimer) clearTimeout(this.copyCodeTimer);
+        this.copyCodeTimer = setTimeout(() => {
+          this.copyCodeTimer = null;
+          this.copiedCode = false;
+          this.syncCopyCodeUi(root, false, false);
+        }, ROOM_CODE_COPIED_MS);
+      });
     });
 
     root.querySelector('#btn-room-leave')?.addEventListener('click', () => {
@@ -264,6 +299,23 @@ export class RoomViewController {
           applyBoard();
         }
       });
+    }
+  }
+
+  private syncCopyCodeUi(root: HTMLElement, copied: boolean, animate: boolean): void {
+    const anim = animate && this.isAnimationsEnabled();
+    const copyBtn = root.querySelector('#btn-copy-code');
+    if (copyBtn) {
+      copyBtn.classList.toggle('is-copied', copied);
+      copyBtn.innerHTML = renderCopyCodeButtonContent(copied);
+      copyBtn.setAttribute('aria-label', copied ? 'Room code copied' : 'Copy room code');
+      copyBtn.setAttribute('title', copied ? 'Copied' : 'Copy room code');
+      if (anim) triggerAnimClass(copyBtn, 'copy-snap', true);
+    }
+    const codeBadge = root.querySelector('#room-code-value');
+    if (codeBadge) {
+      codeBadge.classList.toggle('is-copied', copied);
+      if (anim) triggerAnimClass(codeBadge, 'copy-snap', true);
     }
   }
 }

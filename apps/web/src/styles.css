@@ -64,7 +64,7 @@ textarea {
 .btn:focus-visible,
 .tab-btn:focus-visible,
 .mode-switch-btn:focus-visible,
-.room-code-btn:focus-visible,
+.room-code-copy-btn:focus-visible,
 .toggle-pill:has(input:focus-visible),
 input:focus-visible,
 select:focus-visible {
@@ -654,49 +654,84 @@ select {
   align-items: center;
 }
 
-.room-code-btn {
-  background: var(--surface-inset);
+.room-code-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.room-code-badge {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   padding: 2px 7px;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.06em;
   color: var(--accent);
-  cursor: pointer;
-  transition: border-color 100ms ease, background 100ms ease, transform 75ms ease;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 110ms ease, background 110ms ease;
 }
 
-.room-code-btn:hover {
+.room-code-badge.is-copied,
+.input.is-copied {
   border-color: var(--accent);
-  background: var(--accent-subtle);
 }
 
-.room-code-btn:active {
+.room-code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 66px;
+  padding: 2px 7px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, transform 75ms ease;
+}
+
+.room-code-copy-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.room-code-copy-btn:active {
+  background: var(--surface-inset);
   transform: translateY(1px);
 }
 
-.room-code-btn.is-copied,
-.input.is-copied {
+.room-code-copy-btn.is-copied,
+.room-code-copy-btn.is-copied:hover {
   border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.room-code-copy-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .btn.is-copied {
   border-color: var(--accent);
   background: var(--accent-subtle);
   color: var(--accent);
-}
-
-.copy-hint {
-  font-size: 10px;
-  color: var(--accent);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.copy-hint.is-visible {
-  opacity: 1;
 }
 
 .copy-snap {
@@ -3184,15 +3219,18 @@ select {
   .tab-btn,
   .mode-switch-btn,
   .toggle-pill,
-  .room-code-btn,
   .input,
   .select {
     min-height: 42px;
   }
   .btn-sm,
+  .room-code-copy-btn,
   .zoom-btn,
   .zoom-readout {
     min-height: 40px;
+  }
+  .room-code-copy-btn {
+    padding: 4px 10px;
   }
   .zoom-btn {
     min-width: 40px;
@@ -3212,15 +3250,18 @@ select {
   .tab-btn,
   .mode-switch-btn,
   .toggle-pill,
-  .room-code-btn,
   .input,
   .select {
     min-height: 42px;
   }
   .btn-sm,
+  .room-code-copy-btn,
   .zoom-btn,
   .zoom-readout {
     min-height: 40px;
+  }
+  .room-code-copy-btn {
+    padding: 4px 10px;
   }
   .zoom-btn {
     min-width: 40px;
