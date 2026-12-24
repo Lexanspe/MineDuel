@@ -1,0 +1,23 @@
+name: Deploy MineDuel
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GCP VM
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          script: |
+            set -e
+            cd /var/www/mineduel
+            git pull origin main
+            npm ci
+            npm run build
+            DATA_DIR=/var/lib/mineduel-data PORT=3000 HOST=127.0.0.1 pm2 restart mineduel --update-env
