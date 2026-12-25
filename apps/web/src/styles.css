@@ -4131,6 +4131,8 @@ select {
 
 .settings-preview-box {
   flex: 0 0 auto;
+  width: 144px;
+  height: 144px;
   display: grid;
   place-items: center;
   padding: 0;

@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import { BoardRenderer } from '../../apps/web/src/canvas/boardRenderer';
 import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
 import {
   SETTINGS_PREVIEW_BOARD,
@@ -297,5 +298,69 @@ describe('SettingsViewController', () => {
     expect(html).toContain('id="btn-feedback-cancel"');
     expect(html).toContain('id="feedback-status"');
     expect(html).toContain('solo · clean');
+  });
+
+  it('keeps Settings 4x4 preview canvas at fixed 144x144px across repeated mobile re-renders', () => {
+    vi.stubGlobal('window', {
+      innerWidth: 390,
+      devicePixelRatio: 2,
+    });
+    const noop = () => {};
+    const fakeCtx = new Proxy(
+      {
+        measureText: () => ({ width: 10 }),
+        createLinearGradient: () => ({ addColorStop: noop }),
+      },
+      {
+        get(target, prop) {
+          if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+          return noop;
+        },
+        set() {
+          return true;
+        },
+      },
+    );
+    const style = { width: '144px', height: '144px', cursor: '' };
+    const fakeCanvas = {
+      width: 144,
+      height: 144,
+      style,
+      get clientWidth() {
+        return Number.parseInt(style.width, 10) || 0;
+      },
+      classList: {
+        add: noop,
+        remove: noop,
+        toggle: () => false,
+      },
+      getContext: () => fakeCtx,
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = new BoardRenderer(fakeCanvas, {
+      interactive: false,
+      maxWidthPx: 144,
+      maxHeightPx: 144,
+      callbacks: {
+        isAnimationsEnabled: () => false,
+      },
+    });
+
+    for (let i = 0; i < 6; i++) {
+      renderer.setUiTheme(i % 2 === 0 ? 'classic' : 'clean');
+      renderer.setBoardColors({ unrevealed: '#455a64', revealed: '#f4f1ea' });
+      renderer.setNumberColorMode(i % 2 === 0 ? 'colored' : 'monochrome');
+      renderer.render(SETTINGS_PREVIEW_BOARD);
+      expect(style.width).toBe('144px');
+      expect(style.height).toBe('144px');
+      expect(fakeCanvas.width).toBe(288);
+      expect(fakeCanvas.height).toBe(288);
+    }
+
+    renderer.destroy();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 });

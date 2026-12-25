@@ -1313,18 +1313,28 @@ export class BoardRenderer {
     const isClean = this.uiTheme === 'clean';
     const palette = resolveBoardPalette(this.uiTheme, this.boardColors, this.numberColorMode);
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
-    const availW = isNarrow
-      ? this.viewportEl.clientWidth || Math.max(240, window.innerWidth - 18)
-      : this.maxWidthPx;
-    const baseSize = isNarrow
-      ? Math.max(20, Math.min(34, Math.floor((availW - 6) / data.width)))
-      : Math.max(
-          14,
-          Math.min(
-            36,
-            Math.min(Math.floor(this.maxWidthPx / data.width), Math.floor(this.maxHeightPx / data.height)),
-          ),
-        );
+    const baseSize =
+      this.interactive && isNarrow
+        ? Math.max(
+            20,
+            Math.min(
+              34,
+              Math.floor(
+                ((this.viewportEl.clientWidth || Math.max(240, window.innerWidth - 18)) - 6) /
+                  data.width,
+              ),
+            ),
+          )
+        : Math.max(
+            14,
+            Math.min(
+              36,
+              Math.min(
+                Math.floor(this.maxWidthPx / data.width),
+                Math.floor(this.maxHeightPx / data.height),
+              ),
+            ),
+          );
     this.cellSize = baseSize;
 
     const cssW = data.width * baseSize;
