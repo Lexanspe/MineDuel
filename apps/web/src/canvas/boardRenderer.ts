@@ -482,10 +482,7 @@ export class BoardRenderer {
   }
 
   private canTouchPan(): boolean {
-    return (
-      this.interactive &&
-      (this.isEnabled() || this.camera.zoom > 1.001 || this.boardOverflowsViewport())
-    );
+    return this.interactive;
   }
 
   private applyCameraTransform(): void {

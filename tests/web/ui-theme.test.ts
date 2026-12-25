@@ -938,6 +938,79 @@ describe('Clean UI & board theme', () => {
         });
         renderer.destroy();
       }
+
+      // Single-finger panning works at 100% zoom (both active and post-game) while keeping min zoom at 100%.
+      {
+        const { canvas } = createMockCanvas();
+        const viewport = makeEventTarget();
+        const canvasTarget = makeEventTarget();
+        Object.assign(viewport, {
+          clientWidth: 300,
+          clientHeight: 300,
+          style: {} as Record<string, string>,
+          getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 300 }),
+        });
+        Object.assign(canvas, {
+          parentElement: viewport,
+          addEventListener: canvasTarget.addEventListener,
+          removeEventListener: canvasTarget.removeEventListener,
+          getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 320 }),
+        });
+        const onReveal = vi.fn();
+        let enabled = false; // post-game / disabled board at 100% zoom still allows single-finger pan
+        const renderer = new BoardRenderer(canvas, {
+          interactive: true,
+          callbacks: {
+            isInputEnabled: () => enabled,
+            onReveal,
+          },
+        });
+        renderer.render({
+          boardKey: 'pan-100-test',
+          width: 30,
+          height: 16,
+          cells: new Array(480).fill('hidden'),
+          values: new Int8Array(480).fill(-1),
+          nowMs: 0,
+        });
+        expect(renderer.getZoom()).toBe(1);
+        const transformBefore = canvas.style.transform;
+        viewport.dispatch('touchstart', {
+          touches: [{ identifier: 20, clientX: 150, clientY: 150 }],
+          preventDefault: vi.fn(),
+        });
+        viewport.dispatch('touchmove', {
+          touches: [{ identifier: 20, clientX: 110, clientY: 140 }],
+          preventDefault: vi.fn(),
+        });
+        expect(renderer.getZoom()).toBe(1);
+        expect(canvas.style.transform).not.toBe(transformBefore);
+        viewport.dispatch('touchend', {
+          touches: [],
+          changedTouches: [{ identifier: 20, clientX: 110, clientY: 140 }],
+        });
+        expect(onReveal).not.toHaveBeenCalled();
+
+        // Active play at 100% zoom also pans with 1 finger without triggering reveal tap.
+        enabled = true;
+        const transformBeforeActive = canvas.style.transform;
+        viewport.dispatch('touchstart', {
+          touches: [{ identifier: 21, clientX: 150, clientY: 150 }],
+          preventDefault: vi.fn(),
+        });
+        viewport.dispatch('touchmove', {
+          touches: [{ identifier: 21, clientX: 190, clientY: 160 }],
+          preventDefault: vi.fn(),
+        });
+        expect(renderer.getZoom()).toBe(1);
+        expect(canvas.style.transform).not.toBe(transformBeforeActive);
+        viewport.dispatch('touchend', {
+          touches: [],
+          changedTouches: [{ identifier: 21, clientX: 190, clientY: 160 }],
+        });
+        expect(onReveal).not.toHaveBeenCalled();
+        renderer.destroy();
+      }
     } finally {
       vi.useRealTimers();
     }
