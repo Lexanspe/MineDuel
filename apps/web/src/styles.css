@@ -7330,6 +7330,10 @@ body.replay-inspect-open {
   font-size: 12.5px;
 }
 
+.solo-discard-confirm[hidden] {
+  display: none;
+}
+
 .solo-discard-confirm-actions {
   display: flex;
   align-items: center;

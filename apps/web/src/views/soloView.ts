@@ -987,6 +987,11 @@ export class SoloViewController {
       tbody.innerHTML = rowsHtml;
       this.bindLeaderboardReplayButtons(root);
     }
+
+    const confirmEl = root.querySelector('#solo-discard-confirm') as HTMLElement | null;
+    if (confirmEl) {
+      confirmEl.hidden = !this.confirmingDiscardSaved;
+    }
   }
 
   private renderMenu(): string {
@@ -1009,19 +1014,13 @@ export class SoloViewController {
           <button type="button" class="btn btn-primary" id="btn-solo-resume">Resume · ${savedClock}</button>
           <button type="button" class="btn" id="btn-solo-play">New Game</button>
         </div>
-        ${
-          this.confirmingDiscardSaved
-            ? `
-              <div class="solo-discard-confirm" id="solo-discard-confirm">
-                <span>Discard current solo game (${savedClock})?</span>
-                <div class="solo-discard-confirm-actions">
-                  <button type="button" class="btn btn-sm" id="btn-solo-cancel-discard">Cancel</button>
-                  <button type="button" class="btn btn-danger btn-sm" id="btn-solo-confirm-new">Discard &amp; Start</button>
-                </div>
-              </div>
-            `
-            : ''
-        }
+        <div class="solo-discard-confirm" id="solo-discard-confirm"${this.confirmingDiscardSaved ? '' : ' hidden'}>
+          <span>Discard current solo game (${savedClock})?</span>
+          <div class="solo-discard-confirm-actions">
+            <button type="button" class="btn btn-sm" id="btn-solo-cancel-discard">Cancel</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-solo-confirm-new">Discard &amp; Start</button>
+          </div>
+        </div>
       `
       : `<button type="button" class="btn btn-primary" id="btn-solo-play" style="width:100%;margin-top:4px">New Game</button>`;
 
@@ -1230,14 +1229,14 @@ export class SoloViewController {
       root.querySelector('#btn-solo-play')?.addEventListener('click', () => {
         if (this.getSavedActiveRun()) {
           this.confirmingDiscardSaved = true;
-          this.onRerender();
+          this.patchMenu(root);
           return;
         }
         this.startRun();
       });
       root.querySelector('#btn-solo-cancel-discard')?.addEventListener('click', () => {
         this.confirmingDiscardSaved = false;
-        this.onRerender();
+        this.patchMenu(root);
       });
       root.querySelector('#btn-solo-confirm-new')?.addEventListener('click', () => {
         this.startRun();

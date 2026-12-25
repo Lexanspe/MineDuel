@@ -797,4 +797,120 @@ describe('Client-side Singleplayer engine & storage', () => {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   });
+
+  it('toggles inline discard confirmation on New Game with a saved Solo run and starts directly when none exists', () => {
+    const storage = createMemoryStorage();
+    const store = new SoloRunStore(storage);
+    const savedRun = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'discard-confirm-seed',
+    });
+    savedRun.reveal(savedRun.board.startCell.x, savedRun.board.startCell.y, 1000);
+    savedRun.pauseTimer(8000);
+    const snapshot = savedRun.toActiveSnapshot(9000, 10000);
+    expect(snapshot).not.toBeNull();
+    store.saveActiveRun(snapshot!);
+
+    const makeFakeRoot = () => {
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const confirmEl = { hidden: true };
+      const elements = new Map<string, unknown>([
+        ['#solo-discard-confirm', confirmEl],
+      ]);
+      const makeBtn = (id: string, dataset: Record<string, string> = {}) => {
+        const el = {
+          dataset,
+          classList: { toggle: () => {} },
+          addEventListener: (name: string, fn: (ev: unknown) => void) => {
+            const key = `${id}:${name}`;
+            const list = listeners.get(key) ?? [];
+            list.push(fn);
+            listeners.set(key, list);
+          },
+        };
+        elements.set(id, el);
+        return el;
+      };
+      const classicBtn = makeBtn('[data-solo-mode=classic]', { soloMode: 'classic' });
+      const expertBtn = makeBtn('[data-solo-preset=expert]', { soloPreset: 'expert' });
+      makeBtn('#btn-solo-resume');
+      makeBtn('#btn-solo-play');
+      makeBtn('#btn-solo-cancel-discard');
+      makeBtn('#btn-solo-confirm-new');
+
+      const root = {
+        querySelector: (sel: string) => elements.get(sel) ?? null,
+        querySelectorAll: (sel: string) => {
+          if (sel === '[data-solo-preset]') return [expertBtn];
+          if (sel === '[data-solo-mode]') return [classicBtn];
+          return [];
+        },
+      } as unknown as HTMLElement;
+
+      const click = (id: string) => {
+        for (const fn of listeners.get(`${id}:click`) ?? []) {
+          fn({});
+        }
+      };
+
+      return { root, confirmEl, click };
+    };
+
+    const soloWithSaved = new SoloViewController(
+      { getSnapshot: () => makeSnap() } as GameClient,
+      store,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+    );
+    const htmlWithSaved = soloWithSaved.render(makeSnap());
+    expect(htmlWithSaved).toContain('id="solo-discard-confirm" hidden');
+    expect(htmlWithSaved).toContain('id="btn-solo-cancel-discard"');
+    expect(htmlWithSaved).toContain('id="btn-solo-confirm-new"');
+
+    const r1 = makeFakeRoot();
+    soloWithSaved.bind(r1.root);
+    // Pick Expert + Classic before discarding.
+    r1.click('[data-solo-preset=expert]');
+    r1.click('[data-solo-mode=classic]');
+    // Clicking New Game shows inline discard confirmation without starting yet.
+    r1.click('#btn-solo-play');
+    expect(r1.confirmEl.hidden).toBe(false);
+    expect(soloWithSaved.isPlaying()).toBe(false);
+    expect(store.loadActiveRun()?.runId).toBe(snapshot!.runId);
+
+    // Clicking Cancel hides confirmation and keeps saved run intact.
+    r1.click('#btn-solo-cancel-discard');
+    expect(r1.confirmEl.hidden).toBe(true);
+    expect(store.loadActiveRun()?.runId).toBe(snapshot!.runId);
+
+    // Clicking New Game -> Discard & Start clears saved run and starts fresh with selected mode/preset.
+    r1.click('#btn-solo-play');
+    expect(r1.confirmEl.hidden).toBe(false);
+    r1.click('#btn-solo-confirm-new');
+    expect(soloWithSaved.isPlaying()).toBe(true);
+    expect(store.loadActiveRun()).toBeNull();
+    const started = (soloWithSaved as unknown as { session: SoloGameSession }).session;
+    expect(started.mode).toBe('classic');
+    expect(started.boardConfig).toEqual({ width: 30, height: 16, mines: 99 });
+
+    // Without a saved run, clicking New Game starts immediately.
+    const emptyStore = new SoloRunStore(createMemoryStorage());
+    const soloFresh = new SoloViewController(
+      { getSnapshot: () => makeSnap() } as GameClient,
+      emptyStore,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+    );
+    const freshHtml = soloFresh.render(makeSnap());
+    expect(freshHtml).not.toContain('id="solo-discard-confirm"');
+    const r2 = makeFakeRoot();
+    soloFresh.bind(r2.root);
+    r2.click('#btn-solo-play');
+    expect(soloFresh.isPlaying()).toBe(true);
+  });
 });
