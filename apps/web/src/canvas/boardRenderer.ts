@@ -21,9 +21,11 @@ import { BoardTouchController, type TouchSample } from './boardTouch';
 export const CLEAN_BOARD_BG = '#262522';
 export const CLEAN_HIDDEN_BG = '#35332f';
 export const CLEAN_REVEALED_BG = '#22211e';
-export const CLEAN_REVEALED_CONTOUR = '#78756d';
 export const CLEAN_FLAGGED_BG = '#54514b';
-export const CLEAN_FLAGGED_CONTOUR = '#9c9890';
+export const CLEAN_ISLAND_FRAME = '#1a1917';
+export const CLEAN_EDGE_TICK = '#4a4741';
+export const CLEAN_REVEALED_CONTOUR = CLEAN_ISLAND_FRAME;
+export const CLEAN_FLAGGED_CONTOUR = CLEAN_ISLAND_FRAME;
 
 export interface GridPoint {
   readonly x: number;
@@ -73,15 +75,22 @@ export function computeCellContourEdges(
   };
 }
 
+export type DiagonalKissMode = 'split' | 'merge';
+
 /**
  * Traces contiguous cells matching `targetState` into simplified closed boundary loops
  * in grid vertex coordinates (clockwise for outer perimeters, counter-clockwise for holes).
+ *
+ * When `diagonalMode` is `'split'` (default), diagonally touching cells form separate loops
+ * (safe for exact inward insetting). When `'merge'`, diagonally touching cells turn left at
+ * shared 4-way vertices so opposite concave fillets join cleanly with zero gap.
  */
 export function traceIslandLoops(
   cells: readonly PublicCellState[],
   width: number,
   height: number,
   targetState: PublicCellState,
+  diagonalMode: DiagonalKissMode = 'split',
 ): GridPoint[][] {
   if (width <= 0 || height <= 0) return [];
   interface DirectedEdge {
@@ -132,25 +141,28 @@ export function traceIslandLoops(
     while (current && !current.used && safety-- > 0) {
       current.used = true;
       raw.push({ x: current.x0, y: current.y0 });
-      if (current.x1 === start.x0 && current.y1 === start.y0) break;
 
       const nextBucket = outgoing.get(current.y1 * stride + current.x1);
-      if (!nextBucket) break;
-      const candidates = nextBucket.filter((e) => !e.used);
-      if (candidates.length === 0) break;
-      if (candidates.length === 1) {
-        current = candidates[0];
+      if (!nextBucket || nextBucket.length === 0) break;
+
+      let nextEdge: DirectedEdge | undefined;
+      if (nextBucket.length === 1) {
+        nextEdge = nextBucket[0];
       } else {
-        // Resolve diagonal checkerboard kisses by turning right in screen coords (+X right, +Y down).
+        // Resolve diagonal checkerboard kisses in screen coords (+X right, +Y down).
+        // Check all edges in nextBucket (including start) so starting at a 4-way vertex still turns properly.
         const dx = current.x1 - current.x0;
         const dy = current.y1 - current.y0;
-        const rx = -dy;
-        const ry = dx;
-        current =
-          candidates.find((e) => e.x1 - e.x0 === rx && e.y1 - e.y0 === ry) ??
-          candidates.find((e) => e.x1 - e.x0 === dx && e.y1 - e.y0 === dy) ??
-          candidates[0];
+        const tx = diagonalMode === 'merge' ? dy : -dy;
+        const ty = diagonalMode === 'merge' ? -dx : dx;
+        nextEdge =
+          nextBucket.find((e) => e.x1 - e.x0 === tx && e.y1 - e.y0 === ty) ??
+          nextBucket.find((e) => !e.used && e.x1 - e.x0 === dx && e.y1 - e.y0 === dy) ??
+          nextBucket.find((e) => !e.used);
       }
+
+      if (!nextEdge || nextEdge === start || nextEdge.used) break;
+      current = nextEdge;
     }
 
     if (raw.length < 4) continue;
@@ -172,6 +184,35 @@ export function traceIslandLoops(
   }
 
   return loops;
+}
+
+/**
+ * Offsets a simplified orthogonal `'split'` island loop inward by `inset` pixels.
+ * Because interior lies to the right of directed edges for both CW outer loops and CCW holes,
+ * every 90° corner shifts cleanly by the sum of its adjacent inward unit normals.
+ */
+export function insetIslandLoop(
+  loop: readonly GridPoint[],
+  cellSize: number,
+  inset: number,
+): GridPoint[] {
+  const len = loop.length;
+  if (len < 4) return [];
+  const result: GridPoint[] = [];
+  for (let i = 0; i < len; i++) {
+    const prev = loop[(i - 1 + len) % len]!;
+    const curr = loop[i]!;
+    const next = loop[(i + 1) % len]!;
+    const ux = Math.sign(curr.x - prev.x);
+    const uy = Math.sign(curr.y - prev.y);
+    const vx = Math.sign(next.x - curr.x);
+    const vy = Math.sign(next.y - curr.y);
+    result.push({
+      x: curr.x * cellSize + (-uy - vy) * inset,
+      y: curr.y * cellSize + (ux + vx) * inset,
+    });
+  }
+  return result;
 }
 
 const DIGIT_COLORS: Record<number, string> = {
@@ -1190,23 +1231,16 @@ export class BoardRenderer {
     ctx.closePath();
   }
 
-  private traceIslandPolygonPath(
+  private traceRoundedPolygonPath(
     ctx: CanvasRenderingContext2D,
-    loops: readonly GridPoint[][],
-    width: number,
-    height: number,
-    s: number,
-    inset: number,
-    radius: number,
+    pixelLoops: readonly GridPoint[][],
+    convexRadius: number,
+    concaveRadius: number,
   ): void {
     ctx.beginPath();
-    for (const loop of loops) {
-      const len = loop.length;
+    for (const pts of pixelLoops) {
+      const len = pts.length;
       if (len < 4) continue;
-      const pts = loop.map((p) => ({
-        x: p.x === 0 ? inset : p.x === width ? width * s - inset : p.x * s,
-        y: p.y === 0 ? inset : p.y === height ? height * s - inset : p.y * s,
-      }));
       const first = pts[0]!;
       const last = pts[len - 1]!;
       ctx.moveTo((last.x + first.x) / 2, (last.y + first.y) / 2);
@@ -1214,12 +1248,104 @@ export class BoardRenderer {
         const prev = pts[(i - 1 + len) % len]!;
         const curr = pts[i]!;
         const next = pts[(i + 1) % len]!;
-        const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-        const dNext = Math.hypot(next.x - curr.x, next.y - curr.y);
-        const r = Math.max(0, Math.min(radius, dPrev / 2, dNext / 2));
+        const dx1 = curr.x - prev.x;
+        const dy1 = curr.y - prev.y;
+        const dx2 = next.x - curr.x;
+        const dy2 = next.y - curr.y;
+        const dPrev = Math.hypot(dx1, dy1);
+        const dNext = Math.hypot(dx2, dy2);
+        const cross = dx1 * dy2 - dy1 * dx2;
+        const targetR = cross < 0 ? concaveRadius : convexRadius;
+        const r = Math.max(0, Math.min(targetR, dPrev / 2, dNext / 2));
         ctx.arcTo(curr.x, curr.y, next.x, next.y, r);
       }
       ctx.closePath();
+    }
+  }
+
+  private drawCleanIsland(args: {
+    ctx: CanvasRenderingContext2D;
+    data: BoardRenderData;
+    targetState: PublicCellState;
+    fillColor: string;
+    s: number;
+    frameW: number;
+    rOuter: number;
+    rInnerConvex: number;
+    rConcaveOuter: number;
+    rInnerConcave: number;
+  }): void {
+    const {
+      ctx,
+      data,
+      targetState,
+      fillColor,
+      s,
+      frameW,
+      rOuter,
+      rInnerConvex,
+      rConcaveOuter,
+      rInnerConcave,
+    } = args;
+
+    // Step A: Thick dark outer frame with smooth convex corners, concave corners, and diagonal fillets.
+    const outerLoops = traceIslandLoops(data.cells, data.width, data.height, targetState, 'merge');
+    if (outerLoops.length === 0) return;
+    const outerPixelLoops = outerLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
+    this.traceRoundedPolygonPath(ctx, outerPixelLoops, rOuter, rConcaveOuter);
+    ctx.fillStyle = CLEAN_ISLAND_FRAME;
+    ctx.fill('evenodd');
+
+    // Step B: Concentric inner island fill with zero interior seams.
+    const innerLoops = traceIslandLoops(data.cells, data.width, data.height, targetState, 'split');
+    const innerPixelLoops = innerLoops.map((loop) => insetIslandLoop(loop, s, frameW));
+    this.traceRoundedPolygonPath(ctx, innerPixelLoops, rInnerConvex, rInnerConcave);
+    ctx.fillStyle = fillColor;
+    ctx.fill('evenodd');
+
+    // Step C: Subtle centered rounded highlight ticks on exposed outer cardinal frame edges.
+    const midOffset = frameW * 0.5;
+    const tickMargin = Math.min(s * 0.34, Math.max(rOuter + 0.5, s * 0.30));
+    const tickW = Math.max(1, Math.min(1.5, frameW * 0.36));
+    const isTarget = (x: number, y: number): boolean => {
+      if (x < 0 || y < 0 || x >= data.width || y >= data.height) return false;
+      return (data.cells[y * data.width + x] ?? 'hidden') === targetState;
+    };
+
+    ctx.beginPath();
+    let hasTicks = false;
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        if (!isTarget(x, y)) continue;
+        const px = x * s;
+        const py = y * s;
+        if (!isTarget(x, y - 1)) {
+          ctx.moveTo(px + tickMargin, py + midOffset);
+          ctx.lineTo(px + s - tickMargin, py + midOffset);
+          hasTicks = true;
+        }
+        if (!isTarget(x, y + 1)) {
+          ctx.moveTo(px + tickMargin, py + s - midOffset);
+          ctx.lineTo(px + s - tickMargin, py + s - midOffset);
+          hasTicks = true;
+        }
+        if (!isTarget(x - 1, y)) {
+          ctx.moveTo(px + midOffset, py + tickMargin);
+          ctx.lineTo(px + midOffset, py + s - tickMargin);
+          hasTicks = true;
+        }
+        if (!isTarget(x + 1, y)) {
+          ctx.moveTo(px + s - midOffset, py + tickMargin);
+          ctx.lineTo(px + s - midOffset, py + s - tickMargin);
+          hasTicks = true;
+        }
+      }
+    }
+    if (hasTicks) {
+      ctx.strokeStyle = CLEAN_EDGE_TICK;
+      ctx.lineWidth = tickW;
+      ctx.lineCap = 'round';
+      ctx.stroke();
     }
   }
 
@@ -1236,13 +1362,17 @@ export class BoardRenderer {
     mineSet: Set<number> | null;
     finish: ReturnType<BoardAnimationController['getRoundFinish']>;
   }): void {
-    const { ctx, data, s, cssW, cssH, edgeW, enabled, nowMs, cp, mineSet, finish } = args;
+    const { ctx, data, s, cssW, cssH, enabled, nowMs, cp, mineSet, finish } = args;
     const radius = Math.max(3, Math.min(6, s * 0.22));
-    const inset = edgeW / 2;
+    const frameW = Math.max(1.8, Math.min(3.5, s * 0.11));
+    const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
+    const rInnerConvex = Math.max(1.4, rOuter - frameW);
+    const rConcaveOuter = Math.max(2.6, Math.min(6.0, s * 0.19));
+    const rInnerConcave = rConcaveOuter + frameW;
 
-    // Layer 1: Single solid flat no-grid unrevealed slab.
+    // Layer 1: Single solid flat no-grid unrevealed slab matching corner outer radius.
     ctx.fillStyle = CLEAN_HIDDEN_BG;
-    this.drawRoundedRectPath(ctx, 0, 0, cssW, cssH, radius);
+    this.drawRoundedRectPath(ctx, 0, 0, cssW, cssH, rOuter);
     ctx.fill();
 
     // Subtle desktop hover / chord preview highlights and unflag/mine overlays on hidden cells.
@@ -1274,12 +1404,19 @@ export class BoardRenderer {
           ctx.globalAlpha = alpha;
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(tileScale, tileScale);
-          ctx.fillStyle = CLEAN_FLAGGED_BG;
-          this.drawRoundedRectPath(ctx, -s / 2 + inset, -s / 2 + inset, s - edgeW, s - edgeW, radius);
+          ctx.fillStyle = CLEAN_ISLAND_FRAME;
+          this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
           ctx.fill();
-          ctx.strokeStyle = CLEAN_FLAGGED_CONTOUR;
-          ctx.lineWidth = edgeW;
-          ctx.stroke();
+          ctx.fillStyle = CLEAN_FLAGGED_BG;
+          this.drawRoundedRectPath(
+            ctx,
+            -s / 2 + frameW,
+            -s / 2 + frameW,
+            s - frameW * 2,
+            s - frameW * 2,
+            rInnerConvex,
+          );
+          ctx.fill();
           this.drawFlag(ctx, -s / 2, -s / 2, s);
           ctx.restore();
         }
@@ -1305,18 +1442,19 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2: Merged dark revealed islands with rounded outer contour borders.
-    const revealedLoops = traceIslandLoops(data.cells, data.width, data.height, 'revealed');
-    if (revealedLoops.length > 0) {
-      this.traceIslandPolygonPath(ctx, revealedLoops, data.width, data.height, s, inset, radius);
-      ctx.fillStyle = CLEAN_REVEALED_BG;
-      ctx.fill('evenodd');
-      ctx.strokeStyle = CLEAN_REVEALED_CONTOUR;
-      ctx.lineWidth = edgeW;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
+    // Layer 2: Merged dark revealed islands with dark outer frame, concave/convex fillets, and edge ticks.
+    this.drawCleanIsland({
+      ctx,
+      data,
+      targetState: 'revealed',
+      fillColor: CLEAN_REVEALED_BG,
+      s,
+      frameW,
+      rOuter,
+      rInnerConvex,
+      rConcaveOuter,
+      rInnerConcave,
+    });
 
     // Reveal pop-in transitions and crisp centered digits.
     for (let y = 0; y < data.height; y++) {
@@ -1348,7 +1486,7 @@ export class BoardRenderer {
           const coreX = px + (s - coreSize) / 2;
           const coreY = py + (s - coreSize) / 2;
           ctx.fillStyle = CLEAN_REVEALED_BG;
-          this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, radius * coreScale);
+          this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, rInnerConvex * coreScale);
           ctx.fill();
 
           const accentAlpha = 0.16 * (1 - cellAnim.progress);
@@ -1381,18 +1519,19 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 3: Merged contrasting light-gray/muted flagged islands with rounded outer contour.
-    const flaggedLoops = traceIslandLoops(data.cells, data.width, data.height, 'flagged');
-    if (flaggedLoops.length > 0) {
-      this.traceIslandPolygonPath(ctx, flaggedLoops, data.width, data.height, s, inset, radius);
-      ctx.fillStyle = CLEAN_FLAGGED_BG;
-      ctx.fill('evenodd');
-      ctx.strokeStyle = CLEAN_FLAGGED_CONTOUR;
-      ctx.lineWidth = edgeW;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
+    // Layer 3: Merged contrasting flagged islands with dark outer frame, concave/convex fillets, and edge ticks.
+    this.drawCleanIsland({
+      ctx,
+      data,
+      targetState: 'flagged',
+      fillColor: CLEAN_FLAGGED_BG,
+      s,
+      frameW,
+      rOuter,
+      rInnerConvex,
+      rConcaveOuter,
+      rInnerConcave,
+    });
 
     // Flag glyphs, pop-in merge transitions, and post-round wrong-flag markers.
     for (let y = 0; y < data.height; y++) {
@@ -1422,17 +1561,28 @@ export class BoardRenderer {
             p < 0.55
               ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
               : 1.1 - ((p - 0.55) / 0.45) * 0.1;
+          const tileOverlayAlpha = p <= 0.55 ? 1 : Math.max(0, 1 - (p - 0.55) / 0.45);
 
-          ctx.save();
-          ctx.translate(px + s / 2, py + s / 2);
-          ctx.scale(tileScale, tileScale);
-          ctx.fillStyle = CLEAN_FLAGGED_BG;
-          this.drawRoundedRectPath(ctx, -s / 2 + inset, -s / 2 + inset, s - edgeW, s - edgeW, radius);
-          ctx.fill();
-          ctx.strokeStyle = `rgba(156, 152, 144, ${(0.9 * (1 - p)).toFixed(3)})`;
-          ctx.lineWidth = edgeW;
-          ctx.stroke();
-          ctx.restore();
+          if (tileOverlayAlpha > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = tileOverlayAlpha;
+            ctx.translate(px + s / 2, py + s / 2);
+            ctx.scale(tileScale, tileScale);
+            ctx.fillStyle = CLEAN_ISLAND_FRAME;
+            this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
+            ctx.fill();
+            ctx.fillStyle = CLEAN_FLAGGED_BG;
+            this.drawRoundedRectPath(
+              ctx,
+              -s / 2 + frameW,
+              -s / 2 + frameW,
+              s - frameW * 2,
+              s - frameW * 2,
+              rInnerConvex,
+            );
+            ctx.fill();
+            ctx.restore();
+          }
 
           ctx.save();
           ctx.translate(px + s / 2, py + s / 2);

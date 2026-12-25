@@ -21,6 +21,8 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
 - `vitest.config.ts` — Vitest config resolving workspace source aliases in `node` environment.
 - `FEEDBACK_NOTES.md` — personal backlog notes (do not implement items unless explicitly requested).
 - `.github/workflows/deploy.yml` — push-to-`main` SSH auto-deploy workflow to the GCP VM.
+- `.github/workflows/build-apk.yml` — manual `workflow_dispatch` workflow building the Capacitor Android debug APK (`app-debug.apk`).
+- `mobile/` — isolated Capacitor 7 Android WebView wrapper with its own `package.json` / `package-lock.json` (kept outside root npm workspaces and `tsconfig.typecheck.json`).
 - `start-local.bat`, `start-cloudflare.bat`, `start-zerotier.bat`, `cloudflared.exe` — Windows local/tunnel launch scripts.
 
 ### `packages/protocol/src/`
@@ -66,31 +68,31 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
 
 ### `apps/web/src/`
 - `main.ts` — mounts 4-slot shell (`#slot-topbar`, `#slot-error`, `#slot-main`, `#slot-modal`), URL routing, controller wiring, settings cloud hydration, presence-only fast path, and `bootstrap()`.
-- `styles.css` — single flat design-system stylesheet, variables, animations, and responsive/mobile Focus mode rules.
+- `styles.css` — single flat design-system stylesheet, variables, shared minimal active-game chrome across both `classic` and `clean` themes, animations, and responsive/mobile rules.
 - `adapters/browserTransport.ts` — browser `WebSocket` and `localStorage` adapters for `GameClient`.
 - `audio/soundEngine.ts`, `presets.ts`, `types.ts` — procedural Web Audio API sound engine with cooldown gating and presets (`off`, `mat_tok`, `thock`, `soft_drop`, `muted_retro`).
-- `canvas/boardRenderer.ts`, `boardCamera.ts`, `boardInput.ts`, `boardTouch.ts`, `boardAnimations.ts` — Canvas 2D board renderer, pan/zoom camera with overscroll clamping, primary/secondary/chord input mapping, touch tap/long-press/pinch handling, and non-blocking cell/mine-sweep animations.
-- `settings/preferences.ts` — `localStorage` helpers for sound preset/volume, animations, input mode, and left-click chord.
+- `canvas/boardRenderer.ts`, `boardCamera.ts`, `boardInput.ts`, `boardTouch.ts`, `boardAnimations.ts` — Canvas 2D board renderer supporting `classic` (tiled board, subtle micro-animations) and `clean` (seamless no-grid unrevealed slab, merged dark-framed islands, concentric convex/concave rounded corners, diagonal concave corner fillets, subtle outer-border highlight ticks, and tactile reveal/flag/wave animations), plus pan/zoom camera, input mapping, and touch tap/long-press/pinch handling.
+- `settings/preferences.ts` — `localStorage` helpers for sound preset/volume, animations, input mode, left-click chord, and client-side `uiTheme: 'classic' | 'clean'` (default `'classic'`, key `ms_comp_ui_theme`).
 - `solo/soloEngine.ts`, `soloStorage.ts` — client-side `@minesweeper/core` runner plus local + registered-user cloud sync (`ms_comp_solo_*`).
 - `views/`:
   - `authBar.ts` — top bar (brand button, subtle online count indicator, `Live` pill, profile/guest/auth buttons, `Settings` toggle) and Sign In / Register modal.
   - `brandNav.ts` — pure navigation decision logic when clicking the brand logo.
   - `lobbyView.ts` — hero (signed-out), matchmaking cards, queue dock, minimal 3-element Private Room card, Solo entry, leaderboard, and recent matches.
   - `roomView.ts` — Private Room lobby with room-code badge, one-click Copy button (with `execCommand` fallback), share link, player slots, and host-only live settings.
-  - `matchView.ts` — live 1v1 match layout, countdown/intro/chase/outcome banners, Canvas board, `Reveal / Flag` & zoom bar, mobile Details drawer, mobile Focus mode, result & Elo deltas.
+  - `matchView.ts` — live 1v1 match layout with shared minimal play header (exit, mines + timer, opponent indicator, quick board-style & settings icons), countdown/intro/chase/outcome banners, Canvas board, centered floating `Reveal / Flag` pill, mobile Details drawer, result & Elo deltas (classic DOM IDs preserved).
   - `progressCard.ts` — opponent/self progress stats cards and status badge formatters.
-  - `soloView.ts` — Solo menu, personal bests table, and local play screen.
+  - `soloView.ts` — Solo menu, personal bests table, and local play screen with shared minimal play header (back, restart, mines + timer, quick board-style & settings icons) and centered floating `Reveal / Flag` pill.
   - `replayView.ts` — playback controls (play/pause, speed, scrubber), reconstructed side-by-side boards, and "Play Seed" handoff.
   - `profileView.ts` — public/private player profile, scope toggle, stats cards, and filtered match history.
   - `eloChart.ts` — flat SVG Elo history line chart.
-  - `settingsView.ts` — sound presets/volume/previews, animations toggle, left-click chord toggle, profile visibility toggle, and Logout.
+  - `settingsView.ts` — sound presets/volume/previews, board style (`classic` / `clean`), animations toggle, left-click chord toggle, profile visibility toggle, and Logout.
   - `animUtils.ts` — lightweight DOM micro-animation helpers (`triggerAnimClass`, `flashTextIfChanged`).
   - `format.ts` — time, queue clock, mode, reason, and HTML escaping helpers.
 
-### `tests/` (28 test files)
+### `tests/` (29 test files)
 - `tests/core/` (5) — board/flood-fill, chord, metrics/replay, penalty/classic, No-Guess solver.
 - `tests/server/` (11 + `testHelpers.ts`) — authority/security, concurrency, leaderboard/recent, No-Guess sudden death, online presence, profiles, reconnect/rooms, solo-runs privacy, unranked/guest restrictions, user settings, WS lifecycle (`4001` & backoff).
-- `tests/web/` (12) — board animations, camera, input, touch, brand nav & online indicator, match UI readability, private room UI & copy button, profile view, progress card, settings view, solo engine/storage, sound engine.
+- `tests/web/` (13) — board animations, camera, input, touch, brand nav & online indicator, match UI readability, private room UI & copy button, profile view, progress card, settings view, solo engine/storage, sound engine, UI theme & Clean island geometry (`ui-theme.test.ts`).
 
 ## 3. Architecture & Data Flow
 
@@ -136,17 +138,25 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
 - **Runtime & Process Manager**: Node.js 22 managed by PM2 (`pm2 restart mineduel --update-env`).
 - **Reverse Proxy & Domain**: Caddy reverse-proxying the configured domain (automatic HTTPS) to `127.0.0.1:3000`.
 - **Storage & Env**: local JSON persistence under a configured `DATA_DIR` on the host, with `PORT=3000` and `HOST=127.0.0.1`.
-- **CI/CD**: `.github/workflows/deploy.yml` triggers on every push to `main` (serialized via `concurrency: group: mineduel-deploy`, `cancel-in-progress: false`), connects over SSH using repository secrets, pulls `main`, runs `npm ci` and `npm run build`, and restarts the PM2 process with `DATA_DIR`, `PORT`, and `HOST` updated (`pm2 restart mineduel --update-env`).
+- **CI/CD**:
+  - `.github/workflows/deploy.yml` triggers on every push to `main` (serialized via `concurrency: group: mineduel-deploy`, `cancel-in-progress: false`), connects over SSH using a GCP VM metadata SSH key configured in GitHub Actions secrets (`VM_HOST`, `VM_USER`, `VM_SSH_KEY`), pulls `main`, runs `npm ci` and `npm run build`, and restarts the PM2 process with `DATA_DIR`, `PORT`, and `HOST` updated (`pm2 restart mineduel --update-env`).
+  - `.github/workflows/build-apk.yml` is a manual `workflow_dispatch` workflow running on `ubuntu-latest` (Node 22, Java 21, Android SDK 35 installed via `sdkmanager`), reads `APP_URL` from repository secret (or optional `app_url` workflow input override), runs `npm ci` and `npx cap sync android` inside `mobile/` followed by `./gradlew assembleDebug --no-daemon`, and uploads `app-debug.apk` as the `app-debug` workflow artifact.
 
 ## 5. UI/Design & UX Conventions
 
 - **Palette & Visual Style** (`apps/web/src/styles.css`): flat warm dark Chess.com-inspired theme, `3px` radius, `IBM Plex Sans` + `IBM Plex Mono` (`tabular-nums`), zero gradients, glows, or drop shadows.
   - `--bg: #262522`, `--surface: #302e2b`, `--surface-hover: #3a3834`, `--surface-inset: #22211e`
   - `--accent: #81b64c` (primary/win/online dot), `--danger: #ca3431` (mines/forfeit/errors), `--info: #5c9ce6` (unranked/opponent marker), `--warn: #d6a64f` (reconnecting)
-- **Minimal Top Bar**: `.topbar-left` holds the accessible `<button id="btn-brand-home">` (no `<div>` inside `<button>`) and `#online-players-indicator` (6px circular `#81b64c` dot + `<count> online`; border/background stripped under `.app-shell.in-match`). `.topbar-right` holds only the `Live` status pill (when signed in), username/profile or auth buttons, and `Settings`. Do **not** add global Elo badges, board dimension pills, ANIM toggle, or Logout to the top bar—audio, animations, left-click chord, profile visibility, and Logout live inside Settings.
+- **Shared Minimal Active-Game Chrome** (both `classic` and `clean` themes):
+  - During active Solo and 1v1 matches (`.app-shell.in-match`), both themes share the same quiet single-row top play header (exit/back, restart in Solo, mines remaining + timer, opponent indicator in 1v1, quick board-style toggle, and settings icon), full-bleed `#262522` stage/viewport, and centered floating two-icon `Reveal / Flag` pill at the bottom. Classic DOM IDs remain intact.
+- **`classic` vs `clean` Board Style** (`uiTheme`, client-side `localStorage` key `ms_comp_ui_theme`, default `'classic'`):
+  - Toggling `uiTheme` changes **only** board rendering and animations (not surrounding app chrome):
+    - `classic` — mechanical tiled cell grid with subtle micro-animations (`100ms` reveal, `110ms` flag place, `90ms` flag remove).
+    - `clean` — seamless no-grid `#35332f` unrevealed slab, merged `#22211e` revealed and `#54514b` flagged islands framed by a unified flat `#1a1917` dark outer border, concentric convex and concave rounded corners, diagonal kiss concave corner fillets (eliminating diagonal diamond gaps), subtle `#4a4741` centered rounded highlight ticks along exposed outer cardinal frame edges, and tactile animations (`170ms` reveal pop-in, `155ms` flag pop-in/merge, `140ms` unflag, fast capped `<= 45ms` radial multi-reveal wave delay). Both modes respect `animationsEnabled`.
+- **Minimal Top Bar** (Lobby/non-match views): `.topbar-left` holds the accessible `<button id="btn-brand-home">` (no `<div>` inside `<button>`) and `#online-players-indicator` (6px circular `#81b64c` dot + `<count> online`; border/background stripped under `.app-shell.in-match`). `.topbar-right` holds only the `Live` status pill (when signed in), username/profile or auth buttons, and `Settings`. Do **not** add global Elo badges, board dimension pills, ANIM toggle, or Logout to the top bar—audio, board style, animations, left-click chord, profile visibility, and Logout live inside Settings.
 - **Inline Ranked Elo**: Shown only for registered users inside Lobby mode cards and Ranked match player bars (never for guests, Unranked, or Custom matches).
 - **Minimal Lobby Private Room Card**: Contains strictly 3 controls (`Create`, `ROOM CODE` input, `Join`). Board presets, custom dimensions, mode, series length, and the one-click room code Copy button live inside `RoomViewController`.
-- **Mobile Focus Mode** (`@media (max-width: 768px)` + `.app-shell.in-match.focus-mode`): `100dvh` flex column that collapses `#slot-topbar` and `.match-header-shell` to `0fr`, giving the board all vertical space between `#match-opp-bar` and `#match-self-bar` + `.board-controls-bar` (`Reveal / Flag` + zoom). Keep it unobstructed.
+- **Mobile Play & Focus Layout** (`@media (max-width: 768px)`): `100dvh` flex layout keeping the board unobstructed between the compact top header/opponent indicator and the floating `Reveal / Flag` pill.
 - **Surgical DOM Patching**: Use `authBar.patchOnlineCount`, `lobbyView.patchQueueDock`, `matchView.syncMatchState`, `settingsView.patch`, and `soloView.patchMenu` instead of full `innerHTML` re-renders during live updates.
 
 ## 6. Commands & Workflow
@@ -175,4 +185,20 @@ Run from the repo root:
 - **Server-authoritative secrecy**: Never leak board seeds or unrevealed mine positions before `round.ended`, and never send opponent cell coordinates in `opponent.progress`.
 - **Test environment & fixtures**: Vitest runs in `node` (no jsdom). DOM controller tests use lightweight stubs. Adding fields to `ClientSnapshot` requires updating fixtures in `tests/web/*.test.ts`.
 - **Strict TypeScript**: `strict`, `noUncheckedIndexedAccess`, and `noImplicitOverride` are enabled across `tsconfig.base.json`.
+- **Isolated `mobile/` wrapper**: Keep Capacitor/Android dependencies inside `mobile/` with its own `package.json`; do not add them to root npm workspaces or `tsconfig.typecheck.json`.
+- **Public repository hygiene**: Never commit private IPs, host URLs/domains, secrets, or sensitive host paths anywhere in code or docs. Store deployment targets in GitHub Actions secrets (`VM_HOST`, `VM_USER`, `VM_SSH_KEY`, `APP_URL`).
+- **Dynamic `BoardRenderer` theme switching**: Do not overwrite `this.uiTheme` inside `BoardRenderer.render()` from `this.callbacks.getUiTheme()`; the callback is read only in the constructor so explicit `setUiTheme()` calls take effect immediately.
 - **Backlog notes**: Never implement items from `FEEDBACK_NOTES.md` unless explicitly requested.
+
+## 8. Current Status & Next Steps
+
+### Working State
+- **Production Web & Server**: Push-to-`main` deploys cleanly via `.github/workflows/deploy.yml` (GCP `e2-micro` VM metadata SSH key secrets + PM2 restart).
+- **Android APK Wrapper**: Isolated Capacitor 7 WebView wrapper under `mobile/` with manual `.github/workflows/build-apk.yml` workflow producing `app-debug.apk` from the `APP_URL` repository secret.
+- **Shared Minimal Active-Game Chrome**: Compact single-row top play header, full-bleed `#262522` stage/viewport, and centered floating `Reveal / Flag` pill shared across both `classic` and `clean`.
+- **Clean Board Style & Animations**: Seamless no-grid `#35332f` unrevealed slab, merged `#22211e` revealed and `#54514b` flagged islands with `#1a1917` dark outer frames, concentric convex/concave rounded corners, diagonal concave corner fillets (zero diamond gap), subtle `#4a4741` centered outer-border highlight ticks, and tactile reveal/flag/wave animations (`animationsEnabled` respected).
+
+### Optional Next Steps
+- Run a visual & touch QA pass on desktop browsers and inside the Android Capacitor WebView (`app-debug.apk`) across `classic` and `clean` themes (especially diagonal clusters, concave corners, chord waves, and `Reveal / Flag` pill spacing).
+- Add Android release signing (`assembleRelease` / keystore secrets) if publishing or distributing beyond debug builds.
+- Optionally sync `uiTheme` to server `UserSettings` if a future protocol/API contract update is desired (currently client-side only in `localStorage`).

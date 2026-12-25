@@ -4,12 +4,15 @@ import type { PublicCellState } from '@minesweeper/protocol';
 import {
   BoardRenderer,
   CLEAN_BOARD_BG,
+  CLEAN_EDGE_TICK,
   CLEAN_FLAGGED_BG,
   CLEAN_FLAGGED_CONTOUR,
   CLEAN_HIDDEN_BG,
+  CLEAN_ISLAND_FRAME,
   CLEAN_REVEALED_BG,
   CLEAN_REVEALED_CONTOUR,
   computeCellContourEdges,
+  insetIslandLoop,
   traceIslandLoops,
 } from '../../apps/web/src/canvas/boardRenderer';
 import {
@@ -40,10 +43,15 @@ function createMemoryWindow() {
 }
 
 function createMockCanvas() {
+  type ArcToCall = { x1: number; y1: number; x2: number; y2: number; r: number };
   const fills: Array<{ style: string; x: number; y: number; w: number; h: number }> = [];
-  const pathFills: Array<{ style: string; rule?: string }> = [];
-  const pathStrokes: Array<{ style: string; lineWidth: number }> = [];
+  const pathFills: Array<{ style: string; rule?: string; arcTos: ArcToCall[]; closeCount: number }> = [];
+  const pathStrokes: Array<{ style: string; lineWidth: number; lineCap: string; moveCount: number }> = [];
   const texts: Array<{ text: string; x: number; y: number; style: string }> = [];
+  const arcTos: ArcToCall[] = [];
+  let currentArcTos: ArcToCall[] = [];
+  let currentCloseCount = 0;
+  let currentMoveCount = 0;
   let fillStyle = '#000';
   let strokeStyle = '#000';
 
@@ -80,20 +88,42 @@ function createMockCanvas() {
     restore: vi.fn(),
     translate: vi.fn(),
     scale: vi.fn(),
-    beginPath: vi.fn(),
-    moveTo: vi.fn(),
+    beginPath: vi.fn(() => {
+      currentArcTos = [];
+      currentCloseCount = 0;
+      currentMoveCount = 0;
+    }),
+    moveTo: vi.fn(() => {
+      currentMoveCount++;
+    }),
     lineTo: vi.fn(),
-    arcTo: vi.fn(),
+    arcTo: vi.fn((x1: number, y1: number, x2: number, y2: number, r: number) => {
+      const call = { x1, y1, x2, y2, r };
+      arcTos.push(call);
+      currentArcTos.push(call);
+    }),
     arc: vi.fn(),
     rect: vi.fn(),
     clip: vi.fn(),
     stroke: vi.fn(() => {
-      pathStrokes.push({ style: strokeStyle, lineWidth: ctx.lineWidth });
+      pathStrokes.push({
+        style: strokeStyle,
+        lineWidth: ctx.lineWidth,
+        lineCap: ctx.lineCap,
+        moveCount: currentMoveCount,
+      });
     }),
     fill: vi.fn((rule?: string) => {
-      pathFills.push({ style: fillStyle, rule });
+      pathFills.push({
+        style: fillStyle,
+        rule,
+        arcTos: [...currentArcTos],
+        closeCount: currentCloseCount,
+      });
     }),
-    closePath: vi.fn(),
+    closePath: vi.fn(() => {
+      currentCloseCount++;
+    }),
   };
 
   const canvas = {
@@ -105,7 +135,7 @@ function createMockCanvas() {
     parentElement: null,
   } as unknown as HTMLCanvasElement;
 
-  return { canvas, ctx, fills, pathFills, pathStrokes, texts };
+  return { canvas, ctx, fills, pathFills, pathStrokes, texts, arcTos };
 }
 
 function makeSnapshot(match: ActiveMatchView | null): ClientSnapshot {
@@ -284,6 +314,8 @@ describe('Clean UI & board theme', () => {
     const block: PublicCellState[] = ['revealed', 'revealed', 'revealed', 'revealed'];
     expect(traceIslandLoops(block, 2, 2, 'revealed')).toHaveLength(1);
     expect(traceIslandLoops(block, 2, 2, 'revealed')[0]).toHaveLength(4);
+    expect(traceIslandLoops(block, 2, 2, 'revealed', 'merge')).toHaveLength(1);
+    expect(traceIslandLoops(block, 2, 2, 'revealed', 'merge')[0]).toHaveLength(4);
 
     // L-shape => 1 loop with 6 corners.
     const lShape: PublicCellState[] = [
@@ -293,6 +325,9 @@ describe('Clean UI & board theme', () => {
     const lLoops = traceIslandLoops(lShape, 2, 2, 'revealed');
     expect(lLoops).toHaveLength(1);
     expect(lLoops[0]).toHaveLength(6);
+    const lMergeLoops = traceIslandLoops(lShape, 2, 2, 'revealed', 'merge');
+    expect(lMergeLoops).toHaveLength(1);
+    expect(lMergeLoops[0]).toHaveLength(6);
 
     // 3x3 donut with hidden center => 2 loops (outer 4 corners + inner hole 4 corners).
     const donut: PublicCellState[] = [
@@ -304,17 +339,88 @@ describe('Clean UI & board theme', () => {
     expect(donutLoops).toHaveLength(2);
     expect(donutLoops.map((l) => l.length)).toEqual([4, 4]);
 
-    // Diagonal checkerboard kiss => 2 distinct non-intersecting loops of 4 corners each.
+    // Diagonal checkerboard kiss (TL+BR) => split gives 2 loops [4, 4]; merge gives 1 unified 8-vertex loop.
     const diag: PublicCellState[] = [
       'flagged', 'hidden',
       'hidden', 'flagged',
     ];
-    const diagLoops = traceIslandLoops(diag, 2, 2, 'flagged');
-    expect(diagLoops).toHaveLength(2);
-    expect(diagLoops.map((l) => l.length)).toEqual([4, 4]);
+    const diagSplitLoops = traceIslandLoops(diag, 2, 2, 'flagged');
+    expect(diagSplitLoops).toHaveLength(2);
+    expect(diagSplitLoops.map((l) => l.length)).toEqual([4, 4]);
+
+    const diagMergeLoops = traceIslandLoops(diag, 2, 2, 'flagged', 'merge');
+    expect(diagMergeLoops).toHaveLength(1);
+    expect(diagMergeLoops[0]).toHaveLength(8);
+
+    // Anti-diagonal checkerboard kiss (TR+BL) => merge also gives 1 unified 8-vertex loop (edge-order invariant).
+    const antiDiag: PublicCellState[] = [
+      'hidden', 'flagged',
+      'flagged', 'hidden',
+    ];
+    const antiDiagMergeLoops = traceIslandLoops(antiDiag, 2, 2, 'flagged', 'merge');
+    expect(antiDiagMergeLoops).toHaveLength(1);
+    expect(antiDiagMergeLoops[0]).toHaveLength(8);
+
+    // 3x3 diamond ring => merge produces 2 loops: 12-vertex outer perimeter + 4-vertex inner hole.
+    const diamondRing: PublicCellState[] = [
+      'hidden', 'flagged', 'hidden',
+      'flagged', 'hidden', 'flagged',
+      'hidden', 'flagged', 'hidden',
+    ];
+    const ringMergeLoops = traceIslandLoops(diamondRing, 3, 3, 'flagged', 'merge');
+    expect(ringMergeLoops).toHaveLength(2);
+    expect(ringMergeLoops.map((l) => l.length).sort((a, b) => b - a)).toEqual([12, 4]);
   });
 
-  it('renders seamless no-grid slab, rounded islands, and tactile animations in Clean mode', () => {
+  it('insets orthogonal split island loops accurately for outer edges, concave corners, and holes', () => {
+    const s = 30;
+    const inset = 3;
+
+    // 1x1 cell => exact inset rectangle.
+    const [singleLoop] = traceIslandLoops(['flagged'], 1, 1, 'flagged', 'split');
+    expect(insetIslandLoop(singleLoop!, s, inset)).toEqual([
+      { x: 3, y: 3 },
+      { x: 27, y: 3 },
+      { x: 27, y: 27 },
+      { x: 3, y: 27 },
+    ]);
+
+    // 2x2 block => single 4-vertex inset rectangle (zero interior seams).
+    const block: PublicCellState[] = ['flagged', 'flagged', 'flagged', 'flagged'];
+    const [blockLoop] = traceIslandLoops(block, 2, 2, 'flagged', 'split');
+    expect(insetIslandLoop(blockLoop!, s, inset)).toEqual([
+      { x: 3, y: 3 },
+      { x: 57, y: 3 },
+      { x: 57, y: 57 },
+      { x: 3, y: 57 },
+    ]);
+
+    // L-shape => concave inner corner (1, 1) shifts to (s - 3, s + 3).
+    const lShape: PublicCellState[] = [
+      'flagged', 'hidden',
+      'flagged', 'flagged',
+    ];
+    const [lLoop] = traceIslandLoops(lShape, 2, 2, 'flagged', 'split');
+    const lInset = insetIslandLoop(lLoop!, s, inset);
+    expect(lInset).toHaveLength(6);
+    expect(lInset).toContainEqual({ x: s - inset, y: s + inset });
+
+    // 3x3 donut hole => inner hole expands outward by inset on every side.
+    const donut: PublicCellState[] = [
+      'flagged', 'flagged', 'flagged',
+      'flagged', 'hidden', 'flagged',
+      'flagged', 'flagged', 'flagged',
+    ];
+    const donutLoops = traceIslandLoops(donut, 3, 3, 'flagged', 'split');
+    expect(donutLoops).toHaveLength(2);
+    const holeInset = insetIslandLoop(donutLoops[1]!, s, inset);
+    expect(holeInset).toContainEqual({ x: s - inset, y: s - inset });
+    expect(holeInset).toContainEqual({ x: s * 2 + inset, y: s - inset });
+    expect(holeInset).toContainEqual({ x: s * 2 + inset, y: s * 2 + inset });
+    expect(holeInset).toContainEqual({ x: s - inset, y: s * 2 + inset });
+  });
+
+  it('renders seamless no-grid slab, dark-framed islands, diagonal fillets, edge ticks, and animations in Clean mode', () => {
     const { canvas, fills, pathFills, pathStrokes, texts } = createMockCanvas();
     const renderer = new BoardRenderer(canvas, {
       interactive: false,
@@ -344,7 +450,7 @@ describe('Clean UI & board theme', () => {
     expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(true);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // zero unrevealed grid lines
 
-    // Reveal two adjacent cells + flag one cell => animations active and rounded islands rendered.
+    // Reveal two adjacent cells + flag one cell => animations active, dark frames, fills, and edge ticks drawn.
     fills.length = 0;
     pathFills.length = 0;
     pathStrokes.length = 0;
@@ -364,10 +470,14 @@ describe('Clean UI & board theme', () => {
       nowMs: 1060,
     });
     expect(renderer.hasActiveAnimations(1060)).toBe(true);
+    expect(CLEAN_REVEALED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
+    expect(CLEAN_FLAGGED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
+    expect(pathFills.filter((f) => f.style === CLEAN_ISLAND_FRAME && f.rule === 'evenodd')).toHaveLength(2);
     expect(pathFills.some((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toBe(true);
-    expect(pathStrokes.some((s) => s.style === CLEAN_REVEALED_CONTOUR)).toBe(true);
     expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
-    expect(pathStrokes.some((s) => s.style === CLEAN_FLAGGED_CONTOUR)).toBe(true);
+    const tickStrokes = pathStrokes.filter((st) => st.style === CLEAN_EDGE_TICK);
+    expect(tickStrokes).toHaveLength(2);
+    expect(tickStrokes.every((st) => st.lineCap === 'round')).toBe(true);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // still zero hidden grid lines
 
     // After animations settle, digits render crisp & centered with no active animations.
@@ -383,9 +493,88 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1400)).toBe(false);
     expect(texts.map((t) => t.text)).toEqual(['1', '2']);
 
+    // Diagonal flagged cells (TL+BR) => single 8-corner merged frame with two concave fillets at (s, s) and 8 edge ticks.
+    pathFills.length = 0;
+    pathStrokes.length = 0;
+    const diagBoard: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'hidden', 'flagged', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    renderer.render({
+      boardKey: 'clean-diag-test',
+      width: 3,
+      height: 3,
+      cells: diagBoard,
+      values,
+      nowMs: 2000,
+    });
+    const s = canvas.width / 3;
+    const diagFrame = pathFills.find((f) => f.style === CLEAN_ISLAND_FRAME && f.rule === 'evenodd');
+    expect(diagFrame).toBeDefined();
+    expect(diagFrame!.closeCount).toBe(1);
+    expect(diagFrame!.arcTos).toHaveLength(8);
+    expect(diagFrame!.arcTos.filter((a) => a.x1 === s && a.y1 === s)).toHaveLength(2);
+    const diagTicks = pathStrokes.find((st) => st.style === CLEAN_EDGE_TICK);
+    expect(diagTicks?.lineCap).toBe('round');
+    expect(diagTicks?.moveCount).toBe(8);
+
+    // L-shape of 3 flags => both frame and inner fill emit convex and concave radii with inner concave > inner convex.
+    pathFills.length = 0;
+    pathStrokes.length = 0;
+    const lBoard: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'flagged', 'flagged', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    renderer.render({
+      boardKey: 'clean-l-test',
+      width: 3,
+      height: 3,
+      cells: lBoard,
+      values,
+      nowMs: 2000,
+    });
+    const lFrame = pathFills.find((f) => f.style === CLEAN_ISLAND_FRAME && f.rule === 'evenodd');
+    const lInner = pathFills.find((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
+    expect(lFrame?.arcTos).toHaveLength(6);
+    expect(lInner?.arcTos).toHaveLength(6);
+    const lFrameRadii = [...new Set(lFrame!.arcTos.map((a) => a.r))];
+    const lInnerRadii = [...new Set(lInner!.arcTos.map((a) => a.r))];
+    expect(lFrameRadii).toHaveLength(2);
+    expect(lInnerRadii).toHaveLength(2);
+    expect(Math.max(...lInnerRadii)).toBeGreaterThan(Math.min(...lInnerRadii));
+
+    // 2x2 flag block => 1 outer frame loop (4 corners) + 1 flat inner fill loop (4 corners) + 8 outer edge ticks.
+    pathFills.length = 0;
+    pathStrokes.length = 0;
+    const blockBoard: PublicCellState[] = [
+      'flagged', 'flagged', 'hidden',
+      'flagged', 'flagged', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    renderer.render({
+      boardKey: 'clean-block-test',
+      width: 3,
+      height: 3,
+      cells: blockBoard,
+      values,
+      nowMs: 2000,
+    });
+    const blockFrame = pathFills.find((f) => f.style === CLEAN_ISLAND_FRAME && f.rule === 'evenodd');
+    const blockInner = pathFills.find((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
+    expect(blockFrame?.closeCount).toBe(1);
+    expect(blockFrame?.arcTos).toHaveLength(4);
+    expect(blockInner?.closeCount).toBe(1);
+    expect(blockInner?.arcTos).toHaveLength(4);
+    const blockTicks = pathStrokes.find((st) => st.style === CLEAN_EDGE_TICK);
+    expect(blockTicks?.lineCap).toBe('round');
+    expect(blockTicks?.moveCount).toBe(8);
+
     // Classic mode preserves original tiled cell rendering.
     fills.length = 0;
     pathFills.length = 0;
+    pathStrokes.length = 0;
     texts.length = 0;
     const classicRenderer = new BoardRenderer(canvas, {
       interactive: false,
@@ -405,6 +594,8 @@ describe('Clean UI & board theme', () => {
 
     expect(fills[0]?.style).toBe('#22211e');
     expect(pathFills.some((f) => f.style === CLEAN_REVEALED_BG)).toBe(false);
+    expect(pathFills.some((f) => f.style === CLEAN_ISLAND_FRAME)).toBe(false);
+    expect(pathStrokes.some((st) => st.style === CLEAN_EDGE_TICK)).toBe(false);
     expect(texts.map((t) => t.text)).toEqual(['1', '2']);
 
     // Dynamic theme switching re-renders immediately.
