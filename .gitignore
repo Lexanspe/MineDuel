@@ -12,3 +12,5 @@ feedback-summary.md
 !.env.example
 feedback-pull.bat
 feedback-summarize.bat
+*.keystore
+*.jks

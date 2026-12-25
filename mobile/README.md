@@ -13,7 +13,42 @@ The live server URL is never hardcoded in this repository. It is injected at `ca
 
 1. Open the **Actions** tab and select **Build Android APK**.
 2. Click **Run workflow** (optionally override `app_url`, or leave it blank to use the `APP_URL` repository secret).
-3. Download the `app-debug` artifact (`app-debug.apk`) once the run finishes.
+3. Download the uploaded `mineduel-release-v1.0.<versionCode>` artifact (or `mineduel-debug-v1.0.<versionCode>` if signing secrets are not yet configured).
+
+Every workflow run automatically sets a monotonically increasing `versionCode` (`10 + github.run_number`) and `versionName` (`1.0.<versionCode>`).
+
+## Persistent Signing (In-Place APK Updates)
+
+Without a persistent keystore, each GitHub Actions runner signs debug APKs with a random ephemeral key, which forces Android users to uninstall before installing a newer build.
+
+Generate a keystore locally (do **not** commit it):
+
+```bash
+keytool -genkeypair -v \
+  -keystore mineduel-release.keystore \
+  -alias mineduel \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000
+```
+
+Base64-encode it (single line, no line breaks):
+
+```bash
+# macOS / Linux
+base64 -i mineduel-release.keystore | tr -d '\r\n'
+
+# Windows PowerShell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("mineduel-release.keystore"))
+```
+
+Add these four secrets under **GitHub Repository Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64`: the base64-encoded keystore string
+- `ANDROID_KEYSTORE_PASSWORD`: keystore password
+- `ANDROID_KEY_ALIAS`: key alias (e.g. `mineduel`)
+- `ANDROID_KEY_PASSWORD`: key password
+
+Keep a secure offline backup of the `.keystore` file and passwords. When switching from an older ephemeral `app-debug.apk` to the first persistently signed `app-release.apk`, uninstall the old APK once; all subsequent builds will update cleanly in-place.
 
 ## Build Locally
 
@@ -26,5 +61,7 @@ APP_URL=https://your-mineduel-domain.example npx cap sync android
 cd android
 ./gradlew assembleDebug
 ```
+
+When the four `ANDROID_KEYSTORE_*` / `ANDROID_KEY_*` environment variables are unset locally, Gradle falls back cleanly to the default debug signing config and `versionCode 1` / `versionName "1.0"`. You can override version values with `-PversionCode=12 -PversionName=1.0.12`.
 
 The debug APK is written to `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
