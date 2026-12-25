@@ -55,7 +55,8 @@ body {
 }
 
 input:not([type='checkbox']):not([type='range']),
-textarea {
+textarea,
+[contenteditable='true'] {
   user-select: text;
   -webkit-user-select: text;
   -webkit-touch-callout: default;

@@ -23,6 +23,7 @@ import {
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { isEditableEventTarget, isImeComposingKeyEvent } from './inputGuard';
 import { copyTextToClipboard } from './roomView';
 
 /**
@@ -247,6 +248,7 @@ export class ReplayViewController {
     }
     if (typeof window !== 'undefined') {
       this.inspectKeydownHandler = (ev: KeyboardEvent) => {
+        if (isEditableEventTarget(ev.target) || isImeComposingKeyEvent(ev)) return;
         if (ev.key === 'Escape') {
           this.closeInspect(root);
         }
