@@ -4,6 +4,8 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Clean theme flag, border & layer harmony** — Gave flagged cells a distinct background with a continuous revealed-color dividing border against unrevealed cells, removed outer borders on revealed cells and the dark outer board frame, and scaled Clean flag icons slightly smaller.
+- [x] **Numbers & color settings** — Reduced revealed cell number sizing for cleaner breathing room and added a persisted **Number Colors** (`Colored` / `Monochrome`) setting applied immediately to boards and the 4×4 Settings preview.
 - [x] **Auto-flag remaining mines on win/clear** — Converted unflagged mines to flags (animated `flag_place`, theme-matched flag icons) and zeroed the mine counter on win across Solo, 1v1, and Replay; mine icons and the "Show Mines" toggle appear only on losses.
 - [x] **Pause Solo timer in background** — Paused Solo elapsed timer on `visibilitychange`/`pagehide` and resumed seamlessly on return without adding background time (multiplayer timers remain server-authoritative).
 - [x] **Clean board rendering polish** — Fixed outer/inner corner bleed, switched Clean flags to single-color flat silhouettes, added minimal centered dividers strictly between adjacent revealed cells, and kept flagged cells borderless/tickless. (`db42b34`)

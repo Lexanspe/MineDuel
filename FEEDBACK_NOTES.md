@@ -4,7 +4,23 @@
 
 ## Queued / Next
 
-_No queued items._
+### Mobile Touch Hover Fix & Setting
+- Fix the issue where the hover highlight disappears prematurely after a short press on mobile.
+- Add a Settings toggle to enable/disable touch hover on mobile.
+- Even when enabled, detect screen panning/dragging and suppress hover while moving the board.
+
+### Zoom Support (Multiplayer & Desktop)
+- Enable zoom in / zoom out during multiplayer matches and on desktop (PC), not just mobile/solo.
+
+### BO3 / BO5 Replay & Match History
+- In match history and replays for multi-game series (BO3 / BO5), make all games/rounds accessible instead of showing only the final game, with navigation to switch between them.
+
+### In-Match Chat (Beta)
+- Add a basic chat feature so early testing can uncover bugs and UX improvements.
+
+### Solo Play: Tap-to-Reveal & First-Click Seed
+- On single/solo play, use a tap-to-reveal start and generate the board seed only after the first click.
+- Guarantee a safe 3×3 opening around the first clicked cell.
 
 ## Ideas / Parked
 

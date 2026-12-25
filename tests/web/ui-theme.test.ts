@@ -10,6 +10,7 @@ import {
 } from '../../apps/web/src/canvas/boardColors';
 import {
   BoardRenderer,
+  CLEAN_FLAGGED_BG,
   CLEAN_FLAGGED_CONTOUR,
   CLEAN_HIDDEN_BG,
   CLEAN_ISLAND_FRAME,
@@ -529,10 +530,11 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1060)).toBe(true);
     expect(CLEAN_REVEALED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
     expect(CLEAN_FLAGGED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
-    // Unified hidden+flagged region gets one fill and one clipped interior contour stroke (zero isolated #54514b flag island).
+    // Unified unrevealed base + distinct flagged region bordered in revealed cell bg color (zero dark outer outline on revealed cells).
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(1);
-    expect(pathFills.some((f) => f.style === '#54514b')).toBe(false);
+    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toHaveLength(1);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(1);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     // Single-color flat flag icon (zero red #ca3431 in Clean mode).
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
     // Exactly 1 subtle interior divider tick between the 2 adjacent revealed cells (zero ticks on outer/flagged edges).
@@ -558,7 +560,7 @@ describe('Clean UI & board theme', () => {
     expect(texts.map((t) => t.text)).toEqual(['1', '2']);
     expect(texts[0]?.font).toContain(`${expectedFontPx}px`);
 
-    // Flagged cells (even diagonal TL+BR) merge into the unified hidden+flagged contour with ZERO separate flag box or dividers.
+    // Flagged cells get their distinct background color and continuous revealed-bg dividing border against hidden cells, with zero revealed dividers.
     pathFills.length = 0;
     pathStrokes.length = 0;
     const diagBoard: PublicCellState[] = [
@@ -576,10 +578,12 @@ describe('Clean UI & board theme', () => {
     });
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathFills.some((f) => f.style === '#54514b')).toBe(false);
+    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toHaveLength(1);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(1);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
 
-    // L-shape of 3 revealed cells => unified unrevealed contour cuts cleanly around the L with 2 interior revealed dividers.
+    // L-shape of 3 revealed cells => zero outer dark outline on revealed cells, only 2 interior revealed dividers.
     pathFills.length = 0;
     pathStrokes.length = 0;
     const lBoard: PublicCellState[] = [
@@ -596,7 +600,7 @@ describe('Clean UI & board theme', () => {
       nowMs: 2000,
     });
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(1);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     const lDividers = pathStrokes.find((st) => st.style === CLEAN_REVEALED_DIVIDER);
     expect(lDividers?.lineCap).toBe('round');
     expect(lDividers?.moveCount).toBe(2);
@@ -906,7 +910,8 @@ describe('Clean UI & board theme', () => {
       { unrevealed: '#e2e8f0', revealed: '#f4f1ea' },
       'monochrome',
     );
-    expect(monoDark.cleanFlaggedBg).toBe(monoDark.cleanHiddenBg);
+    expect(monoDark.cleanFlaggedBg).toBe('#494640');
+    expect(monoDark.cleanFlaggedBg).not.toBe(monoDark.cleanHiddenBg);
     for (let d = 1; d <= 8; d++) {
       expect(monoDark.digitColors[d]).toBe('#f0f0ed');
       expect(monoLight.digitColors[d]).toBe('#141413');

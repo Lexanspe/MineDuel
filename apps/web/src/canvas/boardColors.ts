@@ -172,8 +172,10 @@ export function resolveBoardPalette(
     : '#3e3c37';
   const cleanChordBg = unrev ? mixHex(unrev, '#000000', 0.16) : '#2c2a26';
   const cleanRevealedBg = rev ?? '#22211e';
-  const cleanFlaggedBg = cleanHiddenBg;
-  const cleanFlagPole = isLightUnrevealed ? '#1c1b19' : '#f0f0ed';
+  const cleanFlaggedBg = unrev
+    ? mixHex(unrev, isLightUnrevealed ? '#000000' : '#ffffff', 0.14)
+    : '#494640';
+  const cleanFlagPole = isLightColor(cleanFlaggedBg) ? '#1c1b19' : '#f0f0ed';
   const cleanFlagIcon = cleanFlagPole;
   const cleanIslandFrame =
     unrev || rev
