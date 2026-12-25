@@ -601,7 +601,8 @@ export class BoardRenderer {
       const rect = this.viewportEl.getBoundingClientRect();
       const focalX = ev.clientX - rect.left;
       const focalY = ev.clientY - rect.top;
-      const nextZoom = computeWheelZoom(this.camera.zoom, ev.deltaY, ev.deltaMode);
+      const effectiveDeltaY = ev.ctrlKey ? ev.deltaY * 3 : ev.deltaY;
+      const nextZoom = computeWheelZoom(this.camera.zoom, effectiveDeltaY, ev.deltaMode);
       this.camera = zoomCameraAtPoint(this.camera, nextZoom, focalX, focalY, this.getBounds());
       this.applyCameraTransform();
       if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {

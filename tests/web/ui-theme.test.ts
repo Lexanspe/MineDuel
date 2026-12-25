@@ -1138,8 +1138,23 @@ describe('Clean UI & board theme', () => {
         preventDefault: wheelPrevent,
       });
       expect(wheelPrevent).toHaveBeenCalledTimes(1);
-      expect(soloRenderer.getZoom()).toBeGreaterThan(1);
-      expect(onZoomChange).toHaveBeenCalledWith(soloRenderer.getZoom());
+      const zoomAfterWheel = soloRenderer.getZoom();
+      expect(zoomAfterWheel).toBeGreaterThan(1);
+      expect(onZoomChange).toHaveBeenCalledWith(zoomAfterWheel);
+
+      // Trackpad pinch (ctrlKey + small deltaY) zooms smoothly and prevents browser page zoom.
+      const pinchPrevent = vi.fn();
+      viewport.dispatch('wheel', {
+        deltaY: -10,
+        deltaX: 0,
+        deltaMode: 0,
+        ctrlKey: true,
+        clientX: 220,
+        clientY: 180,
+        preventDefault: pinchPrevent,
+      });
+      expect(pinchPrevent).toHaveBeenCalledTimes(1);
+      expect(soloRenderer.getZoom()).toBeGreaterThan(zoomAfterWheel);
 
       // Middle-click mousedown and auxclick prevent default auto-scroll and pan via window mousemove.
       const transformBeforePan = canvas.style.transform;

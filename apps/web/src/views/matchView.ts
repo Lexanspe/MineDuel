@@ -505,6 +505,7 @@ export class MatchViewController {
     this.boundCanvas = canvas;
     this.renderer = new BoardRenderer(canvas, {
       interactive: true,
+      desktopCameraControls: true,
       maxWidthPx: 820,
       maxHeightPx: 540,
       anim: this.boardAnim,

@@ -27,7 +27,7 @@ Read [`ARCHITECTURE.md`](./ARCHITECTURE.md) before making any changes. It covers
    - Clean up timers, `requestAnimationFrame` loops, `BoardRenderer` instances, and stale async callbacks in view `destroy()` methods.
    - Use surgical `patch*` helpers instead of full re-renders for live updates (like `onlineCount`) so active boards, inputs, and modals stay intact.
    - Do not overwrite `this.uiTheme` or `this.boardColors` inside `BoardRenderer.render()`; `setUiTheme()` and `setBoardColors()` must re-render immediately.
-   - Desktop PC camera controls (wheel cursor-zoom and middle-click drag pan) are currently scoped to Solo (`desktopCameraControls: true`); leave `matchView.ts` untouched unless explicitly requested.
+   - Desktop PC camera controls (wheel/trackpad-pinch cursor-zoom and middle-click drag pan) are enabled in both Solo and Multiplayer (`desktopCameraControls: true`).
    - Board colors (`unrevealed` / `revealed`) live in `localStorage` and are configured inside Settings alongside a live 4×4 preview (keep the active gameplay header free of color pickers).
    - Update `tests/web/*.test.ts` `ClientSnapshot` fixtures whenever adding fields to `ClientSnapshot`.
    - Do not implement items in `FEEDBACK_NOTES.md` unless explicitly requested; when a requested item in `## Queued / Next` is completed, move it to `DONE.md` as a short 1-line `- [x]` entry rather than simply deleting it.

@@ -4,6 +4,8 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Mobile touch hover fix & setting** — Made touch hover pan-aware (65ms delay, 8px drag/pinch cancel, steady press-and-hold without premature flicker), added a persisted **Touch Hover Highlight** toggle in Settings, and scoped CSS `:hover` to `@media (hover: hover) and (pointer: fine)`.
+- [x] **Zoom support (Multiplayer & Desktop)** — Enabled desktop camera controls (mouse wheel + trackpad pinch cursor-zoom, middle-click drag pan, and zoom reset readout pill) in 1v1 multiplayer matches alongside Solo and mobile touch pinch-zoom.
 - [x] **Clean theme flag, border & layer harmony** — Gave flagged cells a distinct background with a continuous revealed-color dividing border against unrevealed cells, removed outer borders on revealed cells and the dark outer board frame, and scaled Clean flag icons slightly smaller.
 - [x] **Numbers & color settings** — Reduced revealed cell number sizing for cleaner breathing room and added a persisted **Number Colors** (`Colored` / `Monochrome`) setting applied immediately to boards and the 4×4 Settings preview.
 - [x] **Auto-flag remaining mines on win/clear** — Converted unflagged mines to flags (animated `flag_place`, theme-matched flag icons) and zeroed the mine counter on win across Solo, 1v1, and Replay; mine icons and the "Show Mines" toggle appear only on losses.
