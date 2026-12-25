@@ -19,6 +19,16 @@ import {
 import { BoardTouchController, type TouchSample } from './boardTouch';
 
 export const CLEAN_BOARD_BG = '#262522';
+export const CLEAN_HIDDEN_BG = '#35332f';
+export const CLEAN_REVEALED_BG = '#22211e';
+export const CLEAN_REVEALED_CONTOUR = '#78756d';
+export const CLEAN_FLAGGED_BG = '#54514b';
+export const CLEAN_FLAGGED_CONTOUR = '#9c9890';
+
+export interface GridPoint {
+  readonly x: number;
+  readonly y: number;
+}
 
 export interface CellContourEdges {
   top: boolean;
@@ -61,6 +71,107 @@ export function computeCellContourEdges(
     innerBL: !bottom && !left && !matches(x - 1, y + 1),
     innerBR: !bottom && !right && !matches(x + 1, y + 1),
   };
+}
+
+/**
+ * Traces contiguous cells matching `targetState` into simplified closed boundary loops
+ * in grid vertex coordinates (clockwise for outer perimeters, counter-clockwise for holes).
+ */
+export function traceIslandLoops(
+  cells: readonly PublicCellState[],
+  width: number,
+  height: number,
+  targetState: PublicCellState,
+): GridPoint[][] {
+  if (width <= 0 || height <= 0) return [];
+  interface DirectedEdge {
+    readonly x0: number;
+    readonly y0: number;
+    readonly x1: number;
+    readonly y1: number;
+    used: boolean;
+  }
+
+  const stride = width + 1;
+  const outgoing = new Map<number, DirectedEdge[]>();
+  const allEdges: DirectedEdge[] = [];
+  const addEdge = (x0: number, y0: number, x1: number, y1: number) => {
+    const edge: DirectedEdge = { x0, y0, x1, y1, used: false };
+    allEdges.push(edge);
+    const key = y0 * stride + x0;
+    let bucket = outgoing.get(key);
+    if (!bucket) {
+      bucket = [];
+      outgoing.set(key, bucket);
+    }
+    bucket.push(edge);
+  };
+
+  const isTarget = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return false;
+    return (cells[y * width + x] ?? 'hidden') === targetState;
+  };
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!isTarget(x, y)) continue;
+      if (!isTarget(x, y - 1)) addEdge(x, y, x + 1, y);
+      if (!isTarget(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1);
+      if (!isTarget(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1);
+      if (!isTarget(x - 1, y)) addEdge(x, y + 1, x, y);
+    }
+  }
+
+  const loops: GridPoint[][] = [];
+  for (const start of allEdges) {
+    if (start.used) continue;
+    const raw: GridPoint[] = [];
+    let current: DirectedEdge | undefined = start;
+    let safety = allEdges.length + 1;
+
+    while (current && !current.used && safety-- > 0) {
+      current.used = true;
+      raw.push({ x: current.x0, y: current.y0 });
+      if (current.x1 === start.x0 && current.y1 === start.y0) break;
+
+      const nextBucket = outgoing.get(current.y1 * stride + current.x1);
+      if (!nextBucket) break;
+      const candidates = nextBucket.filter((e) => !e.used);
+      if (candidates.length === 0) break;
+      if (candidates.length === 1) {
+        current = candidates[0];
+      } else {
+        // Resolve diagonal checkerboard kisses by turning right in screen coords (+X right, +Y down).
+        const dx = current.x1 - current.x0;
+        const dy = current.y1 - current.y0;
+        const rx = -dy;
+        const ry = dx;
+        current =
+          candidates.find((e) => e.x1 - e.x0 === rx && e.y1 - e.y0 === ry) ??
+          candidates.find((e) => e.x1 - e.x0 === dx && e.y1 - e.y0 === dy) ??
+          candidates[0];
+      }
+    }
+
+    if (raw.length < 4) continue;
+    // Remove collinear intermediate vertices so only actual 90° corners remain.
+    const simplified: GridPoint[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const prev = raw[(i - 1 + raw.length) % raw.length]!;
+      const curr = raw[i]!;
+      const next = raw[(i + 1) % raw.length]!;
+      const colX = prev.x === curr.x && curr.x === next.x;
+      const colY = prev.y === curr.y && curr.y === next.y;
+      if (!colX && !colY) {
+        simplified.push(curr);
+      }
+    }
+    if (simplified.length >= 4) {
+      loops.push(simplified);
+    }
+  }
+
+  return loops;
 }
 
 const DIGIT_COLORS: Record<number, string> = {
@@ -161,6 +272,7 @@ export class BoardRenderer {
     this.anim = options.anim ?? new BoardAnimationController();
     this.uiTheme = this.callbacks.getUiTheme?.() ?? 'classic';
 
+    this.anim.setStyle(this.uiTheme);
     this.anim.setEnabled(this.callbacks.isAnimationsEnabled?.() ?? true);
     this.canvas.classList.add('board-canvas');
     if (this.interactive) {
@@ -170,6 +282,7 @@ export class BoardRenderer {
 
   setUiTheme(theme: UiTheme): void {
     this.uiTheme = theme;
+    this.anim.setStyle(theme);
     if (this.lastData) {
       this.render(this.lastData);
     }
@@ -635,7 +748,7 @@ export class BoardRenderer {
     }
     this.prevCountdownKey = boardKey;
     this.prevIsCountdown = isCountdownNow;
-    this.anim.syncBoard(boardKey, data.cells, nowMs);
+    this.anim.syncBoard(boardKey, data.cells, nowMs, data.width);
 
     this.lastData = data;
     this.boardWidth = data.width;
@@ -668,11 +781,7 @@ export class BoardRenderer {
     this.baseBoardH = cssH;
 
     if (this.interactive) {
-      if (isNarrow) {
-        this.viewportEl.style.height = '';
-      } else {
-        this.viewportEl.style.height = `${Math.max(360, Math.min(580, cssH + 28))}px`;
-      }
+      this.viewportEl.style.height = '';
       if (this.initializedCameraBoardKey !== boardKey) {
         this.initializedCameraBoardKey = boardKey;
         const prevZoom = this.camera.zoom;
@@ -739,40 +848,34 @@ export class BoardRenderer {
     ctx.textBaseline = 'middle';
 
     const cp = this.chordPreviewCenter;
-    const edgeW = Math.max(1.5, Math.min(2.2, s * 0.08));
+    const edgeW = Math.max(1.6, Math.min(2.4, s * 0.085));
 
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
-        const idx = y * data.width + x;
-        const px = x * s;
-        const py = y * s;
-        const state = data.cells[idx] ?? 'hidden';
-        const cellAnim = this.anim.getCellAnim(idx, nowMs);
+    if (isClean) {
+      this.renderCleanBoard({
+        ctx,
+        data,
+        s,
+        cssW,
+        cssH,
+        edgeW,
+        enabled,
+        nowMs,
+        cp,
+        mineSet,
+        finish,
+      });
+    } else {
+      for (let y = 0; y < data.height; y++) {
+        for (let x = 0; x < data.width; x++) {
+          const idx = y * data.width + x;
+          const px = x * s;
+          const py = y * s;
+          const state = data.cells[idx] ?? 'hidden';
+          const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
-        const inChordPreview =
-          cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1 && state === 'hidden';
-        const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
-
-        if (isClean) {
-          this.drawCleanCell({
-            ctx,
-            data,
-            x,
-            y,
-            idx,
-            px,
-            py,
-            s,
-            edgeW,
-            state,
-            cellAnim,
-            inChordPreview,
-            isHovered,
-            mineSet,
-            finish,
-          });
-          continue;
-        }
+          const inChordPreview =
+            cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1 && state === 'hidden';
+          const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
 
         if (state === 'revealed') {
           ctx.fillStyle = '#22211e';
@@ -939,6 +1042,7 @@ export class BoardRenderer {
           }
         }
       }
+      }
     }
 
     // Highlight exact starting cell & 3x3 guaranteed safe area during countdown.
@@ -1063,202 +1167,354 @@ export class BoardRenderer {
     }
   }
 
-  private drawContourEdges(
-    ctx: CanvasRenderingContext2D,
-    px: number,
-    py: number,
-    s: number,
-    edgeW: number,
-    edges: CellContourEdges,
-    color: string,
-  ): void {
-    ctx.fillStyle = color;
-    if (edges.top) ctx.fillRect(px, py, s, edgeW);
-    if (edges.bottom) ctx.fillRect(px, py + s - edgeW, s, edgeW);
-    if (edges.left) ctx.fillRect(px, py, edgeW, s);
-    if (edges.right) ctx.fillRect(px + s - edgeW, py, edgeW, s);
-    if (edges.innerTL) ctx.fillRect(px, py, edgeW, edgeW);
-    if (edges.innerTR) ctx.fillRect(px + s - edgeW, py, edgeW, edgeW);
-    if (edges.innerBL) ctx.fillRect(px, py + s - edgeW, edgeW, edgeW);
-    if (edges.innerBR) ctx.fillRect(px + s - edgeW, py + s - edgeW, edgeW, edgeW);
+  private easeOutCubicLocal(t: number): number {
+    const inv = 1 - Math.max(0, Math.min(1, t));
+    return 1 - inv * inv * inv;
   }
 
-  private drawCleanCell(args: {
+  private drawRoundedRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    radius: number,
+  ): void {
+    const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  private traceIslandPolygonPath(
+    ctx: CanvasRenderingContext2D,
+    loops: readonly GridPoint[][],
+    width: number,
+    height: number,
+    s: number,
+    inset: number,
+    radius: number,
+  ): void {
+    ctx.beginPath();
+    for (const loop of loops) {
+      const len = loop.length;
+      if (len < 4) continue;
+      const pts = loop.map((p) => ({
+        x: p.x === 0 ? inset : p.x === width ? width * s - inset : p.x * s,
+        y: p.y === 0 ? inset : p.y === height ? height * s - inset : p.y * s,
+      }));
+      const first = pts[0]!;
+      const last = pts[len - 1]!;
+      ctx.moveTo((last.x + first.x) / 2, (last.y + first.y) / 2);
+      for (let i = 0; i < len; i++) {
+        const prev = pts[(i - 1 + len) % len]!;
+        const curr = pts[i]!;
+        const next = pts[(i + 1) % len]!;
+        const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+        const dNext = Math.hypot(next.x - curr.x, next.y - curr.y);
+        const r = Math.max(0, Math.min(radius, dPrev / 2, dNext / 2));
+        ctx.arcTo(curr.x, curr.y, next.x, next.y, r);
+      }
+      ctx.closePath();
+    }
+  }
+
+  private renderCleanBoard(args: {
     ctx: CanvasRenderingContext2D;
     data: BoardRenderData;
-    x: number;
-    y: number;
-    idx: number;
-    px: number;
-    py: number;
     s: number;
+    cssW: number;
+    cssH: number;
     edgeW: number;
-    state: PublicCellState;
-    cellAnim: ReturnType<BoardAnimationController['getCellAnim']>;
-    inChordPreview: boolean;
-    isHovered: boolean;
+    enabled: boolean;
+    nowMs: number;
+    cp: Point | null;
     mineSet: Set<number> | null;
     finish: ReturnType<BoardAnimationController['getRoundFinish']>;
   }): void {
-    const { ctx, data, x, y, idx, px, py, s, edgeW, state, cellAnim, inChordPreview, isHovered, mineSet, finish } = args;
+    const { ctx, data, s, cssW, cssH, edgeW, enabled, nowMs, cp, mineSet, finish } = args;
+    const radius = Math.max(3, Math.min(6, s * 0.22));
+    const inset = edgeW / 2;
 
-    if (state === 'revealed') {
-      ctx.fillStyle = CLEAN_BOARD_BG;
-      ctx.fillRect(px, py, s, s);
+    // Layer 1: Single solid flat no-grid unrevealed slab.
+    ctx.fillStyle = CLEAN_HIDDEN_BG;
+    this.drawRoundedRectPath(ctx, 0, 0, cssW, cssH, radius);
+    ctx.fill();
 
-      if (cellAnim && cellAnim.type === 'reveal') {
-        ctx.fillStyle = `rgba(129, 182, 76, ${(0.14 * (1 - cellAnim.progress)).toFixed(3)})`;
-        ctx.fillRect(px, py, s, s);
-      }
+    // Subtle desktop hover / chord preview highlights and unflag/mine overlays on hidden cells.
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        const idx = y * data.width + x;
+        const state = data.cells[idx] ?? 'hidden';
+        if (state !== 'hidden') continue;
+        const px = x * s;
+        const py = y * s;
+        const inChordPreview = cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1;
+        const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
 
-      const edges = computeCellContourEdges(data.cells, data.width, data.height, x, y);
-      this.drawContourEdges(ctx, px, py, s, edgeW, edges, '#6f6c64');
-
-      const v = data.values[idx] ?? 0;
-      if (v > 0) {
-        ctx.fillStyle = DIGIT_COLORS[v] ?? '#f0f0ed';
-        if (cellAnim && cellAnim.type === 'reveal') {
-          const scale = 0.84 + 0.16 * cellAnim.progress;
-          ctx.save();
-          ctx.globalAlpha = 0.35 + 0.65 * cellAnim.progress;
-          ctx.translate(px + s / 2, py + s / 2 + 0.5);
-          ctx.scale(scale, scale);
-          ctx.fillText(String(v), 0, 0);
-          ctx.restore();
-        } else {
-          ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
+        if (inChordPreview) {
+          ctx.fillStyle = '#2c2a26';
+          this.drawRoundedRectPath(ctx, px + 1, py + 1, s - 2, s - 2, Math.max(2, radius * 0.7));
+          ctx.fill();
+        } else if (isHovered) {
+          ctx.fillStyle = '#3e3c37';
+          this.drawRoundedRectPath(ctx, px + 0.5, py + 0.5, s - 1, s - 1, Math.max(2, radius * 0.7));
+          ctx.fill();
         }
-      }
-      return;
-    }
 
-    if (state === 'flagged') {
-      ctx.fillStyle = '#3a2a28';
-      ctx.fillRect(px, py, s, s);
+        const cellAnim = this.anim.getCellAnim(idx, nowMs);
+        if (cellAnim && cellAnim.type === 'flag_remove') {
+          const tileScale = 1 - 0.44 * cellAnim.progress;
+          const alpha = 0.9 * (1 - cellAnim.progress);
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.translate(px + s / 2, py + s / 2);
+          ctx.scale(tileScale, tileScale);
+          ctx.fillStyle = CLEAN_FLAGGED_BG;
+          this.drawRoundedRectPath(ctx, -s / 2 + inset, -s / 2 + inset, s - edgeW, s - edgeW, radius);
+          ctx.fill();
+          ctx.strokeStyle = CLEAN_FLAGGED_CONTOUR;
+          ctx.lineWidth = edgeW;
+          ctx.stroke();
+          this.drawFlag(ctx, -s / 2, -s / 2, s);
+          ctx.restore();
+        }
 
-      const edges = computeCellContourEdges(data.cells, data.width, data.height, x, y);
-      this.drawContourEdges(ctx, px, py, s, edgeW, edges, '#ca3431');
-
-      if (cellAnim && cellAnim.type === 'flag_place') {
-        const p = cellAnim.raw;
-        const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
-        ctx.save();
-        ctx.translate(px + s / 2, py + s / 2);
-        ctx.scale(scale, scale);
-        this.drawFlag(ctx, -s / 2, -s / 2, s);
-        ctx.restore();
-      } else {
-        this.drawFlag(ctx, px, py, s);
-      }
-
-      if (mineSet && !mineSet.has(idx)) {
-        const overlayAlpha = finish
-          ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
-          : 1;
-        if (overlayAlpha > 0.01) {
-          const drawWrongFlag = (ox: number, oy: number) => {
-            ctx.strokeStyle = '#ca3431';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(ox + 4, oy + 4);
-            ctx.lineTo(ox + s - 4, oy + s - 4);
-            ctx.moveTo(ox + s - 4, oy + 4);
-            ctx.lineTo(ox + 4, oy + s - 4);
-            ctx.stroke();
-          };
-          if (overlayAlpha < 0.999) {
-            const scale = 0.86 + 0.14 * overlayAlpha;
-            ctx.save();
-            ctx.globalAlpha = overlayAlpha;
-            ctx.translate(px + s / 2, py + s / 2);
-            ctx.scale(scale, scale);
-            drawWrongFlag(-s / 2, -s / 2);
-            ctx.restore();
-          } else {
-            drawWrongFlag(px, py);
+        if (mineSet && mineSet.has(idx)) {
+          const overlayAlpha = finish
+            ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+            : 1;
+          if (overlayAlpha > 0.01) {
+            if (overlayAlpha < 0.999) {
+              const scale = 0.86 + 0.14 * overlayAlpha;
+              ctx.save();
+              ctx.globalAlpha = overlayAlpha;
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(scale, scale);
+              this.drawMine(ctx, -s / 2, -s / 2, s, '#cbd5e1');
+              ctx.restore();
+            } else {
+              this.drawMine(ctx, px, py, s, '#cbd5e1');
+            }
           }
         }
       }
-      return;
     }
 
-    if (state === 'mine_hit') {
-      ctx.fillStyle = '#4a1616';
-      ctx.fillRect(px, py, s, s);
-      ctx.strokeStyle = '#ca3431';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(px + 1, py + 1, s - 2, s - 2);
+    // Layer 2: Merged dark revealed islands with rounded outer contour borders.
+    const revealedLoops = traceIslandLoops(data.cells, data.width, data.height, 'revealed');
+    if (revealedLoops.length > 0) {
+      this.traceIslandPolygonPath(ctx, revealedLoops, data.width, data.height, s, inset, radius);
+      ctx.fillStyle = CLEAN_REVEALED_BG;
+      ctx.fill('evenodd');
+      ctx.strokeStyle = CLEAN_REVEALED_CONTOUR;
+      ctx.lineWidth = edgeW;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
 
-      const drawDetonatedMarker = (ox: number, oy: number) => {
-        const cx = ox + s / 2;
-        const cy = oy + s / 2;
-        ctx.strokeStyle = '#fca5a5';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(4, s * 0.39), 0, Math.PI * 2);
-        ctx.stroke();
-      };
+    // Reveal pop-in transitions and crisp centered digits.
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        const idx = y * data.width + x;
+        if ((data.cells[idx] ?? 'hidden') !== 'revealed') continue;
+        const px = x * s;
+        const py = y * s;
+        const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
-      if (cellAnim && cellAnim.type === 'mine_hit') {
-        ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
-        ctx.fillRect(px + 2, py + 2, s - 4, s - 4);
-        const p = cellAnim.raw;
-        const scale = p < 0.35 ? 0.75 + (p / 0.35) * 0.33 : 1.08 - ((p - 0.35) / 0.65) * 0.08;
-        ctx.save();
-        ctx.translate(px + s / 2, py + s / 2);
-        ctx.scale(scale, scale);
-        drawDetonatedMarker(-s / 2, -s / 2);
-        this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
-        ctx.restore();
-      } else {
-        drawDetonatedMarker(px, py);
-        this.drawMine(ctx, px, py, s, '#fca5a5');
+        if (cellAnim && cellAnim.type === 'reveal') {
+          if (cellAnim.waiting) {
+            ctx.fillStyle = CLEAN_HIDDEN_BG;
+            ctx.fillRect(px, py, s, s);
+            continue;
+          }
+          const fillP = this.easeOutCubicLocal(Math.min(1, cellAnim.raw / 0.65));
+          const backdropAlpha = 1 - fillP;
+          if (backdropAlpha > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = backdropAlpha;
+            ctx.fillStyle = CLEAN_HIDDEN_BG;
+            ctx.fillRect(px, py, s, s);
+            ctx.restore();
+          }
+
+          const coreScale = 0.34 + 0.66 * fillP;
+          const coreSize = s * coreScale;
+          const coreX = px + (s - coreSize) / 2;
+          const coreY = py + (s - coreSize) / 2;
+          ctx.fillStyle = CLEAN_REVEALED_BG;
+          this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, radius * coreScale);
+          ctx.fill();
+
+          const accentAlpha = 0.16 * (1 - cellAnim.progress);
+          if (accentAlpha > 0.005) {
+            ctx.fillStyle = `rgba(129, 182, 76, ${accentAlpha.toFixed(3)})`;
+            ctx.fill();
+          }
+        }
+
+        const v = data.values[idx] ?? 0;
+        if (v > 0) {
+          ctx.fillStyle = DIGIT_COLORS[v] ?? '#f0f0ed';
+          if (cellAnim && cellAnim.type === 'reveal') {
+            if (cellAnim.raw <= 0.18) continue;
+            const numT = Math.min(1, (cellAnim.raw - 0.18) / 0.82);
+            const scale =
+              numT < 0.7
+                ? 0.66 + this.easeOutCubicLocal(numT / 0.7) * 0.38
+                : 1.04 - ((numT - 0.7) / 0.3) * 0.04;
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, numT * 1.25);
+            ctx.translate(px + s / 2, py + s / 2 + 0.5);
+            ctx.scale(scale, scale);
+            ctx.fillText(String(v), 0, 0);
+            ctx.restore();
+          } else {
+            ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
+          }
+        }
       }
-      return;
     }
 
-    // Hidden cell in clean mode: flat seamless fill with whisper-subtle interior dividers.
-    ctx.fillStyle = inChordPreview ? '#2c2a26' : isHovered ? '#3e3c37' : '#33312d';
-    ctx.fillRect(px, py, s, s);
-    if (inChordPreview) {
-      ctx.strokeStyle = '#3a3834';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
-    } else {
-      ctx.fillStyle = '#292724';
-      if (x + 1 < data.width && (data.cells[y * data.width + (x + 1)] ?? 'hidden') === 'hidden') {
-        ctx.fillRect(px + s - 1, py, 1, s);
-      }
-      if (y + 1 < data.height && (data.cells[(y + 1) * data.width + x] ?? 'hidden') === 'hidden') {
-        ctx.fillRect(px, py + s - 1, s, 1);
-      }
+    // Layer 3: Merged contrasting light-gray/muted flagged islands with rounded outer contour.
+    const flaggedLoops = traceIslandLoops(data.cells, data.width, data.height, 'flagged');
+    if (flaggedLoops.length > 0) {
+      this.traceIslandPolygonPath(ctx, flaggedLoops, data.width, data.height, s, inset, radius);
+      ctx.fillStyle = CLEAN_FLAGGED_BG;
+      ctx.fill('evenodd');
+      ctx.strokeStyle = CLEAN_FLAGGED_CONTOUR;
+      ctx.lineWidth = edgeW;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
     }
 
-    if (cellAnim && cellAnim.type === 'flag_remove') {
-      const scale = 1 - 0.55 * cellAnim.progress;
-      ctx.save();
-      ctx.globalAlpha = 0.85 * (1 - cellAnim.progress);
-      ctx.translate(px + s / 2, py + s / 2);
-      ctx.scale(scale, scale);
-      this.drawFlag(ctx, -s / 2, -s / 2, s);
-      ctx.restore();
-    }
+    // Flag glyphs, pop-in merge transitions, and post-round wrong-flag markers.
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        const idx = y * data.width + x;
+        if ((data.cells[idx] ?? 'hidden') !== 'flagged') continue;
+        const px = x * s;
+        const py = y * s;
+        const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
-    if (mineSet && mineSet.has(idx)) {
-      const overlayAlpha = finish
-        ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
-        : 1;
-      if (overlayAlpha > 0.01) {
-        if (overlayAlpha < 0.999) {
-          const scale = 0.86 + 0.14 * overlayAlpha;
+        if (cellAnim && cellAnim.type === 'flag_place') {
+          const p = cellAnim.raw;
+          const maskAlpha = Math.max(0, 1 - p / 0.55);
+          if (maskAlpha > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = maskAlpha;
+            ctx.fillStyle = CLEAN_HIDDEN_BG;
+            ctx.fillRect(px, py, s, s);
+            ctx.restore();
+          }
+
+          const tileScale =
+            p < 0.6
+              ? 0.62 + this.easeOutCubicLocal(p / 0.6) * 0.44
+              : 1.06 - ((p - 0.6) / 0.4) * 0.06;
+          const flagScale =
+            p < 0.55
+              ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
+              : 1.1 - ((p - 0.55) / 0.45) * 0.1;
+
           ctx.save();
-          ctx.globalAlpha = overlayAlpha;
           ctx.translate(px + s / 2, py + s / 2);
-          ctx.scale(scale, scale);
-          this.drawMine(ctx, -s / 2, -s / 2, s, '#cbd5e1');
+          ctx.scale(tileScale, tileScale);
+          ctx.fillStyle = CLEAN_FLAGGED_BG;
+          this.drawRoundedRectPath(ctx, -s / 2 + inset, -s / 2 + inset, s - edgeW, s - edgeW, radius);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(156, 152, 144, ${(0.9 * (1 - p)).toFixed(3)})`;
+          ctx.lineWidth = edgeW;
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.save();
+          ctx.translate(px + s / 2, py + s / 2);
+          ctx.scale(flagScale, flagScale);
+          this.drawFlag(ctx, -s / 2, -s / 2, s);
           ctx.restore();
         } else {
-          this.drawMine(ctx, px, py, s, '#cbd5e1');
+          this.drawFlag(ctx, px, py, s);
+        }
+
+        if (mineSet && !mineSet.has(idx)) {
+          const overlayAlpha = finish
+            ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+            : 1;
+          if (overlayAlpha > 0.01) {
+            const drawWrongFlag = (ox: number, oy: number) => {
+              ctx.strokeStyle = '#ca3431';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(ox + 4, oy + 4);
+              ctx.lineTo(ox + s - 4, oy + s - 4);
+              ctx.moveTo(ox + s - 4, oy + 4);
+              ctx.lineTo(ox + 4, oy + s - 4);
+              ctx.stroke();
+            };
+            if (overlayAlpha < 0.999) {
+              const scale = 0.86 + 0.14 * overlayAlpha;
+              ctx.save();
+              ctx.globalAlpha = overlayAlpha;
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(scale, scale);
+              drawWrongFlag(-s / 2, -s / 2);
+              ctx.restore();
+            } else {
+              drawWrongFlag(px, py);
+            }
+          }
+        }
+      }
+    }
+
+    // Layer 4: Detonated mine_hit cells.
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        const idx = y * data.width + x;
+        if ((data.cells[idx] ?? 'hidden') !== 'mine_hit') continue;
+        const px = x * s;
+        const py = y * s;
+        const cellAnim = this.anim.getCellAnim(idx, nowMs);
+
+        ctx.fillStyle = '#4a1616';
+        this.drawRoundedRectPath(ctx, px + 1, py + 1, s - 2, s - 2, radius);
+        ctx.fill();
+        ctx.strokeStyle = '#ca3431';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const drawDetonatedMarker = (ox: number, oy: number) => {
+          const cx = ox + s / 2;
+          const cy = oy + s / 2;
+          ctx.strokeStyle = '#fca5a5';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4, s * 0.39), 0, Math.PI * 2);
+          ctx.stroke();
+        };
+
+        if (cellAnim && cellAnim.type === 'mine_hit') {
+          ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
+          this.drawRoundedRectPath(ctx, px + 2, py + 2, s - 4, s - 4, Math.max(2, radius - 1));
+          ctx.fill();
+          const p = cellAnim.raw;
+          const scale = p < 0.35 ? 0.75 + (p / 0.35) * 0.33 : 1.08 - ((p - 0.35) / 0.65) * 0.08;
+          ctx.save();
+          ctx.translate(px + s / 2, py + s / 2);
+          ctx.scale(scale, scale);
+          drawDetonatedMarker(-s / 2, -s / 2);
+          this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
+          ctx.restore();
+        } else {
+          drawDetonatedMarker(px, py);
+          this.drawMine(ctx, px, py, s, '#fca5a5');
         }
       }
     }

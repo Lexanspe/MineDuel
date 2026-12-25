@@ -309,7 +309,24 @@ export class MatchViewController {
     private readonly onRequestExit?: () => void,
   ) {}
 
+  private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
+    const btn = root.querySelector('#btn-match-clean-theme');
+    if (!btn) return;
+    const isClean = theme === 'clean';
+    btn.classList.toggle('is-active', isClean);
+    btn.setAttribute('aria-pressed', isClean ? 'true' : 'false');
+    btn.setAttribute(
+      'aria-label',
+      isClean ? 'Board style: Clean (switch to Classic)' : 'Board style: Classic (switch to Clean)',
+    );
+    btn.setAttribute(
+      'title',
+      isClean ? 'Board style: Clean (click for Classic)' : 'Board style: Classic (click for Clean)',
+    );
+  }
+
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
+    this.syncThemeToggleButton(root, theme);
     this.renderer?.setUiTheme(theme);
     this.paintFrame(root);
   }
@@ -1181,6 +1198,7 @@ export class MatchViewController {
     const oppScore = oppId ? (m.scores[oppId] ?? 0) : 0;
     const isClassicPenalty = m.mode === 'classic' && m.penaltyMs > 0;
     const oppLost = panelPair.opponent.status === 'LOST_MINE' || panelPair.opponent.status === 'FORFEITED';
+    const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
 
     return `
       <div class="clean-play-header" id="match-clean-header">
@@ -1200,7 +1218,7 @@ export class MatchViewController {
           </button>
         </div>
         <div class="clean-header-right">
-          <button type="button" class="clean-icon-btn" id="btn-match-clean-theme" aria-label="Switch to Classic theme" title="Switch to Classic theme">${CLEAN_ICON_THEME}</button>
+          <button type="button" class="clean-icon-btn${isCleanTheme ? ' is-active' : ''}" id="btn-match-clean-theme" aria-pressed="${isCleanTheme ? 'true' : 'false'}" aria-label="${isCleanTheme ? 'Board style: Clean (switch to Classic)' : 'Board style: Classic (switch to Clean)'}" title="${isCleanTheme ? 'Board style: Clean (click for Classic)' : 'Board style: Classic (click for Clean)'}">${CLEAN_ICON_THEME}</button>
           <button type="button" class="clean-icon-btn" id="btn-match-clean-settings" aria-label="Open settings" title="Settings">${CLEAN_ICON_SETTINGS}</button>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import type { PublicCellState } from '@minesweeper/protocol';
+import type { UiTheme } from '../settings/preferences';
 
 export type CellAnimationType = 'reveal' | 'flag_place' | 'flag_remove' | 'mine_hit';
 export type BoardFinishOutcome = 'win' | 'loss' | 'draw';
@@ -7,6 +8,7 @@ export interface ActiveCellAnimation {
   readonly type: CellAnimationType;
   readonly startedAtMs: number;
   readonly durationMs: number;
+  readonly delayMs?: number;
 }
 
 export interface SampledCellAnimation {
@@ -15,6 +17,8 @@ export interface SampledCellAnimation {
   readonly progress: number;
   /** Linear progress in [0, 1]. */
   readonly raw: number;
+  /** True while waiting out a brief multi-cell wave lead-in before animating. */
+  readonly waiting?: boolean;
 }
 
 export interface BoardEffectSample {
@@ -44,6 +48,10 @@ export interface LongPressCueSample {
 const REVEAL_DURATION_MS = 100;
 const FLAG_PLACE_DURATION_MS = 110;
 const FLAG_REMOVE_DURATION_MS = 90;
+const CLEAN_REVEAL_DURATION_MS = 170;
+const CLEAN_FLAG_PLACE_DURATION_MS = 155;
+const CLEAN_FLAG_REMOVE_DURATION_MS = 140;
+const CLEAN_MULTI_REVEAL_MAX_DELAY_MS = 45;
 const MINE_CELL_DURATION_MS = 260;
 const MINE_SHAKE_DURATION_MS = 180;
 const MINE_FLASH_DURATION_MS = 220;
@@ -162,6 +170,7 @@ export function createConfettiSpecs(count = 28): ConfettiPieceSpec[] {
  */
 export class BoardAnimationController {
   private enabled = true;
+  private style: UiTheme = 'classic';
   private boardKey: string | null = null;
   private prevCells: PublicCellState[] | null = null;
   private cellAnims = new Map<number, ActiveCellAnimation>();
@@ -170,6 +179,14 @@ export class BoardAnimationController {
   private startSnapStartedAtMs: number | null = null;
   private roundFinish: { outcome: BoardFinishOutcome; startedAtMs: number } | null = null;
   private longPressCue: { cellIndex: number; action: 'reveal' | 'flag' | 'chord'; startedAtMs: number } | null = null;
+
+  setStyle(style: UiTheme): void {
+    this.style = style;
+  }
+
+  getStyle(): UiTheme {
+    return this.style;
+  }
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -268,7 +285,7 @@ export class BoardAnimationController {
     this.clearActive();
   }
 
-  syncBoard(boardKey: string, cells: readonly PublicCellState[], nowMs: number): void {
+  syncBoard(boardKey: string, cells: readonly PublicCellState[], nowMs: number, width?: number): void {
     if (this.boardKey !== boardKey || !this.prevCells || this.prevCells.length !== cells.length) {
       this.boardKey = boardKey;
       this.prevCells = cells.slice();
@@ -277,7 +294,13 @@ export class BoardAnimationController {
     }
 
     if (this.enabled) {
+      const isClean = this.style === 'clean';
+      const revealDuration = isClean ? CLEAN_REVEAL_DURATION_MS : REVEAL_DURATION_MS;
+      const flagPlaceDuration = isClean ? CLEAN_FLAG_PLACE_DURATION_MS : FLAG_PLACE_DURATION_MS;
+      const flagRemoveDuration = isClean ? CLEAN_FLAG_REMOVE_DURATION_MS : FLAG_REMOVE_DURATION_MS;
+      const newlyRevealed: number[] = [];
       let triggeredMine = false;
+
       for (let i = 0; i < cells.length; i++) {
         const prev = this.prevCells[i]!;
         const next = cells[i]!;
@@ -292,25 +315,55 @@ export class BoardAnimationController {
           this.mineBlast = { cellIndex: i, startedAtMs: nowMs };
           triggeredMine = true;
         } else if (next === 'revealed' && (prev === 'hidden' || prev === 'flagged')) {
+          newlyRevealed.push(i);
           this.cellAnims.set(i, {
             type: 'reveal',
             startedAtMs: nowMs,
-            durationMs: REVEAL_DURATION_MS,
+            durationMs: revealDuration,
+            delayMs: 0,
           });
         } else if (next === 'flagged' && prev === 'hidden') {
           this.cellAnims.set(i, {
             type: 'flag_place',
             startedAtMs: nowMs,
-            durationMs: FLAG_PLACE_DURATION_MS,
+            durationMs: flagPlaceDuration,
           });
         } else if (next === 'hidden' && prev === 'flagged') {
           this.cellAnims.set(i, {
             type: 'flag_remove',
             startedAtMs: nowMs,
-            durationMs: FLAG_REMOVE_DURATION_MS,
+            durationMs: flagRemoveDuration,
           });
         }
       }
+
+      if (isClean && newlyRevealed.length > 1 && width && width > 0) {
+        let sumX = 0;
+        let sumY = 0;
+        for (const idx of newlyRevealed) {
+          sumX += idx % width;
+          sumY += Math.floor(idx / width);
+        }
+        const cx = sumX / newlyRevealed.length;
+        const cy = sumY / newlyRevealed.length;
+        for (const idx of newlyRevealed) {
+          const x = idx % width;
+          const y = Math.floor(idx / width);
+          const delayMs = Math.min(
+            CLEAN_MULTI_REVEAL_MAX_DELAY_MS,
+            Math.round(Math.hypot(x - cx, y - cy) * 8),
+          );
+          if (delayMs > 0) {
+            this.cellAnims.set(idx, {
+              type: 'reveal',
+              startedAtMs: nowMs,
+              durationMs: revealDuration,
+              delayMs,
+            });
+          }
+        }
+      }
+
       if (triggeredMine) {
         this.mineEffectStartedAtMs = nowMs;
       }
@@ -324,7 +377,7 @@ export class BoardAnimationController {
 
   private prune(nowMs: number): void {
     for (const [idx, anim] of this.cellAnims.entries()) {
-      if (nowMs - anim.startedAtMs >= anim.durationMs) {
+      if (nowMs - anim.startedAtMs >= (anim.delayMs ?? 0) + anim.durationMs) {
         this.cellAnims.delete(idx);
       }
     }
@@ -360,12 +413,21 @@ export class BoardAnimationController {
     if (!this.enabled) return null;
     const anim = this.cellAnims.get(idx);
     if (!anim) return null;
+    const delay = anim.delayMs ?? 0;
     const elapsed = nowMs - anim.startedAtMs;
-    if (elapsed < 0 || elapsed >= anim.durationMs) {
+    if (elapsed < 0 || elapsed >= delay + anim.durationMs) {
       this.cellAnims.delete(idx);
       return null;
     }
-    const raw = elapsed / anim.durationMs;
+    if (elapsed < delay) {
+      return {
+        type: anim.type,
+        raw: 0,
+        progress: 0,
+        waiting: true,
+      };
+    }
+    const raw = (elapsed - delay) / anim.durationMs;
     return {
       type: anim.type,
       raw,

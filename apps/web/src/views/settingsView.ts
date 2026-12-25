@@ -144,8 +144,8 @@ export class SettingsViewController {
 
   private getThemeDescription(theme: UiTheme): string {
     return theme === 'clean'
-      ? 'Full-bleed minimal layout with unified island borders and a floating icon toggle. Saved locally on this device.'
-      : 'Original framed board and full match HUD layout. Saved locally on this device.';
+      ? 'Seamless no-grid surface with rounded island contours and smooth tactile animations. Saved locally on this device.'
+      : 'Classic mechanical tile grid and subtle micro-animations. Saved locally on this device.';
   }
 
   render(snap: ClientSnapshot): string {

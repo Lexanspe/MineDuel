@@ -92,7 +92,7 @@ describe('SettingsViewController', () => {
     const cleanHtml = makeController(sound, { uiTheme: 'clean' }).render(makeSnapshot());
     expect(cleanHtml).toMatch(/id="btn-settings-theme-classic"[^>]*aria-pressed="false"/);
     expect(cleanHtml).toMatch(/id="btn-settings-theme-clean"[^>]*aria-pressed="true"/);
-    expect(cleanHtml).toContain('unified island borders');
+    expect(cleanHtml).toContain('rounded island contours');
 
     expect(html).toContain('id="btn-settings-anim"');
     expect(html).toContain('aria-pressed="true"');

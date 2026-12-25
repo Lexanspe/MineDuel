@@ -95,7 +95,24 @@ export class SoloViewController {
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
   }
 
+  private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
+    const btn = root.querySelector('#btn-solo-clean-theme');
+    if (!btn) return;
+    const isClean = theme === 'clean';
+    btn.classList.toggle('is-active', isClean);
+    btn.setAttribute('aria-pressed', isClean ? 'true' : 'false');
+    btn.setAttribute(
+      'aria-label',
+      isClean ? 'Board style: Clean (switch to Classic)' : 'Board style: Classic (switch to Clean)',
+    );
+    btn.setAttribute(
+      'title',
+      isClean ? 'Board style: Clean (click for Classic)' : 'Board style: Classic (click for Clean)',
+    );
+  }
+
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
+    this.syncThemeToggleButton(root, theme);
     this.renderer?.setUiTheme(theme);
     this.paintFrame(root);
   }
@@ -707,6 +724,7 @@ export class SoloViewController {
     const s = this.session.getSnapshot();
     const myPct = s.totalSafeCells > 0 ? ((s.revealedSafeCount / s.totalSafeCells) * 100).toFixed(1) : '0.0';
     const isClassicPenalty = s.mode === 'classic' && s.penaltyMs > 0;
+    const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
 
     return `
       <div class="clean-play-header" id="solo-clean-header">
@@ -720,7 +738,7 @@ export class SoloViewController {
           <span class="clean-penalty mono" id="solo-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(s.penaltyMs / 1000).toFixed(0)}s</span>
         </div>
         <div class="clean-header-right">
-          <button type="button" class="clean-icon-btn" id="btn-solo-clean-theme" aria-label="Switch to Classic theme" title="Switch to Classic theme">${CLEAN_ICON_THEME}</button>
+          <button type="button" class="clean-icon-btn${isCleanTheme ? ' is-active' : ''}" id="btn-solo-clean-theme" aria-pressed="${isCleanTheme ? 'true' : 'false'}" aria-label="${isCleanTheme ? 'Board style: Clean (switch to Classic)' : 'Board style: Classic (switch to Clean)'}" title="${isCleanTheme ? 'Board style: Clean (click for Classic)' : 'Board style: Classic (click for Clean)'}">${CLEAN_ICON_THEME}</button>
           <button type="button" class="clean-icon-btn" id="btn-solo-clean-settings" aria-label="Open settings" title="Settings">${CLEAN_ICON_SETTINGS}</button>
         </div>
       </div>

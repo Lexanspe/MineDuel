@@ -4082,7 +4082,7 @@ select {
   }
 }
 
-/* ---- Optional Clean UI & Board Theme (scoped strictly to data-ui-theme="clean") ---- */
+/* ---- Shared Minimal Active-Game Chrome (both Classic and Clean board styles) ---- */
 .clean-play-header {
   display: none;
 }
@@ -4102,7 +4102,7 @@ select {
   min-width: 0;
 }
 
-.app-shell[data-ui-theme='clean'].in-match {
+.app-shell.in-match {
   max-width: 100%;
   width: 100%;
   padding: 0;
@@ -4113,7 +4113,7 @@ select {
   background: #262522;
 }
 
-.app-shell[data-ui-theme='clean'].in-match:not(.has-result) {
+.app-shell.in-match:not(.has-result) {
   height: 100vh;
   height: 100dvh;
   max-height: 100vh;
@@ -4121,18 +4121,24 @@ select {
   overflow: hidden;
 }
 
-.app-shell[data-ui-theme='clean'].in-match #slot-topbar,
-.app-shell[data-ui-theme='clean'].in-match .match-header-shell,
-.app-shell[data-ui-theme='clean'].in-match .solo-play-header-classic,
-.app-shell[data-ui-theme='clean'].in-match .hud-strip,
-.app-shell[data-ui-theme='clean'].in-match #match-opp-bar,
-.app-shell[data-ui-theme='clean'].in-match #match-self-bar,
-.app-shell[data-ui-theme='clean'].in-match .match-controls-hint,
-.app-shell[data-ui-theme='clean'].in-match .board-mode-hint {
+.app-shell.in-match.has-result {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+
+.app-shell.in-match #slot-topbar,
+.app-shell.in-match .match-header-shell,
+.app-shell.in-match .solo-play-header-classic,
+.app-shell.in-match .hud-strip,
+.app-shell.in-match #match-opp-bar,
+.app-shell.in-match #match-self-bar,
+.app-shell.in-match .match-controls-hint,
+.app-shell.in-match .board-mode-hint {
   display: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match #slot-main {
+.app-shell.in-match #slot-main {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -4140,7 +4146,7 @@ select {
   flex-direction: column;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .clean-play-header {
+.app-shell.in-match .clean-play-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4191,6 +4197,12 @@ select {
   background: var(--surface);
   color: var(--text);
   border-color: var(--border);
+}
+
+.clean-icon-btn.is-active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-subtle);
 }
 
 .clean-icon-btn:focus-visible,
@@ -4316,9 +4328,9 @@ select {
   flex-shrink: 0;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .match-layout.match-column,
-.app-shell[data-ui-theme='clean'].in-match .match-board-stack,
-.app-shell[data-ui-theme='clean'].in-match .solo-play-layout {
+.app-shell.in-match .match-layout.match-column,
+.app-shell.in-match .match-board-stack,
+.app-shell.in-match .solo-play-layout {
   max-width: 100%;
   width: 100%;
   flex: 1 1 auto;
@@ -4328,10 +4340,10 @@ select {
   background: #262522;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .progress-drawer,
-.app-shell[data-ui-theme='clean'].in-match .chase-shell,
-.app-shell[data-ui-theme='clean'].in-match #match-result-slot,
-.app-shell[data-ui-theme='clean'].in-match #solo-result-slot {
+.app-shell.in-match .progress-drawer,
+.app-shell.in-match .chase-shell,
+.app-shell.in-match #match-result-slot,
+.app-shell.in-match #solo-result-slot {
   max-width: 820px;
   width: 100%;
   margin-left: auto;
@@ -4340,26 +4352,26 @@ select {
   padding-right: 12px;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .progress-drawer.is-open {
+.app-shell.in-match .progress-drawer.is-open {
   margin-top: 8px;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .chase-shell.is-open {
+.app-shell.in-match .chase-shell.is-open {
   margin-top: 8px;
   margin-bottom: 4px;
 }
 
-.app-shell[data-ui-theme='clean'].in-match #match-result-slot:empty,
-.app-shell[data-ui-theme='clean'].in-match #solo-result-slot:empty {
+.app-shell.in-match #match-result-slot:empty,
+.app-shell.in-match #solo-result-slot:empty {
   display: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match #match-result-slot:not(:empty),
-.app-shell[data-ui-theme='clean'].in-match #solo-result-slot:not(:empty) {
+.app-shell.in-match #match-result-slot:not(:empty),
+.app-shell.in-match #solo-result-slot:not(:empty) {
   padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
 }
 
-.app-shell[data-ui-theme='clean'].in-match .board-stage-frame {
+.app-shell.in-match .board-stage-frame {
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
@@ -4370,7 +4382,7 @@ select {
   flex-direction: column;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .board-viewport {
+.app-shell.in-match .board-viewport {
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
@@ -4378,30 +4390,30 @@ select {
   height: auto;
 }
 
-.app-shell[data-ui-theme='clean'].in-match:not(.has-result) .board-stage-frame {
+.app-shell.in-match:not(.has-result) .board-stage-frame {
   padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
 }
 
-.app-shell[data-ui-theme='clean'].in-match.has-result .board-stage-frame {
+.app-shell.in-match.has-result .board-stage-frame {
   min-height: 46vh;
   min-height: 46dvh;
 }
 
-.app-shell[data-ui-theme='clean'].in-match.has-result .board-viewport {
+.app-shell.in-match.has-result .board-viewport {
   min-height: 46vh;
   min-height: 46dvh;
 }
 
 /* Centered floating pill two-icon Reveal / Flag toggle */
-.app-shell[data-ui-theme='clean'] .mode-icon-svg {
+.app-shell.in-match .mode-icon-svg {
   display: block;
 }
 
-.app-shell[data-ui-theme='clean'] .mode-switch-label {
+.app-shell.in-match .mode-switch-label {
   display: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .board-controls-bar {
+.app-shell.in-match .board-controls-bar {
   position: fixed;
   left: 50%;
   transform: translateX(-50%);
@@ -4418,17 +4430,17 @@ select {
   gap: 8px;
 }
 
-.app-shell[data-ui-theme='clean'].in-match.has-result .board-controls-bar {
+.app-shell.in-match.has-result .board-controls-bar {
   position: static;
   transform: none;
   margin: 12px auto 6px;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .board-controls-bar .spacer {
+.app-shell.in-match .board-controls-bar .spacer {
   display: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .mode-switch {
+.app-shell.in-match .mode-switch {
   display: inline-flex;
   flex: 0 0 auto;
   border-radius: 999px;
@@ -4438,7 +4450,7 @@ select {
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.app-shell[data-ui-theme='clean'].in-match .mode-switch-btn {
+.app-shell.in-match .mode-switch-btn {
   min-width: 54px;
   height: 42px;
   min-height: 42px;
@@ -4449,39 +4461,39 @@ select {
   color: var(--text-muted);
 }
 
-.app-shell[data-ui-theme='clean'].in-match .mode-switch-btn + .mode-switch-btn {
+.app-shell.in-match .mode-switch-btn + .mode-switch-btn {
   border-left: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .mode-switch-btn:hover:not(.is-active) {
+.app-shell.in-match .mode-switch-btn:hover:not(.is-active) {
   background: #3a3834;
   color: var(--text);
 }
 
-.app-shell[data-ui-theme='clean'].in-match .mode-switch-btn.is-active {
+.app-shell.in-match .mode-switch-btn.is-active {
   background: var(--accent);
   color: var(--accent-fg);
 }
 
-.app-shell[data-ui-theme='clean'].in-match .mode-switch-btn.mode-flag.is-active {
+.app-shell.in-match .mode-switch-btn.mode-flag.is-active {
   background: var(--danger);
   color: var(--text);
   box-shadow: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .zoom-controls {
+.app-shell.in-match .zoom-controls {
   display: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .zoom-controls.is-zoomed {
+.app-shell.in-match .zoom-controls.is-zoomed {
   display: inline-flex;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .zoom-btn {
+.app-shell.in-match .zoom-btn {
   display: none;
 }
 
-.app-shell[data-ui-theme='clean'].in-match .zoom-readout.is-zoomed {
+.app-shell.in-match .zoom-readout.is-zoomed {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4495,7 +4507,7 @@ select {
 }
 
 @media (max-width: 768px) {
-  .app-shell[data-ui-theme='clean'].in-match .clean-play-header {
+  .app-shell.in-match .clean-play-header {
     padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
     gap: 6px;
   }
@@ -4524,4 +4536,3 @@ select {
     font-size: 14px;
   }
 }
-

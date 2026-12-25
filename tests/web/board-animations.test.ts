@@ -265,4 +265,48 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
       expect(p.delayMs + p.durationMs).toBeLessThanOrEqual(1550);
     }
   });
+
+  it('uses smooth tactile Clean durations and fast capped wave stagger when style is clean', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.setStyle('clean');
+    expect(ctrl.getStyle()).toBe('clean');
+
+    // Single reveal lasts 170ms (still active at 130ms, expired at 170ms).
+    ctrl.syncBoard('c1', ['hidden', 'hidden', 'hidden', 'hidden'], 1000, 4);
+    ctrl.syncBoard('c1', ['revealed', 'hidden', 'hidden', 'hidden'], 1010, 4);
+    expect(ctrl.getCellAnim(0, 1140)?.type).toBe('reveal');
+    expect(ctrl.getCellAnim(0, 1140)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(0, 1180)).toBeNull();
+
+    // Flag place lasts 155ms; flag remove lasts 140ms.
+    ctrl.syncBoard('c1', ['revealed', 'flagged', 'hidden', 'hidden'], 1200, 4);
+    expect(ctrl.getCellAnim(1, 1340)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(1, 1356)).toBeNull();
+
+    ctrl.syncBoard('c1', ['revealed', 'hidden', 'hidden', 'hidden'], 1400, 4);
+    expect(ctrl.getCellAnim(1, 1520)?.type).toBe('flag_remove');
+    expect(ctrl.getCellAnim(1, 1541)).toBeNull();
+
+    // Multi-cell reveal wave on a 10-wide strip caps stagger <= 45ms so total settle <= 215ms.
+    const rowHidden = new Array<PublicCellState>(10).fill('hidden');
+    const rowRevealed = new Array<PublicCellState>(10).fill('revealed');
+    ctrl.syncBoard('c_wave', rowHidden, 2000, 10);
+    ctrl.syncBoard('c_wave', rowRevealed, 2010, 10);
+
+    // Center cell starts immediately; outer edge starts in brief waiting phase.
+    expect(ctrl.getCellAnim(4, 2015)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(0, 2015)?.waiting).toBe(true);
+    // Past max delay (45ms), outer cell is actively animating.
+    expect(ctrl.getCellAnim(0, 2060)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(0, 2060)?.type).toBe('reveal');
+    // Entire wave settles cleanly by 215ms.
+    expect(ctrl.hasActive(2230)).toBe(false);
+
+    // Disabling animations clears and suppresses Clean animations too.
+    ctrl.syncBoard('c_wave', rowHidden, 2300, 10);
+    ctrl.syncBoard('c_wave', rowRevealed, 2310, 10);
+    ctrl.setEnabled(false);
+    expect(ctrl.hasActive(2315)).toBe(false);
+    expect(ctrl.getCellAnim(0, 2315)).toBeNull();
+  });
 });
