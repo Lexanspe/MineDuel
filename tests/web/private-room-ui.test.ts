@@ -104,6 +104,49 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     // Solo local best summary shown
     expect(html).toContain('Best 42.10s · Int');
     expect(html).toContain('id="btn-open-solo"');
+    expect(html).toContain('>New Game</button>');
+    expect(html).not.toContain('id="btn-resume-solo"');
+
+    // When a saved unfinished Solo run exists, show prominent Resume · M:SS beside New Game (still only 1 btn-primary!)
+    const lobbyWithSaved = new LobbyViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => 'Best 42.10s · Int',
+      undefined,
+      () => ({
+        version: 1,
+        runId: 'solo_saved_1',
+        mode: 'no_guess',
+        preset: 'intermediate',
+        boardConfig: { width: 16, height: 16, mines: 40 },
+        seed: 'abc',
+        noGuessFallback: false,
+        isSeedReplay: false,
+        startCell: { x: 0, y: 0 },
+        mines: [],
+        revealed: [],
+        flagged: [],
+        explodedMines: [],
+        mistakeCount: 0,
+        penaltyMs: 0,
+        clicks: { left: 1, right: 0, chord: 0, wasted: 0 },
+        moves: [],
+        elapsedMs: 42_500,
+        timerStarted: true,
+        savedAtMs: 1000,
+      }),
+      () => {},
+    );
+    const savedHtml = lobbyWithSaved.render(makeSnapshot('u_host'));
+    expect(savedHtml.match(/btn-primary/g) ?? []).toHaveLength(1);
+    expect(savedHtml).toContain('id="btn-resume-solo"');
+    expect(savedHtml).toContain('Resume · 0:42');
+    expect(savedHtml).toContain('Paused: No-Guess · 16×16 · 0:42');
 
     // Leaderboard & Recent Matches removed from Play view
     expect(html).not.toContain('id="leaderboard-tab-root"');

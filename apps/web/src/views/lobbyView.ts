@@ -6,6 +6,7 @@ import {
   type MatchSummaryRecord,
 } from '@minesweeper/protocol';
 import type { PrimaryTab } from './brandNav';
+import { formatSavedRunClock, type SavedActiveSoloRun } from '../solo/soloEngine';
 import { escapeHtml, formatQueueClock, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
 import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
@@ -39,6 +40,8 @@ export class LobbyViewController {
     private readonly onOpenSolo?: () => void,
     private readonly getSoloBestSummary?: () => string | null,
     private readonly onGoToPlay?: () => void,
+    private readonly getSavedSoloRun?: () => SavedActiveSoloRun | null,
+    private readonly onResumeSolo?: () => void,
   ) {}
 
   setActiveTab(tab: PrimaryTab): void {
@@ -84,11 +87,13 @@ export class LobbyViewController {
   }
 
   getRenderKey(snap: ClientSnapshot): string {
+    const savedSolo = this.getSavedSoloRun?.() ?? null;
     return [
       this.activeTab,
       this.selectedMode,
       this.selectedRanked === null ? 'auto' : this.selectedRanked ? '1' : '0',
       this.getSoloBestSummary?.() ?? '',
+      savedSolo ? `${savedSolo.runId}:${Math.floor(savedSolo.elapsedMs / 1000)}` : '',
       snap.user?.userId ?? '',
       snap.user?.isGuest ? '1' : '0',
       snap.user?.noGuessElo ?? '',
@@ -248,6 +253,11 @@ export class LobbyViewController {
         : 'Random board — mistakes add time penalties.';
     const cta = this.getFindMatchButtonState(snap);
     const soloBest = this.getSoloBestSummary?.() ?? null;
+    const savedSolo = this.getSavedSoloRun?.() ?? null;
+    const savedSoloClock = savedSolo ? formatSavedRunClock(savedSolo.elapsedMs) : '';
+    const savedSoloMeta = savedSolo
+      ? `Paused: ${savedSolo.mode === 'no_guess' ? 'No-Guess' : 'Classic'} · ${savedSolo.boardConfig.width}×${savedSolo.boardConfig.height} · ${savedSoloClock}`
+      : '';
     const hasOnline = snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
 
@@ -315,8 +325,15 @@ export class LobbyViewController {
             ${soloBest ? `<span class="play-card-meta mono" id="solo-best-readout">${escapeHtml(soloBest)}</span>` : `<span class="play-card-meta">Offline</span>`}
           </div>
           <div class="solo-play-row">
-            <p class="play-card-desc">No-Guess &amp; Classic practice with personal bests and seed replays.</p>
-            <button type="button" class="btn play-secondary-btn" id="btn-open-solo">Play Solo</button>
+            <p class="play-card-desc">${savedSolo ? escapeHtml(savedSoloMeta) : 'No-Guess &amp; Classic practice with personal bests and seed replays.'}</p>
+            <div class="solo-play-actions">
+              ${
+                savedSolo
+                  ? `<button type="button" class="btn solo-resume-btn" id="btn-resume-solo">Resume · ${savedSoloClock}</button>`
+                  : ''
+              }
+              <button type="button" class="btn play-secondary-btn" id="btn-open-solo">New Game</button>
+            </div>
           </div>
         </section>
 
@@ -585,6 +602,10 @@ export class LobbyViewController {
         const username = btn.dataset.profileUsername;
         if (username) this.onOpenProfile?.(username);
       });
+    });
+
+    root.querySelector('#btn-resume-solo')?.addEventListener('click', () => {
+      this.onResumeSolo?.();
     });
 
     root.querySelector('#btn-open-solo')?.addEventListener('click', () => {

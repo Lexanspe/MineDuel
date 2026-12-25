@@ -2,6 +2,7 @@ import {
   applyChord,
   applyFlag,
   applyReveal,
+  buildBoardFromMines,
   calculate3BV,
   calculatePlayerMetrics,
   calculateSolved3BV,
@@ -80,6 +81,38 @@ export interface SoloActionOutcome {
   readonly won: boolean;
 }
 
+export const ACTIVE_SOLO_RUN_VERSION = 1;
+
+export interface SavedActiveSoloRun {
+  readonly version: typeof ACTIVE_SOLO_RUN_VERSION;
+  readonly runId: string;
+  readonly mode: GameMode;
+  readonly preset: SoloPresetId;
+  readonly boardConfig: BoardConfig;
+  readonly seed: string;
+  readonly noGuessFallback: boolean;
+  readonly isSeedReplay: boolean;
+  readonly startCell: Point;
+  readonly mines: readonly number[];
+  readonly revealed: readonly number[];
+  readonly flagged: readonly number[];
+  readonly explodedMines: readonly number[];
+  readonly mistakeCount: number;
+  readonly penaltyMs: number;
+  readonly clicks: ClickCounts;
+  readonly moves: readonly ReplayMove[];
+  readonly elapsedMs: number;
+  readonly timerStarted: boolean;
+  readonly savedAtMs: number;
+}
+
+export function formatSavedRunClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
 export interface SoloStartOptions {
   readonly mode: GameMode;
   readonly boardConfig: BoardConfig;
@@ -111,7 +144,7 @@ export class SoloGameSession {
   private totalPausedMs = 0;
   private finalized = false;
 
-  constructor(opts: SoloStartOptions) {
+  constructor(opts: SoloStartOptions, skipInitialBoard = false) {
     this.runId = generateRunId();
     this.mode = opts.mode;
     this.boardConfig = { ...opts.boardConfig };
@@ -123,9 +156,120 @@ export class SoloGameSession {
 
     // Explicit seed (e.g., Replay this Seed) generates deterministically immediately.
     // Normal solo play defers seed & mine generation until the player's first tap/click.
-    if (explicitSeed) {
+    if (explicitSeed && !skipInitialBoard) {
       this.initializeBoard(explicitSeed, opts.startCell, null);
     }
+  }
+
+  static fromActiveSnapshot(saved: SavedActiveSoloRun, nowMs = performance.now()): SoloGameSession {
+    const session = new SoloGameSession(
+      {
+        mode: saved.mode,
+        boardConfig: saved.boardConfig,
+        seed: saved.seed,
+        isSeedReplay: saved.isSeedReplay,
+      },
+      true,
+    );
+    (session as { runId: string }).runId = saved.runId;
+    (session as { preset: SoloPresetId }).preset = resolvePresetId(saved.boardConfig);
+    session._seed = saved.seed;
+    session._noGuessFallback = saved.noGuessFallback;
+
+    const board = buildBoardFromMines(
+      saved.boardConfig,
+      saved.seed,
+      saved.mines,
+      saved.startCell,
+    );
+    session._board = board;
+    session._mines = getMineIndices(board);
+    session._threeBv = calculate3BV(board);
+
+    const state = createInitialPlayerState(board);
+    let revealedSafeCount = 0;
+    for (const idx of saved.revealed) {
+      if (idx >= 0 && idx < board.totalCells && board.mines[idx] !== 1 && state.revealed[idx] !== 1) {
+        state.revealed[idx] = 1;
+        revealedSafeCount++;
+      }
+    }
+    let flagCount = 0;
+    for (const idx of saved.flagged) {
+      if (idx >= 0 && idx < board.totalCells && state.revealed[idx] !== 1 && state.flagged[idx] !== 1) {
+        state.flagged[idx] = 1;
+        flagCount++;
+      }
+    }
+    for (const idx of saved.explodedMines) {
+      if (idx >= 0 && idx < board.totalCells && board.mines[idx] === 1) {
+        state.explodedMines[idx] = 1;
+      }
+    }
+    state.revealedSafeCount = revealedSafeCount;
+    state.flagCount = flagCount;
+    state.mistakeCount = Math.max(0, saved.mistakeCount);
+    state.penaltyMs = Math.max(0, saved.penaltyMs);
+    state.clicks = {
+      left: Math.max(0, saved.clicks.left),
+      right: Math.max(0, saved.clicks.right),
+      chord: Math.max(0, saved.clicks.chord),
+      wasted: Math.max(0, saved.clicks.wasted),
+    };
+    state.status = 'PLAYING';
+    state.finishedAtMs = null;
+    state.finalTimeMs = null;
+    session.state = state;
+
+    session.moves.push(...saved.moves);
+    const clampedElapsed = Math.max(0, Math.round(saved.elapsedMs));
+    if (saved.timerStarted) {
+      session.timerStartedAtMs = nowMs - clampedElapsed;
+      session.pausedAtMs = nowMs;
+      session.totalPausedMs = 0;
+    } else {
+      session.timerStartedAtMs = null;
+      session.pausedAtMs = null;
+      session.totalPausedMs = 0;
+    }
+    session.finalized = false;
+    return session;
+  }
+
+  toActiveSnapshot(nowMs = performance.now(), savedAtMs = Date.now()): SavedActiveSoloRun | null {
+    if (!this._board || !this.state || this.isFinished()) {
+      return null;
+    }
+    const revealed: number[] = [];
+    const flagged: number[] = [];
+    const explodedMines: number[] = [];
+    for (let i = 0; i < this._board.totalCells; i++) {
+      if (this.state.revealed[i] === 1) revealed.push(i);
+      if (this.state.flagged[i] === 1) flagged.push(i);
+      if (this.state.explodedMines[i] === 1) explodedMines.push(i);
+    }
+    return {
+      version: ACTIVE_SOLO_RUN_VERSION,
+      runId: this.runId,
+      mode: this.mode,
+      preset: this.preset,
+      boardConfig: { ...this.boardConfig },
+      seed: this._seed,
+      noGuessFallback: this._noGuessFallback,
+      isSeedReplay: this.isSeedReplay,
+      startCell: { ...this._board.startCell },
+      mines: [...this._mines],
+      revealed,
+      flagged,
+      explodedMines,
+      mistakeCount: this.state.mistakeCount,
+      penaltyMs: this.state.penaltyMs,
+      clicks: { ...this.state.clicks },
+      moves: [...this.moves],
+      elapsedMs: this.getElapsedMs(nowMs),
+      timerStarted: this.timerStartedAtMs !== null,
+      savedAtMs,
+    };
   }
 
   get seed(): string {

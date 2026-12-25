@@ -26,9 +26,11 @@ import {
   type UiTheme,
 } from '../settings/preferences';
 import {
+  formatSavedRunClock,
   resolvePresetId,
   SoloGameSession,
   soloRunToStoredReplay,
+  type SavedActiveSoloRun,
 } from '../solo/soloEngine';
 import { filterPersonalLeaderboard, SoloRunStore } from '../solo/soloStorage';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
@@ -94,6 +96,8 @@ export class SoloViewController {
   private pendingPlayEnterAnim = false;
   private resultDismissed = false;
   private resultCardReady = false;
+  private confirmingDiscardSaved = false;
+  private skipOpeningWave = false;
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private resultDismissTimer: ReturnType<typeof setTimeout> | null = null;
@@ -198,19 +202,78 @@ export class SoloViewController {
     }
   }
 
+  private persistActiveRun(): void {
+    if (!this.session || this.session.isFinished()) return;
+    const snap = this.session.toActiveSnapshot(performance.now());
+    if (snap) {
+      this.store.saveActiveRun(snap);
+    }
+  }
+
+  getSavedActiveRun(): SavedActiveSoloRun | null {
+    if (this.session && !this.session.isFinished() && !this.session.isAwaitingFirstClick()) {
+      return this.session.toActiveSnapshot(performance.now());
+    }
+    return this.store.loadActiveRun();
+  }
+
+  resumeSavedRun(): boolean {
+    if (this.session && !this.session.isFinished() && !this.session.isAwaitingFirstClick()) {
+      this.session.pauseTimer(performance.now());
+    } else {
+      const saved = this.store.loadActiveRun();
+      if (!saved) return false;
+      this.session = SoloGameSession.fromActiveSnapshot(saved, performance.now());
+    }
+
+    this.mode = this.session.mode;
+    this.preset = this.session.preset;
+    if (this.preset === 'custom') {
+      this.customWidth = this.session.boardConfig.width;
+      this.customHeight = this.session.boardConfig.height;
+      this.customMines = this.session.boardConfig.mines;
+    }
+
+    this.clearTimers();
+    this.cleanupResultTransition?.();
+    this.cleanupResultTransition = null;
+    this.boardAnim.reset();
+    this.boardZoom = 1;
+    this.lastRunRecord = null;
+    this.lastRunSaved = false;
+    this.lastRunDiscarded = false;
+    this.lastResultKey = '';
+    this.resultDismissed = false;
+    this.resultCardReady = false;
+    this.confirmingDiscardSaved = false;
+    this.skipOpeningWave = true;
+    this.pendingPlayEnterAnim = this.isAnimationsEnabled();
+    this.subView = 'play';
+    this.setupError = '';
+    this.onRerender();
+    return true;
+  }
+
   private pauseActiveTimer(): void {
-    if (this.subView !== 'play' || !this.session || this.session.isFinished()) return;
+    if (!this.session || this.session.isFinished()) return;
     this.session.pauseTimer(performance.now());
     this.stopLoop();
+    this.persistActiveRun();
   }
 
   private resumeActiveTimer(): void {
-    if (this.subView !== 'play' || !this.session || this.session.isFinished()) return;
-    this.session.resumeTimer(performance.now());
-    if (this.boundRoot) {
-      this.paintFrame(this.boundRoot);
-      this.startLoop(this.boundRoot);
+    if (
+      this.subView !== 'play' ||
+      !this.boundRoot ||
+      !this.session ||
+      this.session.isFinished() ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      return;
     }
+    this.session.resumeTimer(performance.now());
+    this.paintFrame(this.boundRoot);
+    this.startLoop(this.boundRoot);
   }
 
   private onVisibilityChange = (): void => {
@@ -222,6 +285,10 @@ export class SoloViewController {
   };
 
   private onPageHide = (): void => {
+    this.pauseActiveTimer();
+  };
+
+  private onBeforeUnload = (): void => {
     this.pauseActiveTimer();
   };
 
@@ -240,6 +307,7 @@ export class SoloViewController {
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', this.onPageHide);
       window.addEventListener('pageshow', this.onPageShow);
+      window.addEventListener('beforeunload', this.onBeforeUnload);
     }
   }
 
@@ -252,15 +320,18 @@ export class SoloViewController {
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.onPageHide);
       window.removeEventListener('pageshow', this.onPageShow);
+      window.removeEventListener('beforeunload', this.onBeforeUnload);
     }
   }
 
   openMenu(): void {
+    this.pauseActiveTimer();
     this.stopLoop();
     this.clearTimers();
     this.unbindLifecycleListeners();
     this.boundRoot = null;
     this.pendingPlayEnterAnim = false;
+    this.confirmingDiscardSaved = false;
     this.resultDismissed = false;
     this.resultCardReady = false;
     this.subView = 'menu';
@@ -343,6 +414,9 @@ export class SoloViewController {
     this.clearTimers();
     this.cleanupResultTransition?.();
     this.cleanupResultTransition = null;
+    this.confirmingDiscardSaved = false;
+    this.skipOpeningWave = false;
+    this.store.clearActiveRun();
     this.ensureScopeSynced();
     this.boardAnim.reset();
     this.boardZoom = 1;
@@ -401,6 +475,7 @@ export class SoloViewController {
   }
 
   destroy(): void {
+    this.pauseActiveTimer();
     this.stopLoop();
     this.clearTimers();
     this.cleanupResultTransition?.();
@@ -505,6 +580,7 @@ export class SoloViewController {
     if (!this.lastRunRecord || this.lastRunDiscarded) return;
     const runId = this.lastRunRecord.id;
     this.ensureScopeSynced();
+    this.store.clearActiveRun();
     this.cachedRuns = this.store.discardLocalAndQueue(this.activeScopeKey, runId);
     this.lastRunSaved = false;
     this.lastRunDiscarded = true;
@@ -583,7 +659,10 @@ export class SoloViewController {
 
   private afterAction(root: HTMLElement): void {
     if (this.session?.isFinished()) {
+      this.store.clearActiveRun();
       this.handleRunFinished(root);
+    } else {
+      this.persistActiveRun();
     }
     this.paintFrame(root);
     this.startLoop(root);
@@ -902,6 +981,8 @@ export class SoloViewController {
 
   private renderMenu(): string {
     const { presetMeta, rowsHtml } = this.buildLeaderboardMetaAndRows();
+    const saved = this.getSavedActiveRun();
+    const savedClock = saved ? formatSavedRunClock(saved.elapsedMs) : '';
 
     const presetButtons = [
       ...BOARD_PRESETS.map(
@@ -910,6 +991,29 @@ export class SoloViewController {
       ),
       `<button type="button" class="filter-chip${this.preset === 'custom' ? ' is-active' : ''}" data-solo-preset="custom">Custom</button>`,
     ].join('');
+
+    const actionsHtml = saved
+      ? `
+        <div class="solo-saved-meta mono">Saved: ${escapeHtml(modeLabel(saved.mode))} · ${saved.boardConfig.width}×${saved.boardConfig.height} · ${savedClock}</div>
+        <div class="solo-menu-actions">
+          <button type="button" class="btn btn-primary" id="btn-solo-resume">Resume · ${savedClock}</button>
+          <button type="button" class="btn" id="btn-solo-play">New Game</button>
+        </div>
+        ${
+          this.confirmingDiscardSaved
+            ? `
+              <div class="solo-discard-confirm" id="solo-discard-confirm">
+                <span>Discard current solo game (${savedClock})?</span>
+                <div class="solo-discard-confirm-actions">
+                  <button type="button" class="btn btn-sm" id="btn-solo-cancel-discard">Cancel</button>
+                  <button type="button" class="btn btn-danger btn-sm" id="btn-solo-confirm-new">Discard &amp; Start</button>
+                </div>
+              </div>
+            `
+            : ''
+        }
+      `
+      : `<button type="button" class="btn btn-primary" id="btn-solo-play" style="width:100%;margin-top:4px">New Game</button>`;
 
     return `
       <div class="stack" id="solo-menu-root">
@@ -956,7 +1060,7 @@ export class SoloViewController {
                 <button type="button" class="filter-chip${this.mode === 'classic' ? ' is-active' : ''}" data-solo-mode="classic">Classic (50/50)</button>
               </div>
             </div>
-            <button type="button" class="btn btn-primary" id="btn-solo-play" style="width:100%;margin-top:4px">Play</button>
+            ${actionsHtml}
           </div>
 
           <div class="card">
@@ -1110,7 +1214,22 @@ export class SoloViewController {
       root.querySelector('#solo-custom-width')?.addEventListener('change', (ev) => onCustomChange('w', ev));
       root.querySelector('#solo-custom-height')?.addEventListener('change', (ev) => onCustomChange('h', ev));
       root.querySelector('#solo-custom-mines')?.addEventListener('change', (ev) => onCustomChange('m', ev));
+      root.querySelector('#btn-solo-resume')?.addEventListener('click', () => {
+        this.resumeSavedRun();
+      });
       root.querySelector('#btn-solo-play')?.addEventListener('click', () => {
+        if (this.getSavedActiveRun()) {
+          this.confirmingDiscardSaved = true;
+          this.onRerender();
+          return;
+        }
+        this.startRun();
+      });
+      root.querySelector('#btn-solo-cancel-discard')?.addEventListener('click', () => {
+        this.confirmingDiscardSaved = false;
+        this.onRerender();
+      });
+      root.querySelector('#btn-solo-confirm-new')?.addEventListener('click', () => {
         this.startRun();
       });
       this.bindLeaderboardReplayButtons(root);
@@ -1181,7 +1300,9 @@ export class SoloViewController {
 
     if (this.pendingPlayEnterAnim) {
       this.pendingPlayEnterAnim = false;
-      if (this.session && !this.session.isAwaitingFirstClick()) {
+      const shouldWave = !this.skipOpeningWave;
+      this.skipOpeningWave = false;
+      if (shouldWave && this.session && !this.session.isAwaitingFirstClick()) {
         const renderData = this.session.getRenderData(this.showMinesAfterEnd, performance.now());
         this.boardAnim.triggerOpeningWave(
           renderData.boardKey ?? this.session.runId,
@@ -1194,6 +1315,14 @@ export class SoloViewController {
       root.querySelector('#solo-board-viewport')?.classList.add('solo-board-enter');
       root.querySelector('#solo-clean-header')?.classList.add('solo-chrome-enter');
       root.querySelector('.board-controls-bar')?.classList.add('solo-pill-enter');
+    }
+
+    if (
+      this.session &&
+      !this.session.isFinished() &&
+      (typeof document === 'undefined' || !document.hidden)
+    ) {
+      this.session.resumeTimer(performance.now());
     }
 
     this.paintFrame(root);

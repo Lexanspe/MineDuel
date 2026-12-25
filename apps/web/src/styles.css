@@ -7086,3 +7086,79 @@ select {
     font-size: 11.5px;
   }
 }
+
+/* ============================================================================
+   Solo Active Run Persistence (Resume & New Game controls)
+   ============================================================================ */
+
+.solo-play-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.solo-resume-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-color: rgba(129, 182, 76, 0.55);
+  background: rgba(129, 182, 76, 0.14);
+  color: var(--text);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .solo-resume-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: rgba(129, 182, 76, 0.24);
+    color: #ffffff;
+  }
+}
+
+.solo-menu-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.solo-menu-actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.solo-saved-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.solo-discard-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12.5px;
+}
+
+.solo-discard-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 768px) {
+  .solo-play-actions {
+    width: 100%;
+  }
+
+  .solo-play-actions .btn {
+    flex: 1 1 0;
+  }
+}

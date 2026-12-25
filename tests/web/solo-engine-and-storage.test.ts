@@ -2,8 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { createMemoryStorage, type ClientSnapshot, type GameClient } from '@minesweeper/client-sdk';
 import { replayPlayerAtOffset } from '@minesweeper/core';
 import type { SoloRunRecord } from '@minesweeper/protocol';
-import { SoloGameSession, soloRunToStoredReplay } from '../../apps/web/src/solo/soloEngine';
-import { filterPersonalLeaderboard, SoloRunStore } from '../../apps/web/src/solo/soloStorage';
+import {
+  formatSavedRunClock,
+  SoloGameSession,
+  soloRunToStoredReplay,
+} from '../../apps/web/src/solo/soloEngine';
+import {
+  ACTIVE_SOLO_RUN_STORAGE_KEY,
+  filterPersonalLeaderboard,
+  SoloRunStore,
+} from '../../apps/web/src/solo/soloStorage';
 import {
   formatReplayOutcome,
   formatReplayStatFinal,
@@ -410,5 +418,96 @@ describe('Client-side Singleplayer engine & storage', () => {
     expect(mpHtml).toContain('replay-stats-desktop');
     expect(mpHtml).toContain('replay-stats-mobile');
     expect(mpHtml).toContain('>Mine</strong>');
+  });
+
+  it('persists active solo runs locally with pause/resume, clears on finish/new game, and drops corrupted storage safely', () => {
+    const storage = createMemoryStorage();
+    const store = new SoloRunStore(storage);
+
+    // Unstarted (awaiting first click) session returns null snapshot.
+    const blank = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+    });
+    expect(blank.toActiveSnapshot(1000)).toBeNull();
+
+    // Start a run via explicit seed, flag one mine cell at t=5200, pause at t=43500.
+    const s = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'persist-seed-42',
+    });
+    const mineIdx = s.mines[0]!;
+    const fx = mineIdx % 9;
+    const fy = Math.floor(mineIdx / 9);
+    expect(s.toggleFlag(fx, fy, 5200).changed).toBe(true);
+    s.reveal(s.board.startCell.x, s.board.startCell.y, 1000);
+    s.pauseTimer(43_500);
+
+    const saved = s.toActiveSnapshot(99_000, 123_456);
+    expect(saved).not.toBeNull();
+    expect(saved!.elapsedMs).toBe(38_300);
+    expect(saved!.timerStarted).toBe(true);
+    expect(saved!.flagged).toContain(mineIdx);
+    expect(formatSavedRunClock(42_500)).toBe('0:42');
+    expect(formatSavedRunClock(125_000)).toBe('2:05');
+
+    store.saveActiveRun(saved!);
+    expect(storage.getItem(ACTIVE_SOLO_RUN_STORAGE_KEY)).not.toBeNull();
+
+    const loaded = store.loadActiveRun();
+    expect(loaded).toEqual(saved);
+
+    // Restoring keeps timer paused at exact saved elapsedMs until resumed.
+    const restored = SoloGameSession.fromActiveSnapshot(loaded!, 200_000);
+    expect(restored.isTimerPaused()).toBe(true);
+    expect(restored.getElapsedMs(250_000)).toBe(38_300);
+    expect(restored.getRenderData(false, 250_000).cells[mineIdx]).toBe('flagged');
+
+    restored.resumeTimer(260_000);
+    expect(restored.isTimerPaused()).toBe(false);
+    expect(restored.getElapsedMs(261_500)).toBe(39_800);
+
+    // Finishing returns null snapshot.
+    solveAllSafe(restored, 262_000);
+    expect(restored.isFinished()).toBe(true);
+    expect(restored.toActiveSnapshot(265_000)).toBeNull();
+
+    // Corrupted JSON, outdated schema, and invalid indices are safely cleared.
+    storage.setItem(ACTIVE_SOLO_RUN_STORAGE_KEY, '{not-json');
+    expect(store.loadActiveRun()).toBeNull();
+    expect(storage.getItem(ACTIVE_SOLO_RUN_STORAGE_KEY)).toBeNull();
+
+    storage.setItem(ACTIVE_SOLO_RUN_STORAGE_KEY, JSON.stringify({ ...saved!, version: 99 }));
+    expect(store.loadActiveRun()).toBeNull();
+    expect(storage.getItem(ACTIVE_SOLO_RUN_STORAGE_KEY)).toBeNull();
+
+    storage.setItem(ACTIVE_SOLO_RUN_STORAGE_KEY, JSON.stringify({ ...saved!, mines: [999] }));
+    expect(store.loadActiveRun()).toBeNull();
+    expect(storage.getItem(ACTIVE_SOLO_RUN_STORAGE_KEY)).toBeNull();
+
+    // SoloViewController pauses & saves on destroy()/openMenu(), renders Resume + New Game, and clears on startRun().
+    store.saveActiveRun(saved!);
+    const soloCtrl = new SoloViewController(
+      { getSnapshot: () => makeSnap() } as GameClient,
+      store,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+    );
+    const menuHtml = soloCtrl.render(makeSnap());
+    expect(menuHtml).toContain('id="btn-solo-resume"');
+    expect(menuHtml).toContain('Resume · 0:38');
+    expect(menuHtml).toContain('id="btn-solo-play"');
+    expect(menuHtml).toContain('>New Game</button>');
+
+    soloCtrl.resumeSavedRun();
+    expect(soloCtrl.isPlaying()).toBe(true);
+    soloCtrl.destroy();
+    expect(store.loadActiveRun()?.runId).toBe(saved!.runId);
+
+    soloCtrl.startRun({ mode: 'classic', boardConfig: { width: 9, height: 9, mines: 10 } });
+    expect(store.loadActiveRun()).toBeNull();
   });
 });

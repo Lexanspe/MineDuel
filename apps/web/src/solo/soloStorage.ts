@@ -1,7 +1,125 @@
 import type { KeyValueStorage } from '@minesweeper/client-sdk';
-import type { BoardConfig, GameMode, SoloPresetId, SoloRunRecord } from '@minesweeper/protocol';
+import {
+  CUSTOM_BOARD_LIMITS,
+  type BoardConfig,
+  type GameMode,
+  type SoloPresetId,
+  type SoloRunRecord,
+} from '@minesweeper/protocol';
+import { ACTIVE_SOLO_RUN_VERSION, type SavedActiveSoloRun } from './soloEngine';
 
 const MAX_LOCAL_RUNS = 200;
+export const ACTIVE_SOLO_RUN_STORAGE_KEY = 'mineduel.solo.activeRun.v1';
+
+function isValidIndexArray(arr: unknown, totalCells: number): arr is number[] {
+  if (!Array.isArray(arr)) return false;
+  for (const v of arr) {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v >= totalCells) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseActiveSoloRun(raw: string | null): SavedActiveSoloRun | null {
+  if (!raw) return null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  if (obj.version !== ACTIVE_SOLO_RUN_VERSION) return null;
+  if (typeof obj.runId !== 'string' || !obj.runId.trim()) return null;
+  if (typeof obj.seed !== 'string' || !obj.seed.trim()) return null;
+  if (obj.mode !== 'no_guess' && obj.mode !== 'classic') return null;
+
+  const cfg = obj.boardConfig as Record<string, unknown> | undefined;
+  if (!cfg || typeof cfg !== 'object') return null;
+  const width = cfg.width;
+  const height = cfg.height;
+  const minesCount = cfg.mines;
+  if (
+    typeof width !== 'number' ||
+    !Number.isInteger(width) ||
+    width < CUSTOM_BOARD_LIMITS.minWidth ||
+    width > CUSTOM_BOARD_LIMITS.maxWidth ||
+    typeof height !== 'number' ||
+    !Number.isInteger(height) ||
+    height < CUSTOM_BOARD_LIMITS.minHeight ||
+    height > CUSTOM_BOARD_LIMITS.maxHeight
+  ) {
+    return null;
+  }
+  const totalCells = width * height;
+  const maxMines = totalCells - CUSTOM_BOARD_LIMITS.reservedStartSafeCells;
+  if (
+    typeof minesCount !== 'number' ||
+    !Number.isInteger(minesCount) ||
+    minesCount < CUSTOM_BOARD_LIMITS.minMines ||
+    minesCount > maxMines
+  ) {
+    return null;
+  }
+
+  const startCell = obj.startCell as Record<string, unknown> | undefined;
+  if (
+    !startCell ||
+    typeof startCell.x !== 'number' ||
+    !Number.isInteger(startCell.x) ||
+    startCell.x < 0 ||
+    startCell.x >= width ||
+    typeof startCell.y !== 'number' ||
+    !Number.isInteger(startCell.y) ||
+    startCell.y < 0 ||
+    startCell.y >= height
+  ) {
+    return null;
+  }
+
+  if (!isValidIndexArray(obj.mines, totalCells)) return null;
+  if (obj.mines.length !== minesCount) return null;
+  const mineSet = new Set(obj.mines);
+  if (mineSet.size !== minesCount) return null;
+
+  if (!isValidIndexArray(obj.revealed, totalCells)) return null;
+  if (!isValidIndexArray(obj.flagged, totalCells)) return null;
+  if (!isValidIndexArray(obj.explodedMines, totalCells)) return null;
+
+  // Ensure the saved board is genuinely unfinished.
+  const revealedSafe = new Set(obj.revealed.filter((idx) => !mineSet.has(idx)));
+  const totalSafe = totalCells - minesCount;
+  if (revealedSafe.size >= totalSafe) return null;
+  if (obj.mode === 'no_guess' && obj.explodedMines.length > 0) return null;
+
+  if (typeof obj.elapsedMs !== 'number' || !Number.isFinite(obj.elapsedMs) || obj.elapsedMs < 0) {
+    return null;
+  }
+  if (typeof obj.mistakeCount !== 'number' || !Number.isFinite(obj.mistakeCount) || obj.mistakeCount < 0) {
+    return null;
+  }
+  if (typeof obj.penaltyMs !== 'number' || !Number.isFinite(obj.penaltyMs) || obj.penaltyMs < 0) {
+    return null;
+  }
+  if (typeof obj.timerStarted !== 'boolean') return null;
+  if (!Array.isArray(obj.moves)) return null;
+
+  const clicks = obj.clicks as Record<string, unknown> | undefined;
+  if (
+    !clicks ||
+    typeof clicks.left !== 'number' || !Number.isFinite(clicks.left) || clicks.left < 0 ||
+    typeof clicks.right !== 'number' || !Number.isFinite(clicks.right) || clicks.right < 0 ||
+    typeof clicks.chord !== 'number' || !Number.isFinite(clicks.chord) || clicks.chord < 0 ||
+    typeof clicks.wasted !== 'number' || !Number.isFinite(clicks.wasted) || clicks.wasted < 0
+  ) {
+    return null;
+  }
+
+  return obj as unknown as SavedActiveSoloRun;
+}
 
 interface PendingSyncState {
   upsertIds: string[];
@@ -123,6 +241,38 @@ export class SoloRunStore {
 
   getRunById(scopeKey: string, runId: string): SoloRunRecord | null {
     return this.listRuns(scopeKey).find((r) => r.id === runId) ?? null;
+  }
+
+  saveActiveRun(snapshot: SavedActiveSoloRun): void {
+    try {
+      this.storage.setItem(ACTIVE_SOLO_RUN_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  loadActiveRun(): SavedActiveSoloRun | null {
+    let raw: string | null = null;
+    try {
+      raw = this.storage.getItem(ACTIVE_SOLO_RUN_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+    if (!raw) return null;
+    const parsed = parseActiveSoloRun(raw);
+    if (!parsed) {
+      this.clearActiveRun();
+      return null;
+    }
+    return parsed;
+  }
+
+  clearActiveRun(): void {
+    try {
+      this.storage.removeItem(ACTIVE_SOLO_RUN_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
   }
 
   async syncWithCloud(scopeKey: string, api: SoloCloudApi): Promise<SoloRunRecord[]> {

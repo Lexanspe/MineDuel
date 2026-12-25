@@ -648,6 +648,31 @@ const openSolo = (pushUrl = true): void => {
   soloView.openMenu();
 };
 
+const resumeSolo = (pushUrl = true): void => {
+  cancelSettingsExit();
+  const snap = client.getSnapshot();
+  if (snap.match && snap.match.matchEnded === null) {
+    confirmModal = 'leave_match';
+    renderConfirmModal(snap);
+    return;
+  }
+  if (snap.match && snap.match.matchEnded !== null) {
+    if (snap.room) client.leaveRoom();
+    client.clearMatchView();
+  } else if (snap.room) {
+    client.leaveRoom();
+  }
+  viewingReplay = false;
+  viewingProfile = false;
+  viewingSettings = false;
+  confirmModal = null;
+  viewingSolo = true;
+  if (pushUrl) window.history.pushState({}, '', '/solo');
+  if (!soloView.resumeSavedRun()) {
+    soloView.openMenu();
+  }
+};
+
 const finishCloseSettings = (restoreUrl: boolean): void => {
   viewingSettings = false;
   if (restoreUrl) {
@@ -1007,6 +1032,8 @@ const lobbyView = new LobbyViewController(
   () => openSolo(),
   getSoloBestSummary,
   () => selectTab('play'),
+  () => soloView.getSavedActiveRun(),
+  () => resumeSolo(),
 );
 const roomView = new RoomViewController(client, render, () => enableAnimations);
 const toggleUiTheme = (): void => {
