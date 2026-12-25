@@ -6773,6 +6773,9 @@ select {
 }
 
 .profile-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -6796,10 +6799,37 @@ select {
   color: var(--text-muted);
 }
 
+.profile-logout-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.profile-logout-btn:focus-visible {
+  outline: 1px solid var(--danger);
+  outline-offset: 2px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .profile-vis-badge:hover {
     border-color: var(--accent);
     background: rgba(129, 182, 76, 0.2);
+  }
+
+  .profile-logout-btn:hover {
+    border-color: rgba(202, 52, 49, 0.55);
+    background: rgba(202, 52, 49, 0.12);
+    color: #e67876;
   }
 }
 

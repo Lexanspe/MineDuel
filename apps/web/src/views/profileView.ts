@@ -45,6 +45,7 @@ export class ProfileViewController {
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
     private readonly onOpenAccountSettings?: () => void,
+    private readonly onLogout?: () => void,
   ) {}
 
   getTargetUsername(): string | null {
@@ -257,7 +258,7 @@ export class ProfileViewController {
     `;
   }
 
-  render(_snap: ClientSnapshot): string {
+  render(snap: ClientSnapshot): string {
     const enterCls = this.isAnimationsEnabled() ? ' view-enter' : '';
 
     if (this.isGuestPrompt) {
@@ -310,6 +311,10 @@ export class ProfileViewController {
         >${p.isProfilePublic ? 'Public' : 'Private'}</button>
       `
       : '';
+    const showLogout = Boolean(p.isOwner && snap.user && !snap.user.isGuest && this.onLogout);
+    const logoutBtn = showLogout
+      ? `<button type="button" class="profile-logout-btn" id="btn-profile-logout">Logout</button>`
+      : '';
 
     const identityStrip = `
       <div class="play-card profile-header-card">
@@ -325,7 +330,7 @@ export class ProfileViewController {
             <div class="muted mono" style="font-size:11.5px;margin-top:2px">Joined ${escapeHtml(formatJoinDate(p.createdAtMs))}</div>
           </div>
         </div>
-        ${visibilityBadge ? `<div class="profile-header-right">${visibilityBadge}</div>` : ''}
+        ${visibilityBadge || logoutBtn ? `<div class="profile-header-right">${visibilityBadge}${logoutBtn}</div>` : ''}
       </div>
     `;
 
@@ -383,6 +388,9 @@ export class ProfileViewController {
     root.querySelector('#btn-profile-register')?.addEventListener('click', () => this.onOpenAuth('register'));
     root.querySelector('#btn-profile-visibility-link')?.addEventListener('click', () => {
       this.onOpenAccountSettings?.();
+    });
+    root.querySelector('#btn-profile-logout')?.addEventListener('click', () => {
+      this.onLogout?.();
     });
 
     root.querySelectorAll<HTMLElement>('[data-scope]').forEach((btn) => {

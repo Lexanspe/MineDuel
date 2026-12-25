@@ -281,4 +281,76 @@ describe('ProfileViewController & Elo chart', () => {
     expect(htmlUnranked).not.toContain('profile-ranked-strip');
     expect(htmlUnranked).not.toContain('Peak ');
   });
+
+  it('shows the subtle Logout button only on the signed-in registered user own profile and invokes onLogout', () => {
+    let logoutCalls = 0;
+    const ctrl = new ProfileViewController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {
+        logoutCalls++;
+      },
+    );
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({ isOwner: true });
+
+    // Logged out: hidden even if profile payload says isOwner.
+    expect(ctrl.render(makeSnap())).not.toContain('id="btn-profile-logout"');
+
+    // Guest: hidden.
+    const guestSnap: ClientSnapshot = {
+      ...makeSnap(),
+      user: {
+        userId: 'u_g',
+        username: 'Guest-1',
+        isGuest: true,
+        createdAtMs: Date.UTC(2026, 0, 15),
+      },
+    };
+    expect(ctrl.render(guestSnap)).not.toContain('id="btn-profile-logout"');
+
+    // Signed-in registered owner: visible alongside Public/Private badge.
+    const ownerSnap: ClientSnapshot = {
+      ...makeSnap(),
+      user: {
+        userId: 'u_alice',
+        username: 'AlicePro',
+        isGuest: false,
+        noGuessElo: 1248,
+        classicElo: 1184,
+        isProfilePublic: true,
+        createdAtMs: Date.UTC(2026, 0, 15),
+      },
+    };
+    const ownerHtml = ctrl.render(ownerSnap);
+    expect(ownerHtml).toContain('id="btn-profile-visibility-link"');
+    expect(ownerHtml).toContain('id="btn-profile-logout"');
+
+    // Clicking Logout triggers the shared logout callback.
+    let clickHandler: (() => void) | null = null;
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#btn-profile-logout'
+          ? {
+              addEventListener: (name: string, fn: () => void) => {
+                if (name === 'click') clickHandler = fn;
+              },
+            }
+          : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+    ctrl.bind(fakeRoot);
+    expect(clickHandler).not.toBeNull();
+    clickHandler!();
+    expect(logoutCalls).toBe(1);
+
+    // Viewing another player's profile while signed in: hidden.
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({ isOwner: false });
+    expect(ctrl.render(ownerSnap)).not.toContain('id="btn-profile-logout"');
+  });
 });

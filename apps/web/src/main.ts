@@ -1088,6 +1088,11 @@ const authBar = new AuthBarController(
   () => router.pushOverlay('auth'),
   () => router.dismissOverlay('auth'),
 );
+const performLogout = (): void => {
+  client.logout();
+  handleLogout();
+};
+
 const settingsView = new SettingsViewController({
   sound: soundEngine,
   isAnimationsEnabled: () => enableAnimations,
@@ -1159,10 +1164,7 @@ const settingsView = new SettingsViewController({
       viewingProfile,
     });
   },
-  onLogout: () => {
-    client.logout();
-    handleLogout();
-  },
+  onLogout: performLogout,
   onOpenFeedback: () => feedbackModal.open(),
 });
 const getSoloBestSummary = (): string | null => {
@@ -1263,6 +1265,7 @@ const profileView = new ProfileViewController(
     settingsView.setActiveTab('account');
     openSettings(true);
   },
+  performLogout,
 );
 const soloView = new SoloViewController(
   client,
