@@ -1,5 +1,11 @@
 import type { Point, PublicCellState } from '@minesweeper/protocol';
-import type { BoardInputMode, UiTheme } from '../settings/preferences';
+import {
+  loadBoardColors,
+  normalizeHexColor,
+  type BoardColors,
+  type BoardInputMode,
+  type UiTheme,
+} from '../settings/preferences';
 import { BoardAnimationController, sampleMineSweepCell } from './boardAnimations';
 import {
   adjustCameraForViewportResize,
@@ -10,7 +16,9 @@ import {
   type CameraState,
   type ViewportBounds,
 } from './boardCamera';
+import { resolveBoardPalette, type ResolvedBoardPalette } from './boardColors';
 import {
+  computeWheelZoom,
   resolvePrimaryAction,
   resolveSecondaryAction,
   TOUCH_LONG_PRESS_MS,
@@ -215,17 +223,6 @@ export function insetIslandLoop(
   return result;
 }
 
-const DIGIT_COLORS: Record<number, string> = {
-  1: '#6aa6ff',
-  2: '#81b64c',
-  3: '#e85d5d',
-  4: '#9b87f5',
-  5: '#d97736',
-  6: '#36b5b0',
-  7: '#e4e7ec',
-  8: '#8c8a85',
-};
-
 export interface BoardRenderData {
   boardKey?: string;
   width: number;
@@ -251,6 +248,7 @@ export interface BoardRendererCallbacks {
   isInputEnabled?: () => boolean;
   isAnimationsEnabled?: () => boolean;
   getUiTheme?: () => UiTheme;
+  getBoardColors?: () => BoardColors;
 }
 
 export class BoardRenderer {
@@ -259,10 +257,12 @@ export class BoardRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly callbacks: BoardRendererCallbacks;
   private readonly interactive: boolean;
+  private readonly desktopCameraControls: boolean;
   private readonly maxWidthPx: number;
   private readonly maxHeightPx: number;
   private readonly anim: BoardAnimationController;
   private uiTheme: UiTheme = 'classic';
+  private boardColors: BoardColors;
 
   private cellSize = 28;
   private baseBoardW = 0;
@@ -287,6 +287,10 @@ export class BoardRenderer {
   private readonly touch = new BoardTouchController();
   private touchStartCell: Point | null = null;
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  private wheelRenderTimer: ReturnType<typeof setTimeout> | null = null;
+  private middlePanning = false;
+  private middlePanLastX = 0;
+  private middlePanLastY = 0;
   private resizeObserver: ResizeObserver | null = null;
   private lastObservedVpW = 0;
   private lastObservedVpH = 0;
@@ -295,6 +299,7 @@ export class BoardRenderer {
     canvas: HTMLCanvasElement,
     options: {
       interactive?: boolean;
+      desktopCameraControls?: boolean;
       maxWidthPx?: number;
       maxHeightPx?: number;
       callbacks?: BoardRendererCallbacks;
@@ -303,6 +308,7 @@ export class BoardRenderer {
   ) {
     this.canvas = canvas;
     this.interactive = options.interactive ?? true;
+    this.desktopCameraControls = this.interactive && Boolean(options.desktopCameraControls);
     this.viewportEl = this.interactive ? (canvas.parentElement ?? canvas) : canvas;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
@@ -312,6 +318,12 @@ export class BoardRenderer {
     this.callbacks = options.callbacks ?? {};
     this.anim = options.anim ?? new BoardAnimationController();
     this.uiTheme = this.callbacks.getUiTheme?.() ?? 'classic';
+    this.boardColors = this.callbacks.getBoardColors
+      ? {
+          unrevealed: normalizeHexColor(this.callbacks.getBoardColors().unrevealed),
+          revealed: normalizeHexColor(this.callbacks.getBoardColors().revealed),
+        }
+      : loadBoardColors();
 
     this.anim.setStyle(this.uiTheme);
     this.anim.setEnabled(this.callbacks.isAnimationsEnabled?.() ?? true);
@@ -324,6 +336,16 @@ export class BoardRenderer {
   setUiTheme(theme: UiTheme): void {
     this.uiTheme = theme;
     this.anim.setStyle(theme);
+    if (this.lastData) {
+      this.render(this.lastData);
+    }
+  }
+
+  setBoardColors(colors: BoardColors): void {
+    this.boardColors = {
+      unrevealed: normalizeHexColor(colors.unrevealed),
+      revealed: normalizeHexColor(colors.revealed),
+    };
     if (this.lastData) {
       this.render(this.lastData);
     }
@@ -403,12 +425,83 @@ export class BoardRenderer {
     ev.preventDefault();
   };
 
+  private clearWheelRenderTimer(): void {
+    if (this.wheelRenderTimer !== null) {
+      clearTimeout(this.wheelRenderTimer);
+      this.wheelRenderTimer = null;
+    }
+  }
+
+  private stopMiddlePan(): void {
+    if (!this.middlePanning) return;
+    this.middlePanning = false;
+    this.viewportEl.style.cursor = '';
+    this.canvas.style.cursor = this.isEnabled() ? 'pointer' : 'default';
+  }
+
   private onWheel = (ev: WheelEvent): void => {
     if (!this.interactive) return;
+    if (this.desktopCameraControls) {
+      if (!this.lastData || ev.deltaY === 0) return;
+      ev.preventDefault();
+      const prevZoom = this.camera.zoom;
+      const rect = this.viewportEl.getBoundingClientRect();
+      const focalX = ev.clientX - rect.left;
+      const focalY = ev.clientY - rect.top;
+      const nextZoom = computeWheelZoom(this.camera.zoom, ev.deltaY, ev.deltaMode);
+      this.camera = zoomCameraAtPoint(this.camera, nextZoom, focalX, focalY, this.getBounds());
+      this.applyCameraTransform();
+      if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
+        this.callbacks.onZoomChange?.(this.camera.zoom);
+        this.clearWheelRenderTimer();
+        this.wheelRenderTimer = setTimeout(() => {
+          this.wheelRenderTimer = null;
+          if (this.lastData && !this.touch.isMultiTouchGesture()) {
+            this.render(this.lastData);
+          }
+        }, 120);
+      }
+      return;
+    }
     if (this.camera.zoom <= 1.001 && !this.boardOverflowsViewport()) return;
     ev.preventDefault();
     this.camera = panCamera(this.camera, -ev.deltaX, -ev.deltaY, this.getBounds());
     this.applyCameraTransform();
+  };
+
+  private onViewportMouseDown = (ev: MouseEvent): void => {
+    if (ev.button !== 1 || !this.lastData) return;
+    ev.preventDefault();
+    this.middlePanning = true;
+    this.middlePanLastX = ev.clientX;
+    this.middlePanLastY = ev.clientY;
+    this.hoverCell = null;
+    this.viewportEl.style.cursor = 'grabbing';
+    this.canvas.style.cursor = 'grabbing';
+  };
+
+  private onViewportAuxClick = (ev: MouseEvent): void => {
+    if (ev.button === 1) {
+      ev.preventDefault();
+    }
+  };
+
+  private onWindowMouseMove = (ev: MouseEvent): void => {
+    if (!this.middlePanning) return;
+    if ((ev.buttons & 4) === 0) {
+      this.stopMiddlePan();
+      return;
+    }
+    const dx = ev.clientX - this.middlePanLastX;
+    const dy = ev.clientY - this.middlePanLastY;
+    this.middlePanLastX = ev.clientX;
+    this.middlePanLastY = ev.clientY;
+    this.camera = panCamera(this.camera, dx, dy, this.getBounds());
+    this.applyCameraTransform();
+  };
+
+  private onWindowBlur = (): void => {
+    this.stopMiddlePan();
   };
 
   private onWindowResize = (): void => {
@@ -436,6 +529,12 @@ export class BoardRenderer {
     this.viewportEl.addEventListener('gesturestart', this.onSafariGesture, { passive: false });
     this.viewportEl.addEventListener('gesturechange', this.onSafariGesture, { passive: false });
     this.viewportEl.addEventListener('wheel', this.onWheel, { passive: false });
+    if (this.desktopCameraControls) {
+      this.viewportEl.addEventListener('mousedown', this.onViewportMouseDown);
+      this.viewportEl.addEventListener('auxclick', this.onViewportAuxClick);
+      window.addEventListener('mousemove', this.onWindowMouseMove);
+      window.addEventListener('blur', this.onWindowBlur);
+    }
     window.addEventListener('mouseup', this.onWindowMouseUp);
     window.addEventListener('resize', this.onWindowResize);
     if (typeof ResizeObserver !== 'undefined') {
@@ -464,6 +563,8 @@ export class BoardRenderer {
 
   destroy(): void {
     this.clearLongPressTimer();
+    this.clearWheelRenderTimer();
+    this.stopMiddlePan();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (!this.interactive) return;
@@ -478,6 +579,12 @@ export class BoardRenderer {
     this.viewportEl.removeEventListener('gesturestart', this.onSafariGesture);
     this.viewportEl.removeEventListener('gesturechange', this.onSafariGesture);
     this.viewportEl.removeEventListener('wheel', this.onWheel);
+    if (this.desktopCameraControls) {
+      this.viewportEl.removeEventListener('mousedown', this.onViewportMouseDown);
+      this.viewportEl.removeEventListener('auxclick', this.onViewportAuxClick);
+      window.removeEventListener('mousemove', this.onWindowMouseMove);
+      window.removeEventListener('blur', this.onWindowBlur);
+    }
     window.removeEventListener('mouseup', this.onWindowMouseUp);
     window.removeEventListener('resize', this.onWindowResize);
   }
@@ -591,6 +698,7 @@ export class BoardRenderer {
   };
 
   private onMouseMove = (ev: MouseEvent): void => {
+    if (this.middlePanning) return;
     if (performance.now() - this.lastTouchAtMs < 600) return;
     if (!this.isEnabled()) {
       if (this.hoverCell || this.chordPreviewCenter) {
@@ -619,6 +727,10 @@ export class BoardRenderer {
   };
 
   private onWindowMouseUp = (ev: MouseEvent): void => {
+    if (this.desktopCameraControls && ev.button === 1 && this.middlePanning) {
+      this.stopMiddlePan();
+      return;
+    }
     if (performance.now() - this.lastTouchAtMs < 600) return;
     if (!this.lastData || !this.isEnabled()) {
       this.clearPlayInputState();
@@ -798,9 +910,10 @@ export class BoardRenderer {
     if (!enabled) {
       this.clearPlayInputState();
     }
-    this.canvas.style.cursor = enabled ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.middlePanning ? 'grabbing' : enabled ? 'pointer' : 'default';
 
     const isClean = this.uiTheme === 'clean';
+    const palette = resolveBoardPalette(this.uiTheme, this.boardColors);
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
     const availW = isNarrow
       ? this.viewportEl.clientWidth || Math.max(240, window.innerWidth - 18)
@@ -867,7 +980,7 @@ export class BoardRenderer {
     ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
     if (isClean) {
-      ctx.fillStyle = CLEAN_BOARD_BG;
+      ctx.fillStyle = palette.cleanBoardBg;
       ctx.fillRect(0, 0, cssW, cssH);
     }
 
@@ -895,6 +1008,7 @@ export class BoardRenderer {
       this.renderCleanBoard({
         ctx,
         data,
+        palette,
         s,
         cssW,
         cssH,
@@ -919,9 +1033,9 @@ export class BoardRenderer {
           const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
 
         if (state === 'revealed') {
-          ctx.fillStyle = '#22211e';
+          ctx.fillStyle = palette.classicRevealedBg;
           ctx.fillRect(px, py, s, s);
-          ctx.strokeStyle = '#2f2d2a';
+          ctx.strokeStyle = palette.classicRevealedStroke;
           ctx.lineWidth = 1;
           ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
 
@@ -933,7 +1047,7 @@ export class BoardRenderer {
 
           const v = data.values[idx] ?? 0;
           if (v > 0) {
-            ctx.fillStyle = DIGIT_COLORS[v] ?? '#f0f0ed';
+            ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
             if (cellAnim && cellAnim.type === 'reveal') {
               const scale = 0.84 + 0.16 * cellAnim.progress;
               ctx.save();
@@ -997,19 +1111,19 @@ export class BoardRenderer {
         } else {
           // Hidden or flagged
           if (inChordPreview) {
-            ctx.fillStyle = '#292724';
+            ctx.fillStyle = palette.classicChordBg;
             ctx.fillRect(px, py, s, s);
-            ctx.strokeStyle = '#3a3834';
+            ctx.strokeStyle = palette.classicChordStroke;
             ctx.lineWidth = 1;
             ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
           } else {
-            ctx.fillStyle = isHovered ? '#413e3a' : '#363430';
+            ctx.fillStyle = isHovered ? palette.classicHiddenHover : palette.classicHiddenBg;
             ctx.fillRect(px, py, s, s);
             // Crisp mechanical 1px edge highlight
-            ctx.fillStyle = '#494641';
+            ctx.fillStyle = palette.classicBevelLight;
             ctx.fillRect(px, py, s, 1);
             ctx.fillRect(px, py, 1, s);
-            ctx.fillStyle = '#252420';
+            ctx.fillStyle = palette.classicBevelDark;
             ctx.fillRect(px, py + s - 1, s, 1);
             ctx.fillRect(px + s - 1, py, 1, s);
           }
@@ -1021,10 +1135,10 @@ export class BoardRenderer {
               ctx.save();
               ctx.translate(px + s / 2, py + s / 2);
               ctx.scale(scale, scale);
-              this.drawFlag(ctx, -s / 2, -s / 2, s);
+              this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
               ctx.restore();
             } else {
-              this.drawFlag(ctx, px, py, s);
+              this.drawFlag(ctx, px, py, s, palette.classicFlagPole);
             }
           } else if (cellAnim && cellAnim.type === 'flag_remove') {
             const scale = 1 - 0.55 * cellAnim.progress;
@@ -1032,7 +1146,7 @@ export class BoardRenderer {
             ctx.globalAlpha = 0.85 * (1 - cellAnim.progress);
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(scale, scale);
-            this.drawFlag(ctx, -s / 2, -s / 2, s);
+            this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
             ctx.restore();
           }
 
@@ -1047,10 +1161,10 @@ export class BoardRenderer {
                 ctx.globalAlpha = overlayAlpha;
                 ctx.translate(px + s / 2, py + s / 2);
                 ctx.scale(scale, scale);
-                this.drawMine(ctx, -s / 2, -s / 2, s, '#cbd5e1');
+                this.drawMine(ctx, -s / 2, -s / 2, s, palette.unrevealedMineColor);
                 ctx.restore();
               } else {
-                this.drawMine(ctx, px, py, s, '#cbd5e1');
+                this.drawMine(ctx, px, py, s, palette.unrevealedMineColor);
               }
             }
           } else if (mineSet && !mineSet.has(idx) && state === 'flagged') {
@@ -1268,6 +1382,8 @@ export class BoardRenderer {
     data: BoardRenderData;
     targetState: PublicCellState;
     fillColor: string;
+    frameColor: string;
+    edgeTickColor: string;
     s: number;
     frameW: number;
     rOuter: number;
@@ -1280,6 +1396,8 @@ export class BoardRenderer {
       data,
       targetState,
       fillColor,
+      frameColor,
+      edgeTickColor,
       s,
       frameW,
       rOuter,
@@ -1293,7 +1411,7 @@ export class BoardRenderer {
     if (outerLoops.length === 0) return;
     const outerPixelLoops = outerLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
     this.traceRoundedPolygonPath(ctx, outerPixelLoops, rOuter, rConcaveOuter);
-    ctx.fillStyle = CLEAN_ISLAND_FRAME;
+    ctx.fillStyle = frameColor;
     ctx.fill('evenodd');
 
     // Step B: Concentric inner island fill with zero interior seams.
@@ -1342,7 +1460,7 @@ export class BoardRenderer {
       }
     }
     if (hasTicks) {
-      ctx.strokeStyle = CLEAN_EDGE_TICK;
+      ctx.strokeStyle = edgeTickColor;
       ctx.lineWidth = tickW;
       ctx.lineCap = 'round';
       ctx.stroke();
@@ -1352,6 +1470,7 @@ export class BoardRenderer {
   private renderCleanBoard(args: {
     ctx: CanvasRenderingContext2D;
     data: BoardRenderData;
+    palette: ResolvedBoardPalette;
     s: number;
     cssW: number;
     cssH: number;
@@ -1362,7 +1481,7 @@ export class BoardRenderer {
     mineSet: Set<number> | null;
     finish: ReturnType<BoardAnimationController['getRoundFinish']>;
   }): void {
-    const { ctx, data, s, cssW, cssH, enabled, nowMs, cp, mineSet, finish } = args;
+    const { ctx, data, palette, s, cssW, cssH, enabled, nowMs, cp, mineSet, finish } = args;
     const radius = Math.max(3, Math.min(6, s * 0.22));
     const frameW = Math.max(1.8, Math.min(3.5, s * 0.11));
     const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
@@ -1371,7 +1490,7 @@ export class BoardRenderer {
     const rInnerConcave = rConcaveOuter + frameW;
 
     // Layer 1: Single solid flat no-grid unrevealed slab matching corner outer radius.
-    ctx.fillStyle = CLEAN_HIDDEN_BG;
+    ctx.fillStyle = palette.cleanHiddenBg;
     this.drawRoundedRectPath(ctx, 0, 0, cssW, cssH, rOuter);
     ctx.fill();
 
@@ -1387,11 +1506,11 @@ export class BoardRenderer {
         const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
 
         if (inChordPreview) {
-          ctx.fillStyle = '#2c2a26';
+          ctx.fillStyle = palette.cleanChordBg;
           this.drawRoundedRectPath(ctx, px + 1, py + 1, s - 2, s - 2, Math.max(2, radius * 0.7));
           ctx.fill();
         } else if (isHovered) {
-          ctx.fillStyle = '#3e3c37';
+          ctx.fillStyle = palette.cleanHiddenHover;
           this.drawRoundedRectPath(ctx, px + 0.5, py + 0.5, s - 1, s - 1, Math.max(2, radius * 0.7));
           ctx.fill();
         }
@@ -1404,10 +1523,10 @@ export class BoardRenderer {
           ctx.globalAlpha = alpha;
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(tileScale, tileScale);
-          ctx.fillStyle = CLEAN_ISLAND_FRAME;
+          ctx.fillStyle = palette.cleanIslandFrame;
           this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
           ctx.fill();
-          ctx.fillStyle = CLEAN_FLAGGED_BG;
+          ctx.fillStyle = palette.cleanFlaggedBg;
           this.drawRoundedRectPath(
             ctx,
             -s / 2 + frameW,
@@ -1417,7 +1536,7 @@ export class BoardRenderer {
             rInnerConvex,
           );
           ctx.fill();
-          this.drawFlag(ctx, -s / 2, -s / 2, s);
+          this.drawFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagPole);
           ctx.restore();
         }
 
@@ -1432,10 +1551,10 @@ export class BoardRenderer {
               ctx.globalAlpha = overlayAlpha;
               ctx.translate(px + s / 2, py + s / 2);
               ctx.scale(scale, scale);
-              this.drawMine(ctx, -s / 2, -s / 2, s, '#cbd5e1');
+              this.drawMine(ctx, -s / 2, -s / 2, s, palette.unrevealedMineColor);
               ctx.restore();
             } else {
-              this.drawMine(ctx, px, py, s, '#cbd5e1');
+              this.drawMine(ctx, px, py, s, palette.unrevealedMineColor);
             }
           }
         }
@@ -1447,7 +1566,9 @@ export class BoardRenderer {
       ctx,
       data,
       targetState: 'revealed',
-      fillColor: CLEAN_REVEALED_BG,
+      fillColor: palette.cleanRevealedBg,
+      frameColor: palette.cleanIslandFrame,
+      edgeTickColor: palette.cleanEdgeTick,
       s,
       frameW,
       rOuter,
@@ -1467,7 +1588,7 @@ export class BoardRenderer {
 
         if (cellAnim && cellAnim.type === 'reveal') {
           if (cellAnim.waiting) {
-            ctx.fillStyle = CLEAN_HIDDEN_BG;
+            ctx.fillStyle = palette.cleanHiddenBg;
             ctx.fillRect(px, py, s, s);
             continue;
           }
@@ -1476,7 +1597,7 @@ export class BoardRenderer {
           if (backdropAlpha > 0.01) {
             ctx.save();
             ctx.globalAlpha = backdropAlpha;
-            ctx.fillStyle = CLEAN_HIDDEN_BG;
+            ctx.fillStyle = palette.cleanHiddenBg;
             ctx.fillRect(px, py, s, s);
             ctx.restore();
           }
@@ -1485,7 +1606,7 @@ export class BoardRenderer {
           const coreSize = s * coreScale;
           const coreX = px + (s - coreSize) / 2;
           const coreY = py + (s - coreSize) / 2;
-          ctx.fillStyle = CLEAN_REVEALED_BG;
+          ctx.fillStyle = palette.cleanRevealedBg;
           this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, rInnerConvex * coreScale);
           ctx.fill();
 
@@ -1498,7 +1619,7 @@ export class BoardRenderer {
 
         const v = data.values[idx] ?? 0;
         if (v > 0) {
-          ctx.fillStyle = DIGIT_COLORS[v] ?? '#f0f0ed';
+          ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
           if (cellAnim && cellAnim.type === 'reveal') {
             if (cellAnim.raw <= 0.18) continue;
             const numT = Math.min(1, (cellAnim.raw - 0.18) / 0.82);
@@ -1524,7 +1645,9 @@ export class BoardRenderer {
       ctx,
       data,
       targetState: 'flagged',
-      fillColor: CLEAN_FLAGGED_BG,
+      fillColor: palette.cleanFlaggedBg,
+      frameColor: palette.cleanIslandFrame,
+      edgeTickColor: palette.cleanEdgeTick,
       s,
       frameW,
       rOuter,
@@ -1548,7 +1671,7 @@ export class BoardRenderer {
           if (maskAlpha > 0.01) {
             ctx.save();
             ctx.globalAlpha = maskAlpha;
-            ctx.fillStyle = CLEAN_HIDDEN_BG;
+            ctx.fillStyle = palette.cleanHiddenBg;
             ctx.fillRect(px, py, s, s);
             ctx.restore();
           }
@@ -1568,10 +1691,10 @@ export class BoardRenderer {
             ctx.globalAlpha = tileOverlayAlpha;
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(tileScale, tileScale);
-            ctx.fillStyle = CLEAN_ISLAND_FRAME;
+            ctx.fillStyle = palette.cleanIslandFrame;
             this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
             ctx.fill();
-            ctx.fillStyle = CLEAN_FLAGGED_BG;
+            ctx.fillStyle = palette.cleanFlaggedBg;
             this.drawRoundedRectPath(
               ctx,
               -s / 2 + frameW,
@@ -1587,10 +1710,10 @@ export class BoardRenderer {
           ctx.save();
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(flagScale, flagScale);
-          this.drawFlag(ctx, -s / 2, -s / 2, s);
+          this.drawFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagPole);
           ctx.restore();
         } else {
-          this.drawFlag(ctx, px, py, s);
+          this.drawFlag(ctx, px, py, s, palette.cleanFlagPole);
         }
 
         if (mineSet && !mineSet.has(idx)) {
@@ -1670,9 +1793,15 @@ export class BoardRenderer {
     }
   }
 
-  private drawFlag(ctx: CanvasRenderingContext2D, px: number, py: number, s: number): void {
+  private drawFlag(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    s: number,
+    poleColor = '#f0f0ed',
+  ): void {
     const cx = px + s * 0.44;
-    ctx.strokeStyle = '#f0f0ed';
+    ctx.strokeStyle = poleColor;
     ctx.lineWidth = Math.max(1.5, s * 0.07);
     ctx.beginPath();
     ctx.moveTo(cx, py + s * 0.22);

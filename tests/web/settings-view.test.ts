@@ -3,9 +3,11 @@ import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
 import {
+  SETTINGS_PREVIEW_BOARD,
   SOUND_PREVIEW_ITEMS,
   SettingsViewController,
 } from '../../apps/web/src/views/settingsView';
+import type { BoardColors } from '../../apps/web/src/settings/preferences';
 
 function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']>> | null): ClientSnapshot {
   return {
@@ -44,13 +46,14 @@ function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']
 
 function makeController(
   sound: SoundEngine,
-  opts?: { anim?: boolean; chord?: boolean; uiTheme?: 'classic' | 'clean' },
+  opts?: { anim?: boolean; chord?: boolean; uiTheme?: 'classic' | 'clean'; boardColors?: BoardColors },
 ) {
   return new SettingsViewController({
     sound,
     isAnimationsEnabled: () => opts?.anim ?? true,
     getLeftClickChord: () => opts?.chord ?? true,
     ...(opts?.uiTheme ? { getUiTheme: () => opts.uiTheme! } : {}),
+    ...(opts?.boardColors ? { getBoardColors: () => opts.boardColors! } : {}),
     onChangeSoundPreset: () => {},
     onChangeSoundVolume: () => {},
     onToggleAnimations: () => {},
@@ -93,6 +96,31 @@ describe('SettingsViewController', () => {
     expect(cleanHtml).toMatch(/id="btn-settings-theme-classic"[^>]*aria-pressed="false"/);
     expect(cleanHtml).toMatch(/id="btn-settings-theme-clean"[^>]*aria-pressed="true"/);
     expect(cleanHtml).toContain('rounded island contours');
+
+    expect(html).toContain('id="settings-board-preview"');
+    expect(html).toContain('id="settings-color-unrevealed"');
+    expect(html).toContain('id="settings-color-revealed"');
+    expect(html).toMatch(/id="btn-settings-reset-unrevealed"[^>]*disabled/);
+    expect(html).toMatch(/id="btn-settings-reset-revealed"[^>]*disabled/);
+
+    const customColorHtml = makeController(sound, {
+      uiTheme: 'clean',
+      boardColors: { unrevealed: '#455a64', revealed: '#f4f1ea' },
+    }).render(makeSnapshot());
+    expect(customColorHtml).toContain('value="#455a64"');
+    expect(customColorHtml).toContain('value="#f4f1ea"');
+    expect(customColorHtml).not.toMatch(/id="btn-settings-reset-unrevealed"[^>]*disabled/);
+    expect(customColorHtml).not.toMatch(/id="btn-settings-reset-revealed"[^>]*disabled/);
+
+    expect(SETTINGS_PREVIEW_BOARD.width).toBe(4);
+    expect(SETTINGS_PREVIEW_BOARD.height).toBe(4);
+    expect(SETTINGS_PREVIEW_BOARD.cells).toHaveLength(16);
+    expect(SETTINGS_PREVIEW_BOARD.cells).toContain('hidden');
+    expect(SETTINGS_PREVIEW_BOARD.cells).toContain('revealed');
+    expect(SETTINGS_PREVIEW_BOARD.cells).toContain('flagged');
+    expect(Array.from(SETTINGS_PREVIEW_BOARD.values)).toEqual(
+      expect.arrayContaining([0, 1, 2, 3]),
+    );
 
     expect(html).toContain('id="btn-settings-anim"');
     expect(html).toContain('aria-pressed="true"');

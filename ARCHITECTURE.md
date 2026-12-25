@@ -71,8 +71,8 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
 - `styles.css` — single flat design-system stylesheet, variables, shared minimal active-game chrome across both `classic` and `clean` themes, animations, and responsive/mobile rules.
 - `adapters/browserTransport.ts` — browser `WebSocket` and `localStorage` adapters for `GameClient`.
 - `audio/soundEngine.ts`, `presets.ts`, `types.ts` — procedural Web Audio API sound engine with cooldown gating and presets (`off`, `mat_tok`, `thock`, `soft_drop`, `muted_retro`).
-- `canvas/boardRenderer.ts`, `boardCamera.ts`, `boardInput.ts`, `boardTouch.ts`, `boardAnimations.ts` — Canvas 2D board renderer supporting `classic` (tiled board, subtle micro-animations) and `clean` (seamless no-grid unrevealed slab, merged dark-framed islands, concentric convex/concave rounded corners, diagonal concave corner fillets, subtle outer-border highlight ticks, and tactile reveal/flag/wave animations), plus pan/zoom camera, input mapping, and touch tap/long-press/pinch handling.
-- `settings/preferences.ts` — `localStorage` helpers for sound preset/volume, animations, input mode, left-click chord, and client-side `uiTheme: 'classic' | 'clean'` (default `'classic'`, key `ms_comp_ui_theme`).
+- `canvas/boardRenderer.ts`, `boardCamera.ts`, `boardColors.ts`, `boardInput.ts`, `boardTouch.ts`, `boardAnimations.ts` — Canvas 2D board renderer supporting `classic` (tiled board, subtle micro-animations) and `clean` (seamless no-grid unrevealed slab, merged dark-framed islands, concentric convex/concave rounded corners, diagonal concave corner fillets, subtle outer-border highlight ticks, and tactile reveal/flag/wave animations), custom unrevealed/revealed color palettes with automatic luminance-based high-contrast number derivation (`boardColors.ts`), pan/zoom camera (plus optional Solo-only `desktopCameraControls` for wheel cursor-zoom and middle-click drag pan), input mapping, and touch tap/long-press/pinch handling.
+- `settings/preferences.ts` — `localStorage` helpers for sound preset/volume, animations, input mode, left-click chord, client-side `uiTheme: 'classic' | 'clean'` (default `'classic'`, key `ms_comp_ui_theme`), and custom board colors (`ms_comp_board_color_unrevealed`, `ms_comp_board_color_revealed`).
 - `solo/soloEngine.ts`, `soloStorage.ts` — client-side `@minesweeper/core` runner plus local + registered-user cloud sync (`ms_comp_solo_*`).
 - `views/`:
   - `authBar.ts` — top bar (brand button, subtle online count indicator, `Live` pill, profile/guest/auth buttons, `Settings` toggle) and Sign In / Register modal.
@@ -81,11 +81,11 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
   - `roomView.ts` — Private Room lobby with room-code badge, one-click Copy button (with `execCommand` fallback), share link, player slots, and host-only live settings.
   - `matchView.ts` — live 1v1 match layout with shared minimal play header (exit, mines + timer, opponent indicator, quick board-style & settings icons), countdown/intro/chase/outcome banners, Canvas board, centered floating `Reveal / Flag` pill, mobile Details drawer, result & Elo deltas (classic DOM IDs preserved).
   - `progressCard.ts` — opponent/self progress stats cards and status badge formatters.
-  - `soloView.ts` — Solo menu, personal bests table, and local play screen with shared minimal play header (back, restart, mines + timer, quick board-style & settings icons) and centered floating `Reveal / Flag` pill.
+  - `soloView.ts` — Solo menu, personal bests table, and local play screen with shared minimal play header (back, restart, mines + timer, quick board-style & settings icons), centered floating `Reveal / Flag` pill, and PC camera controls (mouse wheel cursor-zoom and middle-click drag pan).
   - `replayView.ts` — playback controls (play/pause, speed, scrubber), reconstructed side-by-side boards, and "Play Seed" handoff.
   - `profileView.ts` — public/private player profile, scope toggle, stats cards, and filtered match history.
   - `eloChart.ts` — flat SVG Elo history line chart.
-  - `settingsView.ts` — sound presets/volume/previews, board style (`classic` / `clean`), animations toggle, left-click chord toggle, profile visibility toggle, and Logout.
+  - `settingsView.ts` — sound presets/volume/previews, board style (`classic` / `clean`), customizable unrevealed/revealed board colors with Reset controls and a live 4×4 preview canvas, animations toggle, left-click chord toggle, profile visibility toggle, and Logout.
   - `animUtils.ts` — lightweight DOM micro-animation helpers (`triggerAnimClass`, `flashTextIfChanged`).
   - `format.ts` — time, queue clock, mode, reason, and HTML escaping helpers.
 
@@ -195,8 +195,8 @@ Run from the repo root:
 ### Working State
 - **Production Web & Server**: Push-to-`main` deploys cleanly via `.github/workflows/deploy.yml` (GCP `e2-micro` VM metadata SSH key secrets + PM2 restart).
 - **Android APK Wrapper**: Isolated Capacitor 7 WebView wrapper under `mobile/` with manual `.github/workflows/build-apk.yml` workflow producing `app-debug.apk` from the `APP_URL` repository secret.
-- **Shared Minimal Active-Game Chrome**: Compact single-row top play header, full-bleed `#262522` stage/viewport, and centered floating `Reveal / Flag` pill shared across both `classic` and `clean`.
-- **Clean Board Style & Animations**: Seamless no-grid `#35332f` unrevealed slab, merged `#22211e` revealed and `#54514b` flagged islands with `#1a1917` dark outer frames, concentric convex/concave rounded corners, diagonal concave corner fillets (zero diamond gap), subtle `#4a4741` centered outer-border highlight ticks, and tactile reveal/flag/wave animations (`animationsEnabled` respected).
+- **Shared Minimal Active-Game Chrome**: Compact single-row top play header, full-bleed `#262522` stage/viewport, and centered floating `Reveal / Flag` pill shared across both `classic` and `clean` (Solo also enables PC wheel cursor-zoom and middle-click drag pan).
+- **Clean Board Style, Custom Colors & Live Preview**: Seamless no-grid `#35332f` unrevealed slab (customizable), merged `#22211e` revealed (customizable) and `#54514b` flagged islands with `#1a1917` dark outer frames, concentric convex/concave rounded corners, diagonal concave corner fillets (zero diamond gap), subtle `#4a4741` centered outer-border highlight ticks, tactile reveal/flag/wave animations (`animationsEnabled` respected), automatic high-contrast digit polarity via `boardColors.ts`, and a live 4×4 preview canvas in Settings.
 
 ### Optional Next Steps
 - Run a visual & touch QA pass on desktop browsers and inside the Android Capacitor WebView (`app-debug.apk`) across `classic` and `clean` themes (especially diagonal clusters, concave corners, chord waves, and `Reveal / Flag` pill spacing).

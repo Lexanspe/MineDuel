@@ -51,7 +51,16 @@ export function isTouchDrag(dx: number, dy: number, threshold = TOUCH_DRAG_THRES
 
 export function clampZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return 1;
-  return Math.max(BOARD_MIN_ZOOM, Math.min(BOARD_MAX_ZOOM, Math.round(zoom * 100) / 100));
+  return Math.max(BOARD_MIN_ZOOM, Math.min(BOARD_MAX_ZOOM, Math.round(zoom * 1000) / 1000));
+}
+
+export function computeWheelZoom(currentZoom: number, deltaY: number, deltaMode = 0): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return clampZoom(currentZoom);
+  const normalizedDelta =
+    deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 240 : deltaY;
+  const clampedDelta = Math.max(-180, Math.min(180, normalizedDelta));
+  const next = clampZoom(currentZoom) * Math.exp(-clampedDelta * 0.0018);
+  return clampZoom(next);
 }
 
 export function computePinchZoom(startZoom: number, startDist: number, currentDist: number): number {

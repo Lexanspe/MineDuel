@@ -7,7 +7,11 @@ import {
 import type { GameClient } from '@minesweeper/client-sdk';
 import type { BoardConfig, GameMode, PublicCellState, StoredReplay } from '@minesweeper/protocol';
 import { BoardRenderer } from '../canvas/boardRenderer';
-import type { UiTheme } from '../settings/preferences';
+import {
+  DEFAULT_BOARD_COLORS,
+  type BoardColors,
+  type UiTheme,
+} from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel, reasonLabel } from './format';
 
@@ -32,11 +36,19 @@ export class ReplayViewController {
     private readonly isAnimationsEnabled: () => boolean,
     private readonly onReplaySeed?: (opts: { mode: GameMode; boardConfig: BoardConfig; seed: string }) => void,
     private readonly getUiTheme?: () => UiTheme,
+    private readonly getBoardColors?: () => BoardColors,
   ) {}
 
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
     for (const r of this.renderers) {
       r.setUiTheme(theme);
+    }
+    this.paintBoards(root);
+  }
+
+  setBoardColors(colors: BoardColors, root: HTMLElement): void {
+    for (const r of this.renderers) {
+      r.setBoardColors(colors);
     }
     this.paintBoards(root);
   }
@@ -118,6 +130,7 @@ export class ReplayViewController {
           callbacks: {
             isAnimationsEnabled: () => this.playing && this.isAnimationsEnabled(),
             getUiTheme: () => this.getUiTheme?.() ?? 'classic',
+            getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
           },
         });
       }

@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PublicCellState } from '@minesweeper/protocol';
 import {
+  getContrastRatio,
+  getRelativeLuminance,
+  isLightColor,
+  LIGHT_BG_DIGIT_COLORS,
+  resolveBoardPalette,
+} from '../../apps/web/src/canvas/boardColors';
+import {
   BoardRenderer,
   CLEAN_BOARD_BG,
   CLEAN_EDGE_TICK,
@@ -16,9 +23,13 @@ import {
   traceIslandLoops,
 } from '../../apps/web/src/canvas/boardRenderer';
 import {
+  DEFAULT_BOARD_COLORS,
   DEFAULT_UI_THEME,
   isUiTheme,
+  loadBoardColors,
   loadUiTheme,
+  normalizeHexColor,
+  saveBoardColors,
   saveUiTheme,
 } from '../../apps/web/src/settings/preferences';
 import { SoloRunStore } from '../../apps/web/src/solo/soloStorage';
@@ -671,5 +682,252 @@ describe('Clean UI & board theme', () => {
     expect(soloHtml).toContain('class="mode-icon-svg"');
     expect(soloHtml).toContain('id="solo-btn-mode-reveal"');
     expect(soloHtml).toContain('id="solo-btn-mode-flag"');
+  });
+
+  it('persists custom board colors, normalizes hex values, and removes cleared keys', () => {
+    const fakeWin = createMemoryWindow();
+    vi.stubGlobal('window', fakeWin);
+
+    expect(DEFAULT_BOARD_COLORS).toEqual({ unrevealed: null, revealed: null });
+    expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+    expect(normalizeHexColor('#AABBCC')).toBe('#aabbcc');
+    expect(normalizeHexColor('  #123456 ')).toBe('#123456');
+    expect(normalizeHexColor('#fff')).toBeNull();
+    expect(normalizeHexColor('not-a-hex')).toBeNull();
+
+    saveBoardColors({ unrevealed: '#4A5568', revealed: '#F4F1EA' });
+    expect(loadBoardColors()).toEqual({ unrevealed: '#4a5568', revealed: '#f4f1ea' });
+
+    fakeWin.localStorage.setItem('ms_comp_board_color_unrevealed', 'bad-value');
+    expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: '#f4f1ea' });
+
+    saveBoardColors({ unrevealed: null, revealed: null });
+    expect(fakeWin.store.has('ms_comp_board_color_unrevealed')).toBe(false);
+    expect(fakeWin.store.has('ms_comp_board_color_revealed')).toBe(false);
+  });
+
+  it('derives high-contrast digit and flag polarity from custom color luminance', () => {
+    expect(getRelativeLuminance('#000000')).toBeCloseTo(0, 4);
+    expect(getRelativeLuminance('#ffffff')).toBeCloseTo(1, 4);
+    expect(isLightColor('#22211e')).toBe(false);
+    expect(isLightColor('#f4f1ea')).toBe(true);
+
+    const lightPalette = resolveBoardPalette('clean', {
+      unrevealed: '#e2e8f0',
+      revealed: '#f4f1ea',
+    });
+    expect(lightPalette.isLightRevealed).toBe(true);
+    expect(lightPalette.isLightUnrevealed).toBe(true);
+    expect(lightPalette.contrastText).toBe('#141413');
+    expect(lightPalette.digitColors[1]).toBe(LIGHT_BG_DIGIT_COLORS[1]);
+    expect(lightPalette.classicFlagPole).toBe('#1c1b19');
+    expect(lightPalette.cleanHiddenBg).toBe('#e2e8f0');
+    expect(lightPalette.cleanRevealedBg).toBe('#f4f1ea');
+    for (let d = 1; d <= 8; d++) {
+      expect(getContrastRatio(lightPalette.digitColors[d]!, '#f4f1ea')).toBeGreaterThanOrEqual(3);
+    }
+
+    // Saturated custom revealed color falls back to high-contrast ink for clashing digits.
+    const redPalette = resolveBoardPalette('classic', {
+      unrevealed: '#333333',
+      revealed: '#cc3333',
+    });
+    for (let d = 1; d <= 8; d++) {
+      expect(getContrastRatio(redPalette.digitColors[d]!, '#cc3333')).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('applies custom board colors immediately in both classic and clean modes via setBoardColors()', () => {
+    const { canvas, fills, pathFills, texts } = createMockCanvas();
+    const renderer = new BoardRenderer(canvas, {
+      interactive: false,
+      callbacks: {
+        isAnimationsEnabled: () => false,
+        getUiTheme: () => 'clean',
+        getBoardColors: () => ({ unrevealed: '#455a64', revealed: '#f4f1ea' }),
+      },
+    });
+    const cells: PublicCellState[] = [
+      'revealed', 'hidden',
+      'flagged', 'revealed',
+    ];
+    const values = new Int8Array([1, -1, -1, 2]);
+
+    renderer.render({
+      boardKey: 'custom-color-clean',
+      width: 2,
+      height: 2,
+      cells,
+      values,
+      nowMs: 1000,
+    });
+    expect(pathFills.some((f) => f.style === '#455a64')).toBe(true);
+    expect(pathFills.some((f) => f.style === '#f4f1ea' && f.rule === 'evenodd')).toBe(true);
+    expect(texts.find((t) => t.text === '1')?.style).toBe(LIGHT_BG_DIGIT_COLORS[1]);
+
+    // Switching to classic preserves custom colors and updates immediately.
+    fills.length = 0;
+    pathFills.length = 0;
+    texts.length = 0;
+    renderer.setUiTheme('classic');
+    expect(fills.some((f) => f.style === '#455a64')).toBe(true);
+    expect(fills.some((f) => f.style === '#f4f1ea')).toBe(true);
+    expect(texts.find((t) => t.text === '2')?.style).toBe(LIGHT_BG_DIGIT_COLORS[2]);
+
+    // setBoardColors re-renders immediately and is not overwritten by subsequent render().
+    fills.length = 0;
+    renderer.setBoardColors({ unrevealed: '#1e3a5f', revealed: '#102030' });
+    expect(fills.some((f) => f.style === '#1e3a5f')).toBe(true);
+    expect(fills.some((f) => f.style === '#102030')).toBe(true);
+    fills.length = 0;
+    renderer.render({
+      boardKey: 'custom-color-clean',
+      width: 2,
+      height: 2,
+      cells,
+      values,
+      nowMs: 1050,
+    });
+    expect(fills.some((f) => f.style === '#1e3a5f')).toBe(true);
+    expect(fills.some((f) => f.style === '#102030')).toBe(true);
+  });
+
+  it('scopes wheel zoom toward cursor and middle-click drag pan to desktopCameraControls and cleans up', () => {
+    vi.useFakeTimers();
+    try {
+      const makeEventTarget = () => {
+        const listeners = new Map<string, Set<EventListener>>();
+        return {
+          listeners,
+          addEventListener: vi.fn((type: string, cb: EventListener) => {
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type)!.add(cb);
+          }),
+          removeEventListener: vi.fn((type: string, cb: EventListener) => {
+            listeners.get(type)?.delete(cb);
+          }),
+          dispatch(type: string, ev: Record<string, unknown>) {
+            for (const cb of listeners.get(type) ?? []) {
+              cb(ev as unknown as Event);
+            }
+          },
+          listenerCount(type: string) {
+            return listeners.get(type)?.size ?? 0;
+          },
+        };
+      };
+
+      const fakeWin = makeEventTarget();
+      vi.stubGlobal('window', {
+        ...fakeWin,
+        devicePixelRatio: 1,
+        innerWidth: 1024,
+        innerHeight: 768,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      });
+
+      const { canvas } = createMockCanvas();
+      const viewport = makeEventTarget();
+      const canvasTarget = makeEventTarget();
+      Object.assign(viewport, {
+        clientWidth: 400,
+        clientHeight: 400,
+        style: {} as Record<string, string>,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      });
+      Object.assign(canvas, {
+        parentElement: viewport,
+        addEventListener: canvasTarget.addEventListener,
+        removeEventListener: canvasTarget.removeEventListener,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 144, height: 144 }),
+      });
+
+      const onZoomChange = vi.fn();
+      const soloRenderer = new BoardRenderer(canvas, {
+        interactive: true,
+        desktopCameraControls: true,
+        callbacks: { onZoomChange, isInputEnabled: () => true },
+      });
+      soloRenderer.render({
+        boardKey: 'solo-cam-test',
+        width: 4,
+        height: 4,
+        cells: new Array(16).fill('hidden'),
+        values: new Int8Array(16).fill(-1),
+        nowMs: 0,
+      });
+
+      expect(viewport.listenerCount('mousedown')).toBe(1);
+      expect(viewport.listenerCount('auxclick')).toBe(1);
+      expect(fakeWin.listenerCount('mousemove')).toBe(1);
+      expect(fakeWin.listenerCount('blur')).toBe(1);
+
+      const wheelPrevent = vi.fn();
+      viewport.dispatch('wheel', {
+        deltaY: -120,
+        deltaX: 0,
+        deltaMode: 0,
+        clientX: 220,
+        clientY: 180,
+        preventDefault: wheelPrevent,
+      });
+      expect(wheelPrevent).toHaveBeenCalledTimes(1);
+      expect(soloRenderer.getZoom()).toBeGreaterThan(1);
+      expect(onZoomChange).toHaveBeenCalledWith(soloRenderer.getZoom());
+
+      // Middle-click mousedown and auxclick prevent default auto-scroll and pan via window mousemove.
+      const transformBeforePan = canvas.style.transform;
+      const downPrevent = vi.fn();
+      const auxPrevent = vi.fn();
+      viewport.dispatch('mousedown', { button: 1, clientX: 100, clientY: 100, preventDefault: downPrevent });
+      viewport.dispatch('auxclick', { button: 1, preventDefault: auxPrevent });
+      expect(downPrevent).toHaveBeenCalledTimes(1);
+      expect(auxPrevent).toHaveBeenCalledTimes(1);
+      expect(canvas.style.cursor).toBe('grabbing');
+
+      fakeWin.dispatch('mousemove', { buttons: 4, clientX: 130, clientY: 120 });
+      expect(canvas.style.transform).not.toBe(transformBeforePan);
+
+      fakeWin.dispatch('mouseup', { button: 1, clientX: 130, clientY: 120 });
+      expect(canvas.style.cursor).toBe('pointer');
+
+      soloRenderer.destroy();
+      expect(viewport.listenerCount('mousedown')).toBe(0);
+      expect(viewport.listenerCount('auxclick')).toBe(0);
+      expect(fakeWin.listenerCount('mousemove')).toBe(0);
+      expect(fakeWin.listenerCount('blur')).toBe(0);
+
+      // Without desktopCameraControls (multiplayer), wheel at 100% does not zoom and middle-click is ignored.
+      const mpZoomSpy = vi.fn();
+      const mpRenderer = new BoardRenderer(canvas, {
+        interactive: true,
+        callbacks: { onZoomChange: mpZoomSpy, isInputEnabled: () => true },
+      });
+      mpRenderer.render({
+        boardKey: 'mp-cam-test',
+        width: 4,
+        height: 4,
+        cells: new Array(16).fill('hidden'),
+        values: new Int8Array(16).fill(-1),
+        nowMs: 0,
+      });
+      expect(viewport.listenerCount('mousedown')).toBe(0);
+      expect(viewport.listenerCount('auxclick')).toBe(0);
+      const mpWheelPrevent = vi.fn();
+      viewport.dispatch('wheel', {
+        deltaY: -120,
+        deltaX: 0,
+        deltaMode: 0,
+        clientX: 200,
+        clientY: 200,
+        preventDefault: mpWheelPrevent,
+      });
+      expect(mpWheelPrevent).not.toHaveBeenCalled();
+      expect(mpRenderer.getZoom()).toBe(1);
+      expect(mpZoomSpy).not.toHaveBeenCalled();
+      mpRenderer.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

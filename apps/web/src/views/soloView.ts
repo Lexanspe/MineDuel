@@ -13,9 +13,11 @@ import { BoardAnimationController } from '../canvas/boardAnimations';
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
+  DEFAULT_BOARD_COLORS,
   loadInputMode,
   loadLeftClickChord,
   saveInputMode,
+  type BoardColors,
   type BoardInputMode,
   type UiTheme,
 } from '../settings/preferences';
@@ -91,6 +93,7 @@ export class SoloViewController {
     private readonly getUiTheme?: () => UiTheme,
     private readonly onOpenSettings?: () => void,
     private readonly onToggleUiTheme?: () => void,
+    private readonly getBoardColors?: () => BoardColors,
   ) {
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
   }
@@ -114,6 +117,11 @@ export class SoloViewController {
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
     this.syncThemeToggleButton(root, theme);
     this.renderer?.setUiTheme(theme);
+    this.paintFrame(root);
+  }
+
+  setBoardColors(colors: BoardColors, root: HTMLElement): void {
+    this.renderer?.setBoardColors(colors);
     this.paintFrame(root);
   }
 
@@ -312,6 +320,7 @@ export class SoloViewController {
     this.boundCanvas = canvas;
     this.renderer = new BoardRenderer(canvas, {
       interactive: true,
+      desktopCameraControls: true,
       maxWidthPx: 880,
       maxHeightPx: 560,
       anim: this.boardAnim,
@@ -364,6 +373,7 @@ export class SoloViewController {
         isInputEnabled: () => Boolean(this.session && !this.session.isFinished()),
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
         getUiTheme: () => this.getUiTheme?.() ?? 'classic',
+        getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
       },
     });
   }

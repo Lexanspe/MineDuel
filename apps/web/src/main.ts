@@ -4,15 +4,18 @@ import { createBrowserSocket, createBrowserStorage } from './adapters/browserTra
 import { SoundEngine } from './audio/soundEngine';
 import {
   loadAnimationsEnabled,
+  loadBoardColors,
   loadLeftClickChord,
   loadSoundPreset,
   loadSoundVolume,
   loadUiTheme,
   saveAnimationsEnabled,
+  saveBoardColors,
   saveLeftClickChord,
   saveSoundPreset,
   saveSoundVolume,
   saveUiTheme,
+  type BoardColors,
   type UiTheme,
 } from './settings/preferences';
 import './styles.css';
@@ -97,6 +100,7 @@ let modalExitTimer: ReturnType<typeof setTimeout> | null = null;
 let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
 let uiTheme: UiTheme = loadUiTheme();
+let boardColors: BoardColors = loadBoardColors();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -233,6 +237,22 @@ const setUiTheme = (nextTheme: UiTheme): void => {
   }
 };
 
+const setBoardColors = (nextColors: BoardColors): void => {
+  boardColors = {
+    unrevealed: nextColors.unrevealed,
+    revealed: nextColors.revealed,
+  };
+  saveBoardColors(boardColors);
+
+  if (lastRenderedView === 'replay') {
+    replayView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'solo') {
+    soloView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  }
+};
+
 const triggerMainEnter = (): void => {
   if (!enableAnimations) {
     mainSlot.classList.remove('view-enter');
@@ -316,6 +336,7 @@ const render = (): void => {
     if (lastRenderedView === 'room') roomView.destroy();
     if (lastRenderedView === 'profile') profileView.destroy();
     if (lastRenderedView === 'solo') soloView.destroy();
+    if (lastRenderedView === 'settings') settingsView.destroy();
     lastRenderedView = activeView;
     lastLobbyKey = '';
     if (activeView !== 'match') lastMatchId = null;
@@ -716,6 +737,7 @@ const settingsView = new SettingsViewController({
   isAnimationsEnabled: () => enableAnimations,
   getLeftClickChord: () => leftClickChord,
   getUiTheme: () => uiTheme,
+  getBoardColors: () => boardColors,
   onChangeSoundPreset: (preset) => {
     saveSoundPreset(preset);
     soundEngine.setPreset(preset);
@@ -737,6 +759,7 @@ const settingsView = new SettingsViewController({
     }
   },
   onChangeUiTheme: (theme) => setUiTheme(theme),
+  onChangeBoardColors: (colors) => setBoardColors(colors),
   onToggleAnimations: toggleAnimations,
   onToggleLeftClickChord: () => applyLocalLeftClickChord(!leftClickChord, true),
   onToggleProfileVisibility: () => {
@@ -855,6 +878,7 @@ const soloView = new SoloViewController(
   () => uiTheme,
   () => openSettings(),
   toggleUiTheme,
+  () => boardColors,
 );
 const replayView = new ReplayViewController(
   client,
@@ -877,6 +901,7 @@ const replayView = new ReplayViewController(
     });
   },
   () => uiTheme,
+  () => boardColors,
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {

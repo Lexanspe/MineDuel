@@ -5,6 +5,7 @@ import {
   BOARD_MIN_ZOOM,
   clampZoom,
   computePinchZoom,
+  computeWheelZoom,
   isTouchDrag,
   resolvePrimaryAction,
   resolveSecondaryAction,
@@ -58,6 +59,25 @@ describe('boardInput Reveal/Flag swap and touch helpers', () => {
     expect(computePinchZoom(1, 100, 20)).toBe(1);
     expect(computePinchZoom(1.5, 100, 50)).toBe(1);
     expect(computePinchZoom(1.25, 0, 100)).toBe(1.25);
+  });
+
+  it('computes smooth clamped wheel zoom with deltaMode normalization', () => {
+    expect(computeWheelZoom(1, -100)).toBeGreaterThan(1);
+    expect(computeWheelZoom(1, -100)).toBeLessThan(BOARD_MAX_ZOOM);
+    expect(computeWheelZoom(2, 100)).toBeLessThan(2);
+    expect(computeWheelZoom(2, 100)).toBeGreaterThanOrEqual(BOARD_MIN_ZOOM);
+
+    // Line mode (deltaMode=1) and page mode (deltaMode=2) normalize properly.
+    const lineZoom = computeWheelZoom(1, -3, 1);
+    expect(lineZoom).toBeGreaterThan(1);
+    const pageZoom = computeWheelZoom(1, -1, 2);
+    expect(pageZoom).toBeGreaterThan(lineZoom);
+
+    // Clamp strictly to [1, 3.5] and ignore 0 / non-finite deltas.
+    expect(computeWheelZoom(BOARD_MAX_ZOOM, -500)).toBe(BOARD_MAX_ZOOM);
+    expect(computeWheelZoom(BOARD_MIN_ZOOM, 500)).toBe(BOARD_MIN_ZOOM);
+    expect(computeWheelZoom(1.5, 0)).toBe(1.5);
+    expect(computeWheelZoom(1.5, Number.NaN)).toBe(1.5);
   });
 
   it('tracks long-press ring cue progress, expiry, and disable suppression', () => {

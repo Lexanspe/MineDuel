@@ -2,9 +2,41 @@ import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { SOUND_PRESET_OPTIONS, SOUND_PRESETS } from '../audio/presets';
 import type { SoundEngine } from '../audio/soundEngine';
 import type { GameplaySoundEvent, SoundPresetId, SoundRecipeKey } from '../audio/types';
-import type { UiTheme } from '../settings/preferences';
+import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
+import {
+  DEFAULT_BOARD_COLORS,
+  getDefaultBoardColors,
+  normalizeHexColor,
+  type BoardColors,
+  type UiTheme,
+} from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
+
+/**
+ * Representative 4×4 board state for the live Settings preview:
+ * Row 0: [R:1] [R:2] [ F ] [ F ]
+ * Row 1: [R:1] [ F ] [R:3] [ H ]
+ * Row 2: [R:1] [R:1] [R:1] [ H ]
+ * Row 3: [R:0] [R:0] [ H ] [ H ]
+ */
+export const SETTINGS_PREVIEW_BOARD: BoardRenderData = {
+  boardKey: 'settings-preview-4x4',
+  width: 4,
+  height: 4,
+  cells: [
+    'revealed', 'revealed', 'flagged', 'flagged',
+    'revealed', 'flagged', 'revealed', 'hidden',
+    'revealed', 'revealed', 'revealed', 'hidden',
+    'revealed', 'revealed', 'hidden', 'hidden',
+  ],
+  values: new Int8Array([
+    1, 2, -1, -1,
+    1, -1, 3, -1,
+    1, 1, 1, -1,
+    0, 0, -1, -1,
+  ]),
+};
 
 export interface SoundPreviewItem {
   readonly key: SoundRecipeKey;
@@ -48,9 +80,11 @@ export interface SettingsViewOptions {
   readonly isAnimationsEnabled: () => boolean;
   readonly getLeftClickChord: () => boolean;
   readonly getUiTheme?: () => UiTheme;
+  readonly getBoardColors?: () => BoardColors;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
   readonly onChangeSoundVolume: (volume: number, commit: boolean) => void;
   readonly onChangeUiTheme?: (theme: UiTheme) => void;
+  readonly onChangeBoardColors?: (colors: BoardColors) => void;
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
@@ -62,8 +96,50 @@ export interface SettingsViewOptions {
 export class SettingsViewController {
   private visibilityBusy = false;
   private visibilityError = '';
+  private previewRenderer: BoardRenderer | null = null;
+  private previewCanvas: HTMLCanvasElement | null = null;
 
   constructor(private readonly opts: SettingsViewOptions) {}
+
+  destroy(): void {
+    this.previewRenderer?.destroy();
+    this.previewRenderer = null;
+    this.previewCanvas = null;
+  }
+
+  private getBoardColors(): BoardColors {
+    return this.opts.getBoardColors?.() ?? DEFAULT_BOARD_COLORS;
+  }
+
+  private paintPreview(root: HTMLElement): void {
+    const canvas = root.querySelector('#settings-board-preview') as HTMLCanvasElement | null;
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
+    const colors = this.getBoardColors();
+    if (this.previewCanvas !== canvas || !this.previewRenderer) {
+      this.previewRenderer?.destroy();
+      this.previewCanvas = canvas;
+      try {
+        this.previewRenderer = new BoardRenderer(canvas, {
+          interactive: false,
+          maxWidthPx: 144,
+          maxHeightPx: 144,
+          callbacks: {
+            isAnimationsEnabled: () => false,
+            getUiTheme: () => this.opts.getUiTheme?.() ?? 'classic',
+            getBoardColors: () => this.getBoardColors(),
+          },
+        });
+      } catch {
+        this.previewRenderer = null;
+        this.previewCanvas = null;
+        return;
+      }
+    }
+    this.previewRenderer.setUiTheme(uiTheme);
+    this.previewRenderer.setBoardColors(colors);
+    this.previewRenderer.render(SETTINGS_PREVIEW_BOARD);
+  }
 
   setVisibilityBusy(busy: boolean, error = ''): void {
     this.visibilityBusy = busy;
@@ -155,6 +231,12 @@ export class SettingsViewController {
     const animOn = this.opts.isAnimationsEnabled();
     const chordOn = this.opts.getLeftClickChord();
     const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
+    const boardColors = this.getBoardColors();
+    const defaultColors = getDefaultBoardColors(uiTheme);
+    const effectiveUnrevealed = normalizeHexColor(boardColors.unrevealed) ?? defaultColors.unrevealed;
+    const effectiveRevealed = normalizeHexColor(boardColors.revealed) ?? defaultColors.revealed;
+    const hasCustomUnrevealed = normalizeHexColor(boardColors.unrevealed) !== null;
+    const hasCustomRevealed = normalizeHexColor(boardColors.revealed) !== null;
     const previewDisabled = this.isPreviewDisabled(preset, volume);
     const badge = this.getSyncBadge(snap);
 
@@ -246,6 +328,60 @@ export class SettingsViewController {
               <p class="muted settings-preset-desc" id="settings-theme-desc">${escapeHtml(this.getThemeDescription(uiTheme))}</p>
             </div>
 
+            <div class="profile-filter-group">
+              <div class="profile-filter-label mono">Board Colors</div>
+              <div class="settings-colors-layout">
+                <div class="settings-preview-box">
+                  <canvas id="settings-board-preview" width="144" height="144" aria-label="Live 4x4 board preview"></canvas>
+                </div>
+                <div class="settings-color-controls">
+                  <div class="settings-color-row">
+                    <div class="settings-color-meta">
+                      <label class="settings-color-label" for="settings-color-unrevealed">Unrevealed Cell</label>
+                      <span class="mono muted settings-color-hex" id="settings-color-unrevealed-hex">${escapeHtml(effectiveUnrevealed)}</span>
+                    </div>
+                    <div class="settings-color-actions">
+                      <input
+                        type="color"
+                        class="settings-color-input"
+                        id="settings-color-unrevealed"
+                        value="${escapeHtml(effectiveUnrevealed)}"
+                        aria-label="Unrevealed cell color"
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        id="btn-settings-reset-unrevealed"
+                        ${hasCustomUnrevealed ? '' : 'disabled'}
+                      >Reset</button>
+                    </div>
+                  </div>
+                  <div class="settings-color-row">
+                    <div class="settings-color-meta">
+                      <label class="settings-color-label" for="settings-color-revealed">Revealed Cell</label>
+                      <span class="mono muted settings-color-hex" id="settings-color-revealed-hex">${escapeHtml(effectiveRevealed)}</span>
+                    </div>
+                    <div class="settings-color-actions">
+                      <input
+                        type="color"
+                        class="settings-color-input"
+                        id="settings-color-revealed"
+                        value="${escapeHtml(effectiveRevealed)}"
+                        aria-label="Revealed cell color"
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        id="btn-settings-reset-revealed"
+                        ${hasCustomRevealed ? '' : 'disabled'}
+                      >Reset</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p class="muted settings-preset-desc">Number contrast adjusts automatically for light or dark revealed cells. Saved locally on this device.</p>
+            </div>
+
             <div class="settings-toggle-list">
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
@@ -303,6 +439,12 @@ export class SettingsViewController {
     const animOn = this.opts.isAnimationsEnabled();
     const chordOn = this.opts.getLeftClickChord();
     const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
+    const boardColors = this.getBoardColors();
+    const defaultColors = getDefaultBoardColors(uiTheme);
+    const customUnrevealed = normalizeHexColor(boardColors.unrevealed);
+    const customRevealed = normalizeHexColor(boardColors.revealed);
+    const effectiveUnrevealed = customUnrevealed ?? defaultColors.unrevealed;
+    const effectiveRevealed = customRevealed ?? defaultColors.revealed;
     const previewDisabled = this.isPreviewDisabled(preset, volume);
     const badge = this.getSyncBadge(snap);
 
@@ -331,6 +473,26 @@ export class SettingsViewController {
     });
     const themeDescEl = root.querySelector('#settings-theme-desc');
     if (themeDescEl) themeDescEl.textContent = this.getThemeDescription(uiTheme);
+
+    const unrevInput = root.querySelector('#settings-color-unrevealed') as HTMLInputElement | null;
+    if (unrevInput && (customUnrevealed === null || typeof document === 'undefined' || document.activeElement !== unrevInput)) {
+      unrevInput.value = effectiveUnrevealed;
+    }
+    const unrevHex = root.querySelector('#settings-color-unrevealed-hex');
+    if (unrevHex) unrevHex.textContent = effectiveUnrevealed;
+    const unrevReset = root.querySelector('#btn-settings-reset-unrevealed') as HTMLButtonElement | null;
+    if (unrevReset) unrevReset.disabled = customUnrevealed === null;
+
+    const revInput = root.querySelector('#settings-color-revealed') as HTMLInputElement | null;
+    if (revInput && (customRevealed === null || typeof document === 'undefined' || document.activeElement !== revInput)) {
+      revInput.value = effectiveRevealed;
+    }
+    const revHex = root.querySelector('#settings-color-revealed-hex');
+    if (revHex) revHex.textContent = effectiveRevealed;
+    const revReset = root.querySelector('#btn-settings-reset-revealed') as HTMLButtonElement | null;
+    if (revReset) revReset.disabled = customRevealed === null;
+
+    this.paintPreview(root);
 
     const slider = root.querySelector('#settings-sound-volume') as HTMLInputElement | null;
     if (slider) {
@@ -403,6 +565,40 @@ export class SettingsViewController {
         this.opts.onChangeUiTheme?.(next);
       });
     });
+
+    const emitColorChange = (target: 'unrevealed' | 'revealed', value: string | null) => {
+      const current = this.getBoardColors();
+      const normalized = value === null ? null : normalizeHexColor(value);
+      this.opts.onChangeBoardColors?.({
+        unrevealed: target === 'unrevealed' ? normalized : normalizeHexColor(current.unrevealed),
+        revealed: target === 'revealed' ? normalized : normalizeHexColor(current.revealed),
+      });
+    };
+
+    const unrevInput = root.querySelector('#settings-color-unrevealed') as HTMLInputElement | null;
+    const onUnrevInput = () => {
+      if (!unrevInput) return;
+      emitColorChange('unrevealed', unrevInput.value);
+    };
+    unrevInput?.addEventListener('input', onUnrevInput);
+    unrevInput?.addEventListener('change', onUnrevInput);
+
+    const revInput = root.querySelector('#settings-color-revealed') as HTMLInputElement | null;
+    const onRevInput = () => {
+      if (!revInput) return;
+      emitColorChange('revealed', revInput.value);
+    };
+    revInput?.addEventListener('input', onRevInput);
+    revInput?.addEventListener('change', onRevInput);
+
+    root.querySelector('#btn-settings-reset-unrevealed')?.addEventListener('click', () => {
+      emitColorChange('unrevealed', null);
+    });
+    root.querySelector('#btn-settings-reset-revealed')?.addEventListener('click', () => {
+      emitColorChange('revealed', null);
+    });
+
+    this.paintPreview(root);
 
     const slider = root.querySelector('#settings-sound-volume') as HTMLInputElement | null;
     slider?.addEventListener('input', () => {

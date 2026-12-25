@@ -8,11 +8,81 @@ const SOUND_PRESET_STORAGE_KEY = 'ms_comp_sound_preset';
 const SOUND_VOLUME_STORAGE_KEY = 'ms_comp_sound_volume';
 const LEFT_CHORD_STORAGE_KEY = 'ms_comp_left_chord';
 const UI_THEME_STORAGE_KEY = 'ms_comp_ui_theme';
+const BOARD_COLOR_UNREVEALED_STORAGE_KEY = 'ms_comp_board_color_unrevealed';
+const BOARD_COLOR_REVEALED_STORAGE_KEY = 'ms_comp_board_color_revealed';
 
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
 
+export interface BoardColors {
+  readonly unrevealed: string | null;
+  readonly revealed: string | null;
+}
+
 export const DEFAULT_UI_THEME: UiTheme = 'classic';
+export const DEFAULT_BOARD_COLORS: BoardColors = {
+  unrevealed: null,
+  revealed: null,
+};
+
+export const CLASSIC_DEFAULT_UNREVEALED_COLOR = '#363430';
+export const CLASSIC_DEFAULT_REVEALED_COLOR = '#22211e';
+export const CLEAN_DEFAULT_UNREVEALED_COLOR = '#35332f';
+export const CLEAN_DEFAULT_REVEALED_COLOR = '#22211e';
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function normalizeHexColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+export function getDefaultBoardColors(theme: UiTheme): {
+  readonly unrevealed: string;
+  readonly revealed: string;
+} {
+  return theme === 'clean'
+    ? {
+        unrevealed: CLEAN_DEFAULT_UNREVEALED_COLOR,
+        revealed: CLEAN_DEFAULT_REVEALED_COLOR,
+      }
+    : {
+        unrevealed: CLASSIC_DEFAULT_UNREVEALED_COLOR,
+        revealed: CLASSIC_DEFAULT_REVEALED_COLOR,
+      };
+}
+
+export function loadBoardColors(): BoardColors {
+  try {
+    return {
+      unrevealed: normalizeHexColor(window.localStorage.getItem(BOARD_COLOR_UNREVEALED_STORAGE_KEY)),
+      revealed: normalizeHexColor(window.localStorage.getItem(BOARD_COLOR_REVEALED_STORAGE_KEY)),
+    };
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_BOARD_COLORS;
+}
+
+export function saveBoardColors(colors: BoardColors): void {
+  const unrevealed = normalizeHexColor(colors.unrevealed);
+  const revealed = normalizeHexColor(colors.revealed);
+  try {
+    if (unrevealed) {
+      window.localStorage.setItem(BOARD_COLOR_UNREVEALED_STORAGE_KEY, unrevealed);
+    } else {
+      window.localStorage.removeItem(BOARD_COLOR_UNREVEALED_STORAGE_KEY);
+    }
+    if (revealed) {
+      window.localStorage.setItem(BOARD_COLOR_REVEALED_STORAGE_KEY, revealed);
+    } else {
+      window.localStorage.removeItem(BOARD_COLOR_REVEALED_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
 
 export function isUiTheme(value: unknown): value is UiTheme {
   return value === 'classic' || value === 'clean';

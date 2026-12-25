@@ -3940,6 +3940,98 @@ select {
   line-height: 1.4;
 }
 
+.settings-colors-layout {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.settings-preview-box {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+#settings-board-preview {
+  display: block;
+}
+
+.settings-color-controls {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-inset);
+}
+
+.settings-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.settings-color-row + .settings-color-row {
+  border-top: 1px solid var(--border);
+}
+
+.settings-color-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-color-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-color-hex {
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.settings-color-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.settings-color-input {
+  width: 36px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.settings-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.settings-color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 2px;
+}
+
+.settings-color-input::-moz-color-swatch {
+  border: none;
+  border-radius: 2px;
+}
+
 .settings-volume-row {
   display: flex;
   align-items: center;
@@ -4079,6 +4171,13 @@ select {
   .settings-toggle-row {
     align-items: flex-start;
     flex-wrap: wrap;
+  }
+  .settings-colors-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .settings-preview-box {
+    align-self: flex-start;
   }
 }
 
