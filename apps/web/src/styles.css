@@ -1613,6 +1613,12 @@ select {
   cursor: pointer;
 }
 
+.board-canvas.is-readonly {
+  cursor: default;
+  pointer-events: none;
+  touch-action: pan-y;
+}
+
 .board-viewport .board-canvas {
   position: absolute;
   top: 0;
@@ -7017,6 +7023,27 @@ select {
 
 .replay-boards.is-single-focus {
   grid-template-columns: 1fr;
+}
+
+.replay-board-stage {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--bg);
+  border-radius: var(--radius);
+  padding: 6px;
+  touch-action: pan-y;
+  overscroll-behavior: auto;
+}
+
+.replay-board-stage .board-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto !important;
+  margin: 0 auto;
 }
 
 .replay-board-col[hidden] {

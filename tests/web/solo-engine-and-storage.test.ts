@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createMemoryStorage, type ClientSnapshot, type GameClient } from '@minesweeper/client-sdk';
 import { replayPlayerAtOffset } from '@minesweeper/core';
 import type { SoloRunRecord } from '@minesweeper/protocol';
+import { BoardRenderer } from '../../apps/web/src/canvas/boardRenderer';
 import {
   formatSavedRunClock,
   SoloGameSession,
@@ -509,5 +510,108 @@ describe('Client-side Singleplayer engine & storage', () => {
 
     soloCtrl.startRun({ mode: 'classic', boardConfig: { width: 9, height: 9, mines: 10 } });
     expect(store.loadActiveRun()).toBeNull();
+  });
+
+  it('renders Replay boards as strictly non-interactive fixed views inside .replay-board-stage', () => {
+    const s = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'readonly-replay-seed',
+    });
+    solveAllSafe(s, 1000);
+    const soloReplay = soloRunToStoredReplay(s.toRunRecord(1000), 'Alice');
+    const replayCtrl = new ReplayViewController({} as GameClient, () => {}, () => {}, () => false);
+    replayCtrl.loadLocalReplay(soloReplay);
+
+    const soloHtml = replayCtrl.render();
+    expect(soloHtml).toContain('class="replay-board-stage"');
+    expect(soloHtml).not.toContain('class="board-stage"');
+    expect(soloHtml).toContain('replay-boards is-single-focus');
+
+    const mpReplay = {
+      ...soloReplay,
+      players: [
+        { userId: 'u_a', username: 'Alice', isGuest: false, connected: true },
+        { userId: 'u_b', username: 'Bob', isGuest: false, connected: true },
+      ],
+      stats: [
+        { ...soloReplay.stats[0]!, userId: 'u_a', username: 'Alice' },
+        { ...soloReplay.stats[0]!, userId: 'u_b', username: 'Bob' },
+      ],
+    };
+    replayCtrl.loadLocalReplay(mpReplay);
+    const mpHtml = replayCtrl.render();
+    expect(mpHtml).toContain('class="replay-board-stage"');
+    expect(mpHtml).not.toContain('class="board-stage"');
+    expect(mpHtml).not.toContain('replay-boards is-single-focus');
+
+    const noop = () => {};
+    const addedClasses: string[] = [];
+    let canvasListenerCalls = 0;
+    let parentListenerCalls = 0;
+    const style = {
+      width: '300px',
+      height: '300px',
+      cursor: 'pointer',
+      pointerEvents: '',
+      touchAction: '',
+    };
+    const fakeCtx = new Proxy(
+      {
+        measureText: () => ({ width: 10 }),
+        createLinearGradient: () => ({ addColorStop: noop }),
+      },
+      {
+        get(target, prop) {
+          if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+          return noop;
+        },
+        set() {
+          return true;
+        },
+      },
+    );
+    const fakeParent = {
+      clientWidth: 360,
+      clientHeight: 360,
+      addEventListener: () => {
+        parentListenerCalls++;
+      },
+      removeEventListener: noop,
+    };
+    const fakeCanvas = {
+      width: 300,
+      height: 300,
+      style,
+      parentElement: fakeParent,
+      classList: {
+        add: (cls: string) => addedClasses.push(cls),
+        remove: noop,
+        toggle: () => false,
+      },
+      addEventListener: () => {
+        canvasListenerCalls++;
+      },
+      removeEventListener: noop,
+      getContext: () => fakeCtx,
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = new BoardRenderer(fakeCanvas, {
+      interactive: false,
+      maxWidthPx: 540,
+      maxHeightPx: 420,
+      callbacks: { isAnimationsEnabled: () => false },
+    });
+    expect(addedClasses).toContain('board-canvas');
+    expect(addedClasses).toContain('is-readonly');
+    expect(style.cursor).toBe('default');
+    expect(style.pointerEvents).toBe('none');
+    expect(style.touchAction).toBe('pan-y');
+    expect(canvasListenerCalls).toBe(0);
+    expect(parentListenerCalls).toBe(0);
+
+    renderer.setZoom(2);
+    expect(renderer.getZoom()).toBe(1);
+    renderer.destroy();
   });
 });

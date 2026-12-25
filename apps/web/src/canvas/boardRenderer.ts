@@ -403,6 +403,11 @@ export class BoardRenderer {
     this.canvas.classList.add('board-canvas');
     if (this.interactive) {
       this.bindEvents();
+    } else {
+      this.canvas.classList.add('is-readonly');
+      this.canvas.style.cursor = 'default';
+      this.canvas.style.pointerEvents = 'none';
+      this.canvas.style.touchAction = 'pan-y';
     }
   }
 
@@ -498,6 +503,7 @@ export class BoardRenderer {
   }
 
   setZoom(nextZoom: number, options?: { center?: boolean }): void {
+    if (!this.interactive) return;
     this.cancelCameraAnimation();
     const prevZoom = this.camera.zoom;
     const bounds = this.getBounds();
@@ -1407,8 +1413,8 @@ export class BoardRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const cp = this.chordPreviewCenter;
-    const activeHover = this.hoverCell ?? this.touchHoverCell;
+    const cp = this.interactive ? this.chordPreviewCenter : null;
+    const activeHover = this.interactive ? (this.hoverCell ?? this.touchHoverCell) : null;
 
     if (isClean) {
       this.renderCleanBoard({

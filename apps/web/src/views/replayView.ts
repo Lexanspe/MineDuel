@@ -551,7 +551,7 @@ export class ReplayViewController {
             </div>
           </div>
           ${focusSwitcherHtml}
-          <div class="replay-boards${this.boardFocus !== 'both' ? ' is-single-focus' : ''}">
+          <div class="replay-boards${this.boardFocus !== 'both' || r.players.length === 1 ? ' is-single-focus' : ''}">
             ${r.players
               .map(
                 (p, i) => `
@@ -560,7 +560,7 @@ export class ReplayViewController {
                     <strong>${escapeHtml(p.username)}</strong>
                     <span class="muted mono" style="font-size:11.5px" id="replay-meta-${i}"></span>
                   </div>
-                  <div class="board-stage" style="min-height:240px">
+                  <div class="replay-board-stage">
                     <canvas id="replay-canvas-${i}"></canvas>
                   </div>
                 </div>
