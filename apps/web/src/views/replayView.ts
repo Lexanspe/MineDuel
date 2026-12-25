@@ -73,6 +73,33 @@ export function formatReplayStatFinal(s: PlayerRoundStats): {
   return { label: formatTimeMs(s.finalTimeMs, 2), isDnf: false };
 }
 
+export function resolveSeriesTabDot(
+  cached: StoredReplay | undefined,
+  idx: number,
+  primaryPlayerId?: string,
+): { dotCls: string; title: string } {
+  if (!cached) {
+    return { dotCls: 'is-unknown', title: `Game ${idx + 1}` };
+  }
+  if (cached.winnerUserId === null) {
+    return { dotCls: 'is-draw', title: `Game ${idx + 1}: Draw` };
+  }
+  const p0Id = primaryPlayerId ?? cached.players[0]?.userId;
+  const winnerPlayer = cached.players.find((p) => p.userId === cached.winnerUserId);
+  if (p0Id && cached.winnerUserId === p0Id) {
+    return {
+      dotCls: 'is-p0',
+      title: `Game ${idx + 1}: ${winnerPlayer?.username ?? 'Player 1'} won`,
+    };
+  }
+  return {
+    dotCls: 'is-p1',
+    title: `Game ${idx + 1}: ${winnerPlayer?.username ?? 'Player 2'} won`,
+  };
+}
+
+const INSPECT_ZOOM_STEP = 1.35;
+
 export class ReplayViewController {
   private replay: StoredReplay | null = null;
   private board: MineBoard | null = null;
@@ -89,11 +116,17 @@ export class ReplayViewController {
   private seriesReplayIds: string[] = [];
   private activeSeriesIndex = 0;
   private readonly seriesCache = new Map<string, StoredReplay>();
+  private readonly seriesInflight = new Map<string, Promise<StoredReplay>>();
+  private seriesLoadToken = 0;
+  private boundRoot: HTMLElement | null = null;
   private loadSeq = 0;
   private detailsOpen = false;
   private copiedSeed = false;
   private copySeedTimer: ReturnType<typeof setTimeout> | null = null;
   private boardFocus: 'both' | number = 'both';
+  private inspectPlayerIdx: number | null = null;
+  private inspectRenderer: BoardRenderer | null = null;
+  private inspectKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -115,6 +148,7 @@ export class ReplayViewController {
     for (const r of this.renderers) {
       r.setUiTheme(theme);
     }
+    this.inspectRenderer?.setUiTheme(theme);
     this.paintBoards(root);
   }
 
@@ -122,6 +156,7 @@ export class ReplayViewController {
     for (const r of this.renderers) {
       r.setBoardColors(colors);
     }
+    this.inspectRenderer?.setBoardColors(colors);
     this.paintBoards(root);
   }
 
@@ -129,6 +164,7 @@ export class ReplayViewController {
     for (const r of this.renderers) {
       r.setNumberColorMode(mode);
     }
+    this.inspectRenderer?.setNumberColorMode(mode);
     this.paintBoards(root);
   }
 
@@ -136,6 +172,7 @@ export class ReplayViewController {
     for (const r of this.renderers) {
       r.setAnimationsEnabled(enabled);
     }
+    this.inspectRenderer?.setAnimationsEnabled(enabled);
     this.paintBoards(root);
   }
 
@@ -147,8 +184,123 @@ export class ReplayViewController {
     this.copiedSeed = false;
   }
 
+  private closeInspectState(): void {
+    if (this.inspectKeydownHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.inspectKeydownHandler);
+    }
+    this.inspectKeydownHandler = null;
+    this.inspectRenderer?.destroy();
+    this.inspectRenderer = null;
+    this.inspectPlayerIdx = null;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.remove('replay-inspect-open');
+    }
+  }
+
+  private closeInspect(root: HTMLElement): void {
+    this.closeInspectState();
+    const overlay = root.querySelector('#replay-inspect-overlay') as HTMLElement | null;
+    if (overlay) overlay.hidden = true;
+  }
+
+  private syncInspectZoomLabel(root: HTMLElement): void {
+    const btn = root.querySelector('#btn-replay-inspect-zoom-reset');
+    if (!btn) return;
+    const zoom = this.inspectRenderer?.getZoom() ?? 1;
+    btn.textContent = `${Math.round(zoom * 100)}%`;
+  }
+
+  private openInspect(root: HTMLElement, playerIdx: number): void {
+    if (!this.replay || !this.board) return;
+    const player = this.replay.players[playerIdx];
+    if (!player) return;
+
+    this.closeInspectState();
+    this.inspectPlayerIdx = playerIdx;
+
+    const overlay = root.querySelector('#replay-inspect-overlay') as HTMLElement | null;
+    const canvas = root.querySelector('#replay-inspect-canvas') as HTMLCanvasElement | null;
+    const playerEl = root.querySelector('#replay-inspect-player');
+    if (playerEl) playerEl.textContent = player.username;
+    if (overlay) overlay.hidden = false;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.add('replay-inspect-open');
+    }
+    if (typeof window !== 'undefined') {
+      this.inspectKeydownHandler = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          this.closeInspect(root);
+        }
+      };
+      window.addEventListener('keydown', this.inspectKeydownHandler);
+    }
+
+    if (canvas) {
+      const viewport = canvas.parentElement;
+      const vpW = viewport?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 900);
+      const vpH = viewport?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight - 120 : 620);
+      this.inspectRenderer = new BoardRenderer(canvas, {
+        interactive: true,
+        desktopCameraControls: true,
+        panOnLeftDrag: true,
+        maxWidthPx: Math.max(780, vpW - 24),
+        maxHeightPx: Math.max(560, vpH - 24),
+        callbacks: {
+          isInputEnabled: () => false,
+          isAnimationsEnabled: () => this.playing && this.isAnimationsEnabled(),
+          getUiTheme: () => this.getUiTheme?.() ?? 'classic',
+          getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
+          getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
+          onZoomChange: () => this.syncInspectZoomLabel(root),
+        },
+      });
+    }
+
+    this.syncInspectZoomLabel(root);
+    this.paintBoards(root);
+    this.syncPlaybackControls(root);
+  }
+
+  private prefetchSeries(ids: readonly string[], token: number): void {
+    for (const id of ids) {
+      if (this.seriesCache.has(id) || this.seriesInflight.has(id)) continue;
+      const promise = this.client.fetchReplay(id);
+      this.seriesInflight.set(id, promise);
+      promise.then(
+        (replay) => {
+          if (token !== this.seriesLoadToken) return;
+          this.seriesInflight.delete(id);
+          this.seriesCache.set(id, replay);
+          this.syncSeriesTabDots();
+        },
+        () => {
+          if (token !== this.seriesLoadToken) return;
+          this.seriesInflight.delete(id);
+        },
+      );
+    }
+  }
+
+  private syncSeriesTabDots(): void {
+    if (!this.boundRoot || this.seriesReplayIds.length <= 1) return;
+    const primaryPlayerId = this.replay?.players[0]?.userId;
+    this.boundRoot.querySelectorAll<HTMLElement>('[data-replay-round-idx]').forEach((btn) => {
+      const idx = Number(btn.dataset.replayRoundIdx);
+      const id = this.seriesReplayIds[idx];
+      if (!id) return;
+      const { dotCls, title } = resolveSeriesTabDot(this.seriesCache.get(id), idx, primaryPlayerId);
+      btn.setAttribute('title', title);
+      const dot = btn.querySelector('.replay-tab-dot');
+      if (dot) {
+        dot.classList.remove('is-unknown', 'is-draw', 'is-p0', 'is-p1');
+        dot.classList.add(dotCls);
+      }
+    });
+  }
+
   async load(replayId: string, seriesReplayIds?: readonly string[]): Promise<void> {
     this.stop();
+    this.closeInspectState();
     this.clearCopySeedTimer();
     this.detailsOpen = false;
     this.soloSeedContext = null;
@@ -162,14 +314,20 @@ export class ReplayViewController {
       normalizedSeries.length === this.seriesReplayIds.length &&
       normalizedSeries.every((id, i) => id === this.seriesReplayIds[i]);
     if (!sameSeries) {
+      this.seriesLoadToken++;
       this.seriesCache.clear();
+      this.seriesInflight.clear();
       this.boardFocus = 'both';
     }
     this.seriesReplayIds = normalizedSeries;
     this.activeSeriesIndex = Math.max(0, this.seriesReplayIds.indexOf(replayId));
 
+    const seriesToken = this.seriesLoadToken;
+    this.prefetchSeries(normalizedSeries, seriesToken);
+
     const cached = this.seriesCache.get(replayId);
     if (cached) {
+      this.loadSeq++;
       this.loading = false;
       this.error = '';
       this.replay = cached;
@@ -188,9 +346,13 @@ export class ReplayViewController {
     this.board = null;
     this.onRerender();
     try {
-      const replay = await this.client.fetchReplay(replayId);
+      const inflight = this.seriesInflight.get(replayId) ?? this.client.fetchReplay(replayId);
+      const replay = await inflight;
+      if (seriesToken === this.seriesLoadToken) {
+        this.seriesInflight.delete(replayId);
+        this.seriesCache.set(replayId, replay);
+      }
       if (reqId !== this.loadSeq) return;
-      this.seriesCache.set(replayId, replay);
       this.replay = replay;
       this.board = reconstructReplayBoard(replay);
       this.durationMs = getReplayDurationMs(replay);
@@ -212,10 +374,13 @@ export class ReplayViewController {
     seedCtx?: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point },
   ): void {
     this.stop();
+    this.closeInspectState();
     this.clearCopySeedTimer();
     this.detailsOpen = false;
     this.boardFocus = 'both';
     this.loadSeq++;
+    this.seriesLoadToken++;
+    this.seriesInflight.clear();
     this.loading = false;
     this.error = '';
     this.seriesReplayIds = [];
@@ -247,15 +412,55 @@ export class ReplayViewController {
 
   destroy(): void {
     this.stop();
+    this.closeInspectState();
     this.clearCopySeedTimer();
     this.loadSeq++;
+    this.seriesLoadToken++;
+    this.seriesInflight.clear();
+    this.boundRoot = null;
     for (const r of this.renderers) r.destroy();
     this.renderers = [];
   }
 
+  private buildPlayerFrame(userId: string): {
+    cells: PublicCellState[];
+    values: Int8Array;
+    autoFlagMines: readonly number[] | undefined;
+    minesOverlay: readonly number[] | undefined;
+    metaText: string;
+  } {
+    const board = this.board!;
+    const replay = this.replay!;
+    const total = board.totalCells;
+    const snap = replayPlayerAtOffset(board, replay, userId, this.currentOffsetMs);
+    const cells = new Array<PublicCellState>(total);
+    const values = new Int8Array(total).fill(-1);
+    for (let idx = 0; idx < total; idx++) {
+      if (snap.state.explodedMines[idx] === 1) {
+        cells[idx] = 'mine_hit';
+      } else if (snap.state.revealed[idx] === 1) {
+        cells[idx] = 'revealed';
+        values[idx] = board.adjCounts[idx]!;
+      } else if (snap.state.flagged[idx] === 1) {
+        cells[idx] = 'flagged';
+      } else {
+        cells[idx] = 'hidden';
+      }
+    }
+    const atEnd = this.currentOffsetMs >= this.durationMs;
+    const isCleared = snap.state.status === 'FINISHED';
+    return {
+      cells,
+      values,
+      autoFlagMines: atEnd && isCleared ? replay.mines : undefined,
+      minesOverlay: atEnd && !isCleared ? replay.mines : undefined,
+      metaText: `${snap.state.revealedSafeCount}/${board.totalSafeCells} safe · Flags ${snap.state.flagCount} · Mistakes ${snap.state.mistakeCount}`,
+    };
+  }
+
   private paintBoards(root: HTMLElement): void {
     if (!this.replay || !this.board) return;
-    const total = this.board.totalCells;
+    const nowMs = performance.now();
 
     this.replay.players.forEach((player, i) => {
       const canvas = root.querySelector(`#replay-canvas-${i}`) as HTMLCanvasElement | null;
@@ -273,54 +478,62 @@ export class ReplayViewController {
           },
         });
       }
-      const snap = replayPlayerAtOffset(this.board!, this.replay!, player.userId, this.currentOffsetMs);
-      const cells = new Array<PublicCellState>(total);
-      const values = new Int8Array(total).fill(-1);
-      for (let idx = 0; idx < total; idx++) {
-        if (snap.state.explodedMines[idx] === 1) {
-          cells[idx] = 'mine_hit';
-        } else if (snap.state.revealed[idx] === 1) {
-          cells[idx] = 'revealed';
-          values[idx] = this.board!.adjCounts[idx]!;
-        } else if (snap.state.flagged[idx] === 1) {
-          cells[idx] = 'flagged';
-        } else {
-          cells[idx] = 'hidden';
-        }
-      }
-
-      const atEnd = this.currentOffsetMs >= this.durationMs;
-      const isCleared = snap.state.status === 'FINISHED';
+      const frame = this.buildPlayerFrame(player.userId);
       this.renderers[i]!.render({
         boardKey: `${this.replay!.replayId}:${player.userId}`,
         width: this.board!.width,
         height: this.board!.height,
-        cells,
-        values,
-        autoFlagMines: atEnd && isCleared ? this.replay!.mines : undefined,
-        minesOverlay: atEnd && !isCleared ? this.replay!.mines : undefined,
-        nowMs: performance.now(),
+        cells: frame.cells,
+        values: frame.values,
+        autoFlagMines: frame.autoFlagMines,
+        minesOverlay: frame.minesOverlay,
+        nowMs,
       });
 
       const metaEl = root.querySelector(`#replay-meta-${i}`);
-      if (metaEl) {
-        metaEl.textContent = `${snap.state.revealedSafeCount}/${this.board!.totalSafeCells} safe · Flags ${snap.state.flagCount} · Mistakes ${snap.state.mistakeCount}`;
+      if (metaEl) metaEl.textContent = frame.metaText;
+
+      if (this.inspectPlayerIdx === i && this.inspectRenderer) {
+        this.inspectRenderer.render({
+          boardKey: `inspect:${this.replay!.replayId}:${player.userId}`,
+          width: this.board!.width,
+          height: this.board!.height,
+          cells: frame.cells,
+          values: frame.values,
+          autoFlagMines: frame.autoFlagMines,
+          minesOverlay: frame.minesOverlay,
+          nowMs,
+        });
+        const inspectMetaEl = root.querySelector('#replay-inspect-meta');
+        if (inspectMetaEl) inspectMetaEl.textContent = frame.metaText;
       }
     });
 
+    const sliderVal = String(Math.round(this.currentOffsetMs));
+    const timeText = `${formatTimeMs(this.currentOffsetMs, 2)} / ${formatTimeMs(this.durationMs, 2)}`;
     const slider = root.querySelector('#replay-scrubber') as HTMLInputElement | null;
-    if (slider) slider.value = String(Math.round(this.currentOffsetMs));
+    if (slider) slider.value = sliderVal;
     const timeEl = root.querySelector('#replay-time');
-    if (timeEl) timeEl.textContent = `${formatTimeMs(this.currentOffsetMs, 2)} / ${formatTimeMs(this.durationMs, 2)}`;
+    if (timeEl) timeEl.textContent = timeText;
+    const inspectSlider = root.querySelector('#replay-inspect-scrubber') as HTMLInputElement | null;
+    if (inspectSlider) inspectSlider.value = sliderVal;
+    const inspectTimeEl = root.querySelector('#replay-inspect-time');
+    if (inspectTimeEl) inspectTimeEl.textContent = timeText;
   }
 
   private syncPlaybackControls(root: HTMLElement): void {
     const controls = root.querySelector('.replay-controls');
     controls?.classList.toggle('is-playing', this.playing);
+    const playHtml = `${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}`;
     const playBtn = root.querySelector('#btn-replay-play');
     if (playBtn) {
       playBtn.classList.toggle('is-playing', this.playing);
-      playBtn.innerHTML = `${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}`;
+      playBtn.innerHTML = playHtml;
+    }
+    const inspectPlayBtn = root.querySelector('#btn-replay-inspect-play');
+    if (inspectPlayBtn) {
+      inspectPlayBtn.classList.toggle('is-playing', this.playing);
+      inspectPlayBtn.innerHTML = playHtml;
     }
     root.querySelectorAll<HTMLElement>('[data-replay-speed]').forEach((btn) => {
       const sp = Number(btn.dataset.replaySpeed);
@@ -336,7 +549,8 @@ export class ReplayViewController {
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
     const boardsEl = root.querySelector('.replay-boards');
-    boardsEl?.classList.toggle('is-single-focus', this.boardFocus !== 'both');
+    const singleFocus = this.boardFocus !== 'both' || this.replay?.players.length === 1;
+    boardsEl?.classList.toggle('is-single-focus', singleFocus);
     root.querySelectorAll<HTMLElement>('[data-replay-board-col]').forEach((col) => {
       const idx = Number(col.dataset.replayBoardCol);
       col.hidden = this.boardFocus !== 'both' && idx !== this.boardFocus;
@@ -446,22 +660,11 @@ export class ReplayViewController {
             ${this.seriesReplayIds
               .map((id, idx) => {
                 const isActive = idx === this.activeSeriesIndex;
-                const cached = this.seriesCache.get(id);
-                let dotCls = 'is-unknown';
-                let title = `Game ${idx + 1}`;
-                if (cached) {
-                  if (cached.winnerUserId === null) {
-                    dotCls = 'is-draw';
-                    title = `Game ${idx + 1}: Draw`;
-                  } else if (cached.winnerUserId === cached.players[0]?.userId) {
-                    dotCls = 'is-p0';
-                    title = `Game ${idx + 1}: ${cached.players[0]?.username ?? 'Player 1'} won`;
-                  } else {
-                    dotCls = 'is-p1';
-                    const p1 = cached.players.find((p) => p.userId === cached.winnerUserId);
-                    title = `Game ${idx + 1}: ${p1?.username ?? 'Player 2'} won`;
-                  }
-                }
+                const { dotCls, title } = resolveSeriesTabDot(
+                  this.seriesCache.get(id),
+                  idx,
+                  r.players[0]?.userId,
+                );
                 return `<button
                   type="button"
                   role="tab"
@@ -556,9 +759,26 @@ export class ReplayViewController {
               .map(
                 (p, i) => `
                 <div class="replay-board-col stack" data-replay-board-col="${i}" style="gap:6px"${this.boardFocus !== 'both' && this.boardFocus !== i ? ' hidden' : ''}>
-                  <div class="row" style="justify-content:space-between">
-                    <strong>${escapeHtml(p.username)}</strong>
-                    <span class="muted mono" style="font-size:11.5px" id="replay-meta-${i}"></span>
+                  <div class="replay-board-head">
+                    <div class="replay-board-title">
+                      <strong>${escapeHtml(p.username)}</strong>
+                      <span class="muted mono replay-board-meta" id="replay-meta-${i}"></span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-sm replay-inspect-btn"
+                      data-replay-inspect="${i}"
+                      aria-label="Inspect ${escapeHtml(p.username)}'s board fullscreen"
+                      title="Inspect board (pan & zoom)"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        <line x1="11" y1="8" x2="11" y2="14"></line>
+                        <line x1="8" y1="11" x2="14" y2="11"></line>
+                      </svg>
+                      <span>Inspect</span>
+                    </button>
                   </div>
                   <div class="replay-board-stage">
                     <canvas id="replay-canvas-${i}"></canvas>
@@ -588,13 +808,47 @@ export class ReplayViewController {
             ${mobileStatsCards}
           </div>
         </section>
+
+        <div
+          class="replay-inspect-overlay"
+          id="replay-inspect-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Fullscreen replay board inspector"
+          ${this.inspectPlayerIdx === null ? 'hidden' : ''}
+        >
+          <div class="replay-inspect-topbar">
+            <div class="replay-inspect-title">
+              <strong id="replay-inspect-player">${escapeHtml(this.inspectPlayerIdx !== null ? (r.players[this.inspectPlayerIdx]?.username ?? '') : '')}</strong>
+              <span class="muted mono replay-board-meta" id="replay-inspect-meta"></span>
+            </div>
+            <div class="replay-inspect-actions">
+              <div class="replay-inspect-zoom" role="group" aria-label="Zoom controls">
+                <button type="button" class="btn btn-sm replay-inspect-zoom-btn" id="btn-replay-inspect-zoom-out" aria-label="Zoom out">-</button>
+                <button type="button" class="btn btn-sm mono replay-inspect-zoom-pct" id="btn-replay-inspect-zoom-reset" aria-label="Reset zoom to 100%">100%</button>
+                <button type="button" class="btn btn-sm replay-inspect-zoom-btn" id="btn-replay-inspect-zoom-in" aria-label="Zoom in">+</button>
+              </div>
+              <button type="button" class="btn btn-sm" id="btn-replay-inspect-close">Close</button>
+            </div>
+          </div>
+          <div class="board-viewport is-live replay-inspect-viewport">
+            <canvas id="replay-inspect-canvas"></canvas>
+          </div>
+          <div class="replay-inspect-footer">
+            <button type="button" class="btn btn-primary btn-sm${this.playing ? ' is-playing' : ''}" id="btn-replay-inspect-play">${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}</button>
+            <input type="range" id="replay-inspect-scrubber" min="0" max="${Math.max(1, Math.round(this.durationMs))}" value="${Math.round(this.currentOffsetMs)}" aria-label="Replay timeline" />
+            <span class="mono replay-inspect-time" id="replay-inspect-time">${formatTimeMs(this.currentOffsetMs, 2)} / ${formatTimeMs(this.durationMs, 2)}</span>
+          </div>
+        </div>
       </div>
     `;
   }
 
   bind(root: HTMLElement): void {
+    this.boundRoot = root;
     this.renderers.forEach((r) => r.destroy());
     this.renderers = [];
+    this.closeInspectState();
 
     root.querySelector('#btn-replay-back')?.addEventListener('click', () => {
       this.stop();
@@ -675,9 +929,38 @@ export class ReplayViewController {
 
     if (!this.replay || !this.board) return;
 
+    this.syncSeriesTabDots();
     this.paintBoards(root);
 
-    root.querySelector('#btn-replay-play')?.addEventListener('click', () => {
+    root.querySelectorAll<HTMLButtonElement>('[data-replay-inspect]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.replayInspect);
+        if (Number.isInteger(idx)) {
+          this.openInspect(root, idx);
+        }
+      });
+    });
+
+    root.querySelector('#btn-replay-inspect-close')?.addEventListener('click', () => {
+      this.closeInspect(root);
+    });
+    root.querySelector('#btn-replay-inspect-zoom-in')?.addEventListener('click', () => {
+      if (!this.inspectRenderer) return;
+      this.inspectRenderer.setZoom(this.inspectRenderer.getZoom() * INSPECT_ZOOM_STEP);
+      this.syncInspectZoomLabel(root);
+    });
+    root.querySelector('#btn-replay-inspect-zoom-out')?.addEventListener('click', () => {
+      if (!this.inspectRenderer) return;
+      this.inspectRenderer.setZoom(this.inspectRenderer.getZoom() / INSPECT_ZOOM_STEP);
+      this.syncInspectZoomLabel(root);
+    });
+    root.querySelector('#btn-replay-inspect-zoom-reset')?.addEventListener('click', () => {
+      if (!this.inspectRenderer) return;
+      this.inspectRenderer.setZoom(1, { center: true });
+      this.syncInspectZoomLabel(root);
+    });
+
+    const togglePlay = (triggerBtn: Element | null) => {
       if (this.playing) {
         this.stop();
       } else {
@@ -689,7 +972,14 @@ export class ReplayViewController {
         this.startPlaybackLoop(root);
       }
       this.syncPlaybackControls(root);
-      triggerAnimClass(root.querySelector('#btn-replay-play'), 'copy-snap', this.isAnimationsEnabled());
+      triggerAnimClass(triggerBtn, 'copy-snap', this.isAnimationsEnabled());
+    };
+
+    root.querySelector('#btn-replay-play')?.addEventListener('click', (ev) => {
+      togglePlay(ev.currentTarget as Element | null);
+    });
+    root.querySelector('#btn-replay-inspect-play')?.addEventListener('click', (ev) => {
+      togglePlay(ev.currentTarget as Element | null);
     });
 
     root.querySelector('#btn-replay-restart')?.addEventListener('click', () => {
@@ -701,15 +991,22 @@ export class ReplayViewController {
       triggerAnimClass(root.querySelector('#replay-time'), 'num-tick', this.isAnimationsEnabled());
     });
 
-    const scrubber = root.querySelector('#replay-scrubber');
-    const clearScrub = () => root.querySelector('#replay-time')?.classList.remove('is-scrubbing');
-    scrubber?.addEventListener('input', (ev) => {
-      this.currentOffsetMs = Number((ev.target as HTMLInputElement).value);
-      root.querySelector('#replay-time')?.classList.add('is-scrubbing');
-      this.paintBoards(root);
-    });
-    scrubber?.addEventListener('change', clearScrub);
-    scrubber?.addEventListener('pointerup', clearScrub);
+    const bindScrubber = (scrubber: Element | null) => {
+      const clearScrub = () => {
+        root.querySelector('#replay-time')?.classList.remove('is-scrubbing');
+        root.querySelector('#replay-inspect-time')?.classList.remove('is-scrubbing');
+      };
+      scrubber?.addEventListener('input', (ev) => {
+        this.currentOffsetMs = Number((ev.target as HTMLInputElement).value);
+        root.querySelector('#replay-time')?.classList.add('is-scrubbing');
+        root.querySelector('#replay-inspect-time')?.classList.add('is-scrubbing');
+        this.paintBoards(root);
+      });
+      scrubber?.addEventListener('change', clearScrub);
+      scrubber?.addEventListener('pointerup', clearScrub);
+    };
+    bindScrubber(root.querySelector('#replay-scrubber'));
+    bindScrubber(root.querySelector('#replay-inspect-scrubber'));
 
     root.querySelectorAll<HTMLElement>('[data-replay-speed]').forEach((btn) => {
       btn.addEventListener('click', () => {

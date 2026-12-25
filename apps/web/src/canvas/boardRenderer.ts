@@ -318,6 +318,7 @@ export class BoardRenderer {
   private readonly callbacks: BoardRendererCallbacks;
   private readonly interactive: boolean;
   private readonly desktopCameraControls: boolean;
+  private readonly panOnLeftDrag: boolean;
   private readonly maxWidthPx: number;
   private readonly maxHeightPx: number;
   private readonly anim: BoardAnimationController;
@@ -371,6 +372,7 @@ export class BoardRenderer {
     options: {
       interactive?: boolean;
       desktopCameraControls?: boolean;
+      panOnLeftDrag?: boolean;
       maxWidthPx?: number;
       maxHeightPx?: number;
       callbacks?: BoardRendererCallbacks;
@@ -380,6 +382,7 @@ export class BoardRenderer {
     this.canvas = canvas;
     this.interactive = options.interactive ?? true;
     this.desktopCameraControls = this.interactive && Boolean(options.desktopCameraControls);
+    this.panOnLeftDrag = this.desktopCameraControls && Boolean(options.panOnLeftDrag);
     this.viewportEl = this.interactive ? (canvas.parentElement ?? canvas) : canvas;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
@@ -693,7 +696,11 @@ export class BoardRenderer {
     if (!this.middlePanning) return;
     this.middlePanning = false;
     this.viewportEl.style.cursor = '';
-    this.canvas.style.cursor = this.isEnabled() ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.isEnabled()
+      ? 'pointer'
+      : this.panOnLeftDrag
+        ? 'grab'
+        : 'default';
   }
 
   private onWheel = (ev: WheelEvent): void => {
@@ -730,7 +737,8 @@ export class BoardRenderer {
   };
 
   private onViewportMouseDown = (ev: MouseEvent): void => {
-    if (ev.button !== 1 || !this.lastData) return;
+    const isPanButton = ev.button === 1 || (this.panOnLeftDrag && ev.button === 0);
+    if (!isPanButton || !this.lastData) return;
     ev.preventDefault();
     this.cancelCameraAnimation();
     this.middlePanning = true;
@@ -749,7 +757,8 @@ export class BoardRenderer {
 
   private onWindowMouseMove = (ev: MouseEvent): void => {
     if (!this.middlePanning) return;
-    if ((ev.buttons & 4) === 0) {
+    const panMask = this.panOnLeftDrag ? 5 : 4;
+    if ((ev.buttons & panMask) === 0) {
       this.stopMiddlePan();
       return;
     }
@@ -1009,7 +1018,8 @@ export class BoardRenderer {
   };
 
   private onWindowMouseUp = (ev: MouseEvent): void => {
-    if (this.desktopCameraControls && ev.button === 1 && this.middlePanning) {
+    const isPanButton = ev.button === 1 || (this.panOnLeftDrag && ev.button === 0);
+    if (this.desktopCameraControls && isPanButton && this.middlePanning) {
       this.stopMiddlePan();
       return;
     }
@@ -1314,7 +1324,13 @@ export class BoardRenderer {
     if (!enabled) {
       this.clearPlayInputState();
     }
-    this.canvas.style.cursor = this.middlePanning ? 'grabbing' : enabled ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.middlePanning
+      ? 'grabbing'
+      : enabled
+        ? 'pointer'
+        : this.panOnLeftDrag
+          ? 'grab'
+          : 'default';
 
     const isClean = this.uiTheme === 'clean';
     const palette = resolveBoardPalette(this.uiTheme, this.boardColors, this.numberColorMode);
@@ -1413,8 +1429,8 @@ export class BoardRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const cp = this.interactive ? this.chordPreviewCenter : null;
-    const activeHover = this.interactive ? (this.hoverCell ?? this.touchHoverCell) : null;
+    const cp = enabled ? this.chordPreviewCenter : null;
+    const activeHover = enabled ? (this.hoverCell ?? this.touchHoverCell) : null;
 
     if (isClean) {
       this.renderCleanBoard({

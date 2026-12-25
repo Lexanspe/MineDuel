@@ -17,6 +17,7 @@ import {
   formatReplayOutcome,
   formatReplayStatFinal,
   ReplayViewController,
+  resolveSeriesTabDot,
 } from '../../apps/web/src/views/replayView';
 import { SoloViewController } from '../../apps/web/src/views/soloView';
 
@@ -613,5 +614,187 @@ describe('Client-side Singleplayer engine & storage', () => {
     renderer.setZoom(2);
     expect(renderer.getZoom()).toBe(1);
     renderer.destroy();
+  });
+
+  it('preloads all BO3/BO5 series rounds in parallel, populates winner dots immediately, and renders Inspect controls', async () => {
+    const s1 = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'preload-r1' });
+    solveAllSafe(s1, 1000);
+    const s2 = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'preload-r2' });
+    solveAllSafe(s2, 1000);
+    const s3 = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'preload-r3' });
+    solveAllSafe(s3, 1000);
+
+    const makeRound = (base: ReturnType<typeof soloRunToStoredReplay>, id: string, roundNumber: number, winnerUserId: string | null) => ({
+      ...base,
+      replayId: id,
+      roundNumber,
+      players: [
+        { userId: 'u_a', username: 'Alice', isGuest: false, connected: true },
+        { userId: 'u_b', username: 'Bob', isGuest: false, connected: true },
+      ],
+      winnerUserId,
+    });
+
+    const r1 = makeRound(soloRunToStoredReplay(s1.toRunRecord(1000), 'Alice'), 'pre_1', 1, 'u_a');
+    const r2 = makeRound(soloRunToStoredReplay(s2.toRunRecord(2000), 'Bob'), 'pre_2', 2, 'u_b');
+    const r3 = makeRound(soloRunToStoredReplay(s3.toRunRecord(3000), 'Alice'), 'pre_3', 3, null);
+    const byId = new Map([
+      ['pre_1', r1],
+      ['pre_2', r2],
+      ['pre_3', r3],
+    ]);
+
+    const fetchCalls: string[] = [];
+    const fakeClient = {
+      fetchReplay: async (id: string) => {
+        fetchCalls.push(id);
+        await Promise.resolve();
+        const found = byId.get(id);
+        if (!found) throw new Error('Not found');
+        return found;
+      },
+    } as unknown as GameClient;
+
+    const replayCtrl = new ReplayViewController(fakeClient, () => {}, () => {}, () => false);
+    await replayCtrl.load('pre_1', ['pre_1', 'pre_2', 'pre_3']);
+    // Wait a microtask tick for parallel background round prefetches to settle into cache.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchCalls.sort()).toEqual(['pre_1', 'pre_2', 'pre_3']);
+
+    const html = replayCtrl.render();
+    expect(html).not.toContain('replay-tab-dot is-unknown');
+    expect(html).toContain('replay-tab-dot is-p0');
+    expect(html).toContain('replay-tab-dot is-p1');
+    expect(html).toContain('replay-tab-dot is-draw');
+    expect(html).toContain('data-replay-inspect="0"');
+    expect(html).toContain('data-replay-inspect="1"');
+    expect(html).toContain('id="replay-inspect-overlay"');
+    expect(html).toContain('class="replay-board-stage"');
+
+    expect(resolveSeriesTabDot(r1, 0, 'u_a').dotCls).toBe('is-p0');
+    expect(resolveSeriesTabDot(r2, 1, 'u_a').dotCls).toBe('is-p1');
+    expect(resolveSeriesTabDot(r3, 2, 'u_a').dotCls).toBe('is-draw');
+    expect(resolveSeriesTabDot(undefined, 2, 'u_a').dotCls).toBe('is-unknown');
+
+    // Switching to cached rounds does not trigger extra fetches.
+    const callsBeforeSwitch = fetchCalls.length;
+    await replayCtrl.load('pre_2', ['pre_1', 'pre_2', 'pre_3']);
+    await replayCtrl.load('pre_3', ['pre_1', 'pre_2', 'pre_3']);
+    expect(fetchCalls.length).toBe(callsBeforeSwitch);
+    replayCtrl.destroy();
+  });
+
+  it('supports camera-only inspect mode with grab cursor, zoom, and left-drag pan without cell actions', () => {
+    const noop = () => {};
+    const canvasListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const vpListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const addListener = (map: Map<string, Array<(ev: unknown) => void>>) => (name: string, fn: (ev: unknown) => void) => {
+      const list = map.get(name) ?? [];
+      list.push(fn);
+      map.set(name, list);
+    };
+    const removeListener = (map: Map<string, Array<(ev: unknown) => void>>) => (name: string, fn: (ev: unknown) => void) => {
+      const list = map.get(name);
+      if (!list) return;
+      map.set(name, list.filter((f) => f !== fn));
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      devicePixelRatio: 1,
+      innerWidth: 1024,
+      innerHeight: 768,
+      addEventListener: addListener(winListeners),
+      removeEventListener: removeListener(winListeners),
+    };
+
+    try {
+      const style = { width: '360px', height: '360px', cursor: '', transform: '', transformOrigin: '' };
+      const vpStyle = { cursor: '', height: '' };
+      const fakeCtx = new Proxy(
+        {
+          measureText: () => ({ width: 10 }),
+          createLinearGradient: () => ({ addColorStop: noop }),
+        },
+        {
+          get(target, prop) {
+            if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+            return noop;
+          },
+          set() {
+            return true;
+          },
+        },
+      );
+      const fakeViewport = {
+        clientWidth: 320,
+        clientHeight: 240,
+        style: vpStyle,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
+        addEventListener: addListener(vpListeners),
+        removeEventListener: removeListener(vpListeners),
+      };
+      const fakeCanvas = {
+        width: 360,
+        height: 360,
+        style,
+        parentElement: fakeViewport,
+        classList: { add: noop, remove: noop, toggle: () => false },
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 360 }),
+        addEventListener: addListener(canvasListeners),
+        removeEventListener: removeListener(canvasListeners),
+        getContext: () => fakeCtx,
+      } as unknown as HTMLCanvasElement;
+
+      let actionCount = 0;
+      const renderer = new BoardRenderer(fakeCanvas, {
+        interactive: true,
+        desktopCameraControls: true,
+        panOnLeftDrag: true,
+        maxWidthPx: 720,
+        maxHeightPx: 480,
+        callbacks: {
+          isInputEnabled: () => false,
+          isAnimationsEnabled: () => false,
+          onReveal: () => { actionCount++; },
+          onFlag: () => { actionCount++; },
+          onChord: () => { actionCount++; },
+        },
+      });
+
+      const cells = Array.from({ length: 16 * 16 }, () => 'hidden' as const);
+      const values = new Int8Array(16 * 16).fill(-1);
+      renderer.render({ boardKey: 'inspect:1', width: 16, height: 16, cells, values });
+      expect(style.cursor).toBe('grab');
+
+      renderer.setZoom(2);
+      expect(renderer.getZoom()).toBe(2);
+      const transformBeforeDrag = style.transform;
+
+      for (const fn of canvasListeners.get('mousedown') ?? []) {
+        fn({ button: 0, clientX: 100, clientY: 100, preventDefault: noop });
+      }
+      for (const fn of vpListeners.get('mousedown') ?? []) {
+        fn({ button: 0, clientX: 100, clientY: 100, preventDefault: noop });
+      }
+      expect(style.cursor).toBe('grabbing');
+
+      for (const fn of winListeners.get('mousemove') ?? []) {
+        fn({ buttons: 1, clientX: 160, clientY: 140 });
+      }
+      expect(style.transform).not.toBe(transformBeforeDrag);
+
+      for (const fn of winListeners.get('mouseup') ?? []) {
+        fn({ button: 0, clientX: 160, clientY: 140 });
+      }
+      expect(style.cursor).toBe('grab');
+      expect(actionCount).toBe(0);
+
+      renderer.destroy();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
   });
 });
