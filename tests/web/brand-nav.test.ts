@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import { AuthBarController } from '../../apps/web/src/views/authBar';
 import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
+import { isEditableEventTarget, isImeComposingKeyEvent } from '../../apps/web/src/views/inputGuard';
 
 function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
   return {
@@ -453,5 +454,50 @@ describe('AuthBarController online players indicator', () => {
     expect(clickHandler).not.toBeNull();
     clickHandler!();
     expect(opened).toBe(1);
+  });
+
+  it('disables Android IME buffering on auth modal inputs and stabilizes render key while modal is open', () => {
+    const authBar = new AuthBarController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+    );
+    authBar.openModal('register');
+    expect(authBar.isModalOpen()).toBe(true);
+
+    const html = authBar.render(makeSnapshot({ connectionStatus: 'CONNECTED' }));
+    expect(html).toMatch(
+      /name="username"[^>]*autocorrect="off"[^>]*autocapitalize="none"[^>]*spellcheck="false"/,
+    );
+    expect(html).toMatch(
+      /name="password"[^>]*autocorrect="off"[^>]*autocapitalize="none"[^>]*spellcheck="false"/,
+    );
+
+    const keyConnected = authBar.getRenderKey(makeSnapshot({ connectionStatus: 'CONNECTED' }));
+    const keyReconnecting = authBar.getRenderKey(makeSnapshot({ connectionStatus: 'RECONNECTING' }));
+    const keyDisconnected = authBar.getRenderKey(makeSnapshot({ connectionStatus: 'DISCONNECTED' }));
+    expect(keyReconnecting).toBe(keyConnected);
+    expect(keyDisconnected).toBe(keyConnected);
+
+    authBar.closeModal();
+    expect(authBar.isModalOpen()).toBe(false);
+    expect(authBar.getRenderKey(makeSnapshot({ connectionStatus: 'DISCONNECTED' }))).not.toBe(
+      authBar.getRenderKey(makeSnapshot({ connectionStatus: 'CONNECTED' })),
+    );
+  });
+
+  it('detects editable event targets and IME composition key events accurately', () => {
+    expect(isEditableEventTarget({ tagName: 'INPUT' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableEventTarget({ tagName: 'textarea' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableEventTarget({ tagName: 'SELECT' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableEventTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true);
+    expect(isEditableEventTarget({ tagName: 'BUTTON' } as unknown as EventTarget)).toBe(false);
+    expect(isEditableEventTarget(null)).toBe(false);
+
+    expect(isImeComposingKeyEvent({ isComposing: true, keyCode: 8 })).toBe(true);
+    expect(isImeComposingKeyEvent({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isImeComposingKeyEvent({ isComposing: false, keyCode: 8 })).toBe(false);
   });
 });

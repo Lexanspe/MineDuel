@@ -6,6 +6,7 @@ import {
   type MatchSummaryRecord,
 } from '@minesweeper/protocol';
 import { escapeHtml, formatQueueClock, modeLabel } from './format';
+import { isImeComposingKeyEvent } from './inputGuard';
 
 export class LobbyViewController {
   private joinCode = '';
@@ -335,7 +336,7 @@ export class LobbyViewController {
             <div class="private-room-bar">
               <button class="btn btn-primary" id="btn-create-room" ${disabledAttr}>Create</button>
               <div class="private-room-join">
-                <input class="input mono" id="join-room-code" placeholder="ROOM CODE" maxlength="10" value="${escapeHtml(this.joinCode)}" />
+                <input class="input mono" type="text" id="join-room-code" placeholder="ROOM CODE" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" />
                 <button class="btn" id="btn-join-room" ${disabledAttr}>Join</button>
               </div>
             </div>
@@ -442,7 +443,9 @@ export class LobbyViewController {
       this.joinCode = (ev.target as HTMLInputElement).value.toUpperCase();
     });
     root.querySelector('#join-room-code')?.addEventListener('keydown', (ev) => {
-      if ((ev as KeyboardEvent).key === 'Enter' && this.joinCode.trim()) {
+      const keyEv = ev as KeyboardEvent;
+      if (isImeComposingKeyEvent(keyEv)) return;
+      if (keyEv.key === 'Enter' && this.joinCode.trim()) {
         ev.preventDefault();
         this.client.joinRoom(this.joinCode.trim());
       }
@@ -505,7 +508,9 @@ export class LobbyViewController {
     const soloCard = root.querySelector('#card-open-solo');
     soloCard?.addEventListener('click', openSolo);
     soloCard?.addEventListener('keydown', (ev) => {
-      const k = (ev as KeyboardEvent).key;
+      const keyEv = ev as KeyboardEvent;
+      if (isImeComposingKeyEvent(keyEv)) return;
+      const k = keyEv.key;
       if (k === 'Enter' || k === ' ') {
         ev.preventDefault();
         openSolo();

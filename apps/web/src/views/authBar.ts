@@ -40,12 +40,17 @@ export class AuthBarController {
     this.onRerender();
   }
 
+  isModalOpen(): boolean {
+    return this.modalMode !== null;
+  }
+
   getRenderKey(snap: ClientSnapshot): string {
     return [
       snap.user?.userId ?? '',
       snap.user?.username ?? '',
       snap.user?.isGuest ? '1' : '0',
-      snap.connectionStatus,
+      // Keep the open auth modal mounted during background WS status transitions so Android IME never loses focus/buffer.
+      this.modalMode !== null ? '' : snap.connectionStatus,
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
       this.modalMode ?? '',
@@ -112,11 +117,11 @@ export class AuthBarController {
             <form id="auth-form" class="stack">
               <div class="field">
                 <label>Username</label>
-                <input class="input" name="username" required minlength="2" maxlength="24" autocomplete="username" />
+                <input class="input" type="text" name="username" required minlength="2" maxlength="24" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" inputmode="text" />
               </div>
               <div class="field">
                 <label>Password</label>
-                <input class="input" name="password" type="password" required minlength="6" maxlength="128" autocomplete="${this.modalMode === 'login' ? 'current-password' : 'new-password'}" />
+                <input class="input" name="password" type="password" required minlength="6" maxlength="128" autocomplete="${this.modalMode === 'login' ? 'current-password' : 'new-password'}" autocorrect="off" autocapitalize="none" spellcheck="false" />
               </div>
               <div class="row">
                 <button class="btn btn-primary" type="submit" ${this.modalBusy ? 'disabled' : ''}>

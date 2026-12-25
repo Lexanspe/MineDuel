@@ -23,6 +23,7 @@ import { AuthBarController } from './views/authBar';
 import { decideBrandNavigation } from './views/brandNav';
 import { FeedbackModalController } from './views/feedbackModal';
 import { escapeHtml, modeLabel } from './views/format';
+import { isEditableEventTarget, isImeComposingKeyEvent } from './views/inputGuard';
 import { LobbyViewController } from './views/lobbyView';
 import { MatchViewController } from './views/matchView';
 import { ProfileViewController } from './views/profileView';
@@ -201,7 +202,11 @@ const hydrateServerSettings = async (userId: string): Promise<void> => {
   }
 };
 
-const unlockAudioOnce = (): void => {
+const unlockAudioOnce = (ev: Event): void => {
+  if (ev.type === 'keydown') {
+    const keyEv = ev as KeyboardEvent;
+    if (isEditableEventTarget(keyEv.target) || isImeComposingKeyEvent(keyEv)) return;
+  }
   soundEngine.unlock();
 };
 window.addEventListener('pointerdown', unlockAudioOnce, { once: true, passive: true });
@@ -534,6 +539,14 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
 };
 
 window.addEventListener('keydown', (ev) => {
+  if (
+    isEditableEventTarget(ev.target) ||
+    isImeComposingKeyEvent(ev) ||
+    authBar.isModalOpen() ||
+    feedbackModal.isModalOpen()
+  ) {
+    return;
+  }
   if (ev.key === 'Escape' && confirmModal !== null) {
     closeConfirmModal();
   }

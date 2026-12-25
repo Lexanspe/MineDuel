@@ -1,5 +1,6 @@
 import type { UiTheme } from '../settings/preferences';
 import { escapeHtml } from './format';
+import { isEditableEventTarget, isImeComposingKeyEvent } from './inputGuard';
 
 export const MAX_FEEDBACK_LENGTH = 1000;
 
@@ -56,7 +57,12 @@ export class FeedbackModalController {
     this.slot = slot;
   }
 
+  isModalOpen(): boolean {
+    return this.isOpen;
+  }
+
   private onKeyDown = (ev: KeyboardEvent): void => {
+    if (isEditableEventTarget(ev.target) || isImeComposingKeyEvent(ev)) return;
     if (ev.key === 'Escape' && this.isOpen && !this.submitting) {
       this.close();
     }

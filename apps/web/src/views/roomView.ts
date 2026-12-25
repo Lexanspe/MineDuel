@@ -2,6 +2,7 @@ import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import { BOARD_PRESETS, SERIES_LENGTHS, type GameMode, type SeriesLength } from '@minesweeper/protocol';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, modeLabel } from './format';
+import { isImeComposingKeyEvent } from './inputGuard';
 
 const ROOM_CODE_COPIED_MS = 1600;
 
@@ -294,7 +295,9 @@ export class RoomViewController {
     root.querySelector('#btn-apply-board')?.addEventListener('click', applyBoard);
     for (const sel of ['#room-width', '#room-height', '#room-mines']) {
       root.querySelector(sel)?.addEventListener('keydown', (ev) => {
-        if ((ev as KeyboardEvent).key === 'Enter') {
+        const keyEv = ev as KeyboardEvent;
+        if (isImeComposingKeyEvent(keyEv)) return;
+        if (keyEv.key === 'Enter') {
           ev.preventDefault();
           applyBoard();
         }
