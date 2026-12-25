@@ -806,18 +806,36 @@ describe('Clean UI & board theme', () => {
         vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
         expect(hasChordFill()).toBe(true);
 
-        // Holding steady past long-press threshold (210ms) keeps chord preview active without flickering.
+        // Holding steady past long-press (210ms) and > 600ms synthetic mouse window keeps chord preview active without flickering.
         fills.length = 0;
-        vi.advanceTimersByTime(250);
-        // No clearing occurred; trigger a render to inspect active state.
-        renderer.render({ boardKey: `touch-chord-${theme}`, width: 3, height: 3, cells, values, nowMs: 320 });
+        vi.advanceTimersByTime(800);
+        // Contextmenu on viewport during long touch hold is prevented, and synthetic mouseleave/mousemove are ignored while touch is active.
+        const ctxPrevent = vi.fn();
+        viewport.dispatch('contextmenu', { preventDefault: ctxPrevent });
+        expect(ctxPrevent).toHaveBeenCalledTimes(1);
+        canvasTarget.dispatch('mouseleave', {});
+        renderer.render({ boardKey: `touch-chord-${theme}`, width: 3, height: 3, cells, values, nowMs: 900 });
+        expect(hasChordFill()).toBe(true);
+
+        // Window blur clears active touch highlight and resets suppression cleanly.
+        fills.length = 0;
+        fakeWin.dispatch('blur', {});
+        expect(hasChordFill()).toBe(false);
+
+        // Next touch after blur works normally.
+        viewport.dispatch('touchstart', {
+          touches: [{ identifier: 10, clientX: 51, clientY: 51 }],
+          preventDefault: vi.fn(),
+        });
+        fills.length = 0;
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
         expect(hasChordFill()).toBe(true);
 
         // Release clears chord preview.
         fills.length = 0;
         viewport.dispatch('touchend', {
           touches: [],
-          changedTouches: [{ identifier: 1, clientX: 51, clientY: 51 }],
+          changedTouches: [{ identifier: 10, clientX: 51, clientY: 51 }],
         });
         expect(hasChordFill()).toBe(false);
 

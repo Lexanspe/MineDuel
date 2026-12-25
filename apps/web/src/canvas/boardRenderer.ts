@@ -338,6 +338,7 @@ export class BoardRenderer {
   private touchHoverCell: Point | null = null;
   private touchHoverTimer: ReturnType<typeof setTimeout> | null = null;
   private touchHoverSuppressed = false;
+  private activeTouchId: number | null = null;
   private touchPressStartX = 0;
   private touchPressStartY = 0;
   private chordPreviewCenter: Point | null = null;
@@ -658,6 +659,12 @@ export class BoardRenderer {
 
   private onWindowBlur = (): void => {
     this.stopMiddlePan();
+    const hadHighlight =
+      this.hoverCell !== null || this.touchHoverCell !== null || this.chordPreviewCenter !== null;
+    this.clearPointerState();
+    if (hadHighlight && this.lastData) {
+      this.render(this.lastData);
+    }
   };
 
   private onWindowResize = (): void => {
@@ -682,6 +689,7 @@ export class BoardRenderer {
 
   private bindEvents(): void {
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    this.viewportEl.addEventListener('contextmenu', this.onContextMenu);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     this.canvas.addEventListener('mousemove', this.onMouseMove);
     this.canvas.addEventListener('mouseleave', this.onMouseLeave);
@@ -696,8 +704,8 @@ export class BoardRenderer {
       this.viewportEl.addEventListener('mousedown', this.onViewportMouseDown);
       this.viewportEl.addEventListener('auxclick', this.onViewportAuxClick);
       window.addEventListener('mousemove', this.onWindowMouseMove);
-      window.addEventListener('blur', this.onWindowBlur);
     }
+    window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('mouseup', this.onWindowMouseUp);
     window.addEventListener('resize', this.onWindowResize);
     if (typeof ResizeObserver !== 'undefined') {
@@ -734,6 +742,7 @@ export class BoardRenderer {
     this.resizeObserver = null;
     if (!this.interactive) return;
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.viewportEl.removeEventListener('contextmenu', this.onContextMenu);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     this.canvas.removeEventListener('mousemove', this.onMouseMove);
     this.canvas.removeEventListener('mouseleave', this.onMouseLeave);
@@ -748,8 +757,8 @@ export class BoardRenderer {
       this.viewportEl.removeEventListener('mousedown', this.onViewportMouseDown);
       this.viewportEl.removeEventListener('auxclick', this.onViewportAuxClick);
       window.removeEventListener('mousemove', this.onWindowMouseMove);
-      window.removeEventListener('blur', this.onWindowBlur);
     }
+    window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('mouseup', this.onWindowMouseUp);
     window.removeEventListener('resize', this.onWindowResize);
   }
@@ -806,6 +815,7 @@ export class BoardRenderer {
     this.hoverCell = null;
     this.touchHoverCell = null;
     this.touchHoverSuppressed = false;
+    this.activeTouchId = null;
     this.chordPreviewCenter = null;
     this.leftDown = false;
     this.rightDown = false;
@@ -820,7 +830,7 @@ export class BoardRenderer {
   }
 
   private onMouseDown = (ev: MouseEvent): void => {
-    if (performance.now() - this.lastTouchAtMs < 600) return;
+    if (this.activeTouchId !== null || performance.now() - this.lastTouchAtMs < 600) return;
     if (!this.isEnabled()) {
       this.clearPlayInputState();
       return;
@@ -869,7 +879,7 @@ export class BoardRenderer {
 
   private onMouseMove = (ev: MouseEvent): void => {
     if (this.middlePanning) return;
-    if (performance.now() - this.lastTouchAtMs < 600) return;
+    if (this.activeTouchId !== null || performance.now() - this.lastTouchAtMs < 600) return;
     if (!this.isEnabled()) {
       if (this.hoverCell || this.chordPreviewCenter) {
         this.clearPlayInputState();
@@ -892,6 +902,7 @@ export class BoardRenderer {
   };
 
   private onMouseLeave = (): void => {
+    if (this.activeTouchId !== null || performance.now() - this.lastTouchAtMs < 600) return;
     this.hoverCell = null;
     if (this.lastData) this.render(this.lastData);
   };
@@ -901,7 +912,7 @@ export class BoardRenderer {
       this.stopMiddlePan();
       return;
     }
-    if (performance.now() - this.lastTouchAtMs < 600) return;
+    if (this.activeTouchId !== null || performance.now() - this.lastTouchAtMs < 600) return;
     if (!this.lastData || !this.isEnabled()) {
       this.clearPlayInputState();
       return;
@@ -964,6 +975,7 @@ export class BoardRenderer {
     if (!res.startLongPress || !res.tapCandidate || !this.isEnabled()) {
       if (this.touch.isMultiTouchGesture() || ev.touches.length >= 2) {
         this.touchHoverSuppressed = true;
+        this.activeTouchId = null;
         this.touchStartCell = null;
       }
       if (this.touchHoverCell !== null || this.chordPreviewCenter !== null) {
@@ -974,6 +986,7 @@ export class BoardRenderer {
       return;
     }
 
+    this.activeTouchId = res.tapCandidate.id;
     this.touchPressStartX = res.tapCandidate.clientX;
     this.touchPressStartY = res.tapCandidate.clientY;
     this.touchHoverSuppressed = false;
@@ -1069,11 +1082,20 @@ export class BoardRenderer {
 
     let movedPastHoverThreshold = ev.touches.length >= 2;
     if (!movedPastHoverThreshold && ev.touches.length === 1) {
-      const t = ev.touches[0]!;
-      const dx = t.clientX - this.touchPressStartX;
-      const dy = t.clientY - this.touchPressStartY;
-      movedPastHoverThreshold =
-        dx * dx + dy * dy >= TOUCH_HOVER_MOVE_THRESHOLD_PX * TOUCH_HOVER_MOVE_THRESHOLD_PX;
+      let tracked: Touch | null = null;
+      for (let i = 0; i < ev.touches.length; i++) {
+        const candidate = ev.touches[i]!;
+        if (this.activeTouchId === null || candidate.identifier === this.activeTouchId) {
+          tracked = candidate;
+          break;
+        }
+      }
+      if (tracked) {
+        const dx = tracked.clientX - this.touchPressStartX;
+        const dy = tracked.clientY - this.touchPressStartY;
+        movedPastHoverThreshold =
+          dx * dx + dy * dy >= TOUCH_HOVER_MOVE_THRESHOLD_PX * TOUCH_HOVER_MOVE_THRESHOLD_PX;
+      }
     }
 
     const shouldSuppressHover =
@@ -1113,6 +1135,7 @@ export class BoardRenderer {
     this.touchHoverCell = null;
     if (ev.touches.length === 0 || isCancel) {
       this.touchHoverSuppressed = false;
+      this.activeTouchId = null;
     }
     const res = this.touch.onTouchEndOrCancel(
       this.toTouchSamples(ev.touches),
