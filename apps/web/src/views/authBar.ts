@@ -152,14 +152,16 @@ export class AuthBarController {
       : '';
 
     const feedbackBtnHtml = this.onOpenFeedback
-      ? `<button
-          type="button"
-          class="topbar-icon-btn"
-          id="btn-topbar-feedback"
-          aria-label="Send feedback"
-          title="Send feedback"
-        >${TOPBAR_ICON_FEEDBACK}</button>`
-      : '';
+      ? `<div class="topbar-center">
+          <button
+            type="button"
+            class="topbar-feedback-pill"
+            id="btn-topbar-feedback"
+            aria-label="Send feedback"
+            title="Send feedback"
+          >${TOPBAR_ICON_FEEDBACK}<span class="topbar-feedback-label">Feedback</span></button>
+        </div>`
+      : `<div class="topbar-center"></div>`;
 
     const settingsBtnHtml = this.onOpenSettings
       ? `<button
@@ -212,27 +214,29 @@ export class AuthBarController {
 
     return `
       <header class="topbar">
-        <div class="topbar-left">
-          <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
-            <span class="brand-mark" aria-hidden="true">M</span>
-            <span class="brand-title">MineDuel</span>
-          </button>
-          <span
-            class="online-indicator"
-            id="online-players-indicator"
-            aria-label="${escapeHtml(onlineAria)}"
-            title="${escapeHtml(onlineAria)}"
-            ${hasOnline ? '' : 'hidden'}
-          ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
-          ${showConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
+        <div class="topbar-row">
+          <div class="topbar-left">
+            <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
+              <span class="brand-mark" aria-hidden="true">M</span>
+              <span class="brand-title">MineDuel</span>
+            </button>
+            <span
+              class="online-indicator"
+              id="online-players-indicator"
+              aria-label="${escapeHtml(onlineAria)}"
+              title="${escapeHtml(onlineAria)}"
+              ${hasOnline ? '' : 'hidden'}
+            ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
+            ${showConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
+          </div>
+          ${feedbackBtnHtml}
+          <div class="topbar-right">
+            ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
+            ${settingsBtnHtml}
+            ${profileHtml}
+          </div>
         </div>
         ${navHtml}
-        <div class="topbar-right">
-          ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
-          ${feedbackBtnHtml}
-          ${settingsBtnHtml}
-          ${profileHtml}
-        </div>
       </header>
       ${modalHtml}
     `;

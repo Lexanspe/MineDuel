@@ -9,6 +9,11 @@ import type { PrimaryTab } from './brandNav';
 import { escapeHtml, formatQueueClock, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
 
+function formatOnlineAriaLabel(count: number | null): string {
+  if (count === null) return '';
+  return count === 1 ? '1 player online' : `${count} players online`;
+}
+
 export class LobbyViewController {
   private joinCode = '';
   private activeTab: PrimaryTab = 'play';
@@ -160,6 +165,21 @@ export class LobbyViewController {
     this.syncQueueTicker(snap, root);
   }
 
+  patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
+    const indicator = root.querySelector('#play-online-indicator') as HTMLElement | null;
+    if (!indicator) return;
+    const countEl = root.querySelector('#play-online-count');
+    if (snap.onlineCount === null) {
+      indicator.hidden = true;
+      indicator.setAttribute('aria-label', '');
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+    indicator.hidden = false;
+    indicator.setAttribute('aria-label', formatOnlineAriaLabel(snap.onlineCount));
+    if (countEl) countEl.textContent = String(snap.onlineCount);
+  }
+
   syncQueueTicker(snap: ClientSnapshot, root: HTMLElement): void {
     if (snap.queueMode && !this.queueTimer) {
       this.queueTimer = setInterval(() => {
@@ -227,6 +247,8 @@ export class LobbyViewController {
         : 'Random board — mistakes add time penalties.';
     const cta = this.getFindMatchButtonState(snap);
     const soloBest = this.getSoloBestSummary?.() ?? null;
+    const hasOnline = snap.onlineCount !== null;
+    const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
 
     const welcomeBanner = !snap.user
       ? `
@@ -247,7 +269,15 @@ export class LobbyViewController {
         <section class="play-card play-card-primary" aria-labelledby="play-quickmatch-title">
           <div class="play-card-head">
             <h2 class="play-card-title" id="play-quickmatch-title">1v1 Quick Match</h2>
-            <span class="play-card-meta mono">${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} · ${RANKED_BOARD_CONFIG.mines} mines</span>
+            <span class="play-card-meta-group">
+              <span
+                class="play-online-indicator"
+                id="play-online-indicator"
+                aria-label="${escapeHtml(onlineAria)}"
+                ${hasOnline ? '' : 'hidden'}
+              ><span class="online-indicator-dot" aria-hidden="true"></span><span class="mono" id="play-online-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span>
+              <span class="play-card-meta mono">${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} · ${RANKED_BOARD_CONFIG.mines} mines</span>
+            </span>
           </div>
 
           <div class="play-toggles">

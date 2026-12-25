@@ -177,6 +177,44 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(populatedHistoryHtml).toContain('>Replays (3)</button>');
   });
 
+  it('renders and surgically patches mobile online count inside the Play 1v1 Quick Match card header without changing getRenderKey', () => {
+    const fakeClient = {
+      getServerNowMs: () => 0,
+    } as unknown as GameClient;
+    const lobby = new LobbyViewController(fakeClient, () => {}, () => {}, () => {});
+
+    const nullSnap = makeSnapshot('u_host');
+    const liveSnap: ClientSnapshot = { ...nullSnap, onlineCount: 7 };
+    expect(lobby.getRenderKey(liveSnap)).toBe(lobby.getRenderKey(nullSnap));
+
+    const hiddenHtml = lobby.render(nullSnap);
+    expect(hiddenHtml).toMatch(/id="play-online-indicator"[^>]*hidden/);
+
+    const shownHtml = lobby.render(liveSnap);
+    expect(shownHtml).toContain('id="play-online-count">7</span> online');
+    expect(shownHtml).not.toMatch(/id="play-online-indicator"[^>]*hidden/);
+
+    const attrs = new Map<string, string>();
+    const indicator = {
+      hidden: true,
+      setAttribute: (k: string, v: string) => attrs.set(k, v),
+    };
+    const countEl = { textContent: '' };
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#play-online-indicator' ? indicator : sel === '#play-online-count' ? countEl : null,
+    } as unknown as HTMLElement;
+
+    lobby.patchOnlineCount(fakeRoot, { ...nullSnap, onlineCount: 1 });
+    expect(indicator.hidden).toBe(false);
+    expect(countEl.textContent).toBe('1');
+    expect(attrs.get('aria-label')).toBe('1 player online');
+
+    lobby.patchOnlineCount(fakeRoot, nullSnap);
+    expect(indicator.hidden).toBe(true);
+    expect(countEl.textContent).toBe('');
+  });
+
   it('shows 4 presets, hides custom inputs on standard preset, removes duplicate Host badge, and shows read-only view for guests', () => {
     vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
     const room = makeRoom();

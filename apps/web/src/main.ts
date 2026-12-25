@@ -427,6 +427,7 @@ const render = (): void => {
     const lobbyKey = lobbyView.getRenderKey(snap);
     if (!viewChanged && lobbyKey === lastLobbyKey && mainSlot.querySelector('#queue-dock-shell')) {
       lobbyView.patchQueueDock(mainSlot, snap);
+      lobbyView.patchOnlineCount(mainSlot, snap);
       return;
     }
     lastLobbyKey = lobbyKey;
@@ -1139,6 +1140,9 @@ client.subscribe((snap) => {
   prevSnap = snap;
   if (prev !== null && isPresenceOnlyChange(prev, snap)) {
     authBar.patchOnlineCount(topbarSlot, snap);
+    if (lastRenderedView === 'lobby') {
+      lobbyView.patchOnlineCount(mainSlot, snap);
+    }
     return;
   }
   const nextMatchId = snap.match?.matchId ?? null;

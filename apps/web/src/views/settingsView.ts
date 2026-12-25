@@ -317,10 +317,12 @@ export class SettingsViewController {
           </div>
         </div>
 
-        <div class="seg-control settings-tabs" role="tablist" aria-label="Settings sections">
-          <button type="button" role="tab" class="seg-btn${this.activeTab === 'board' ? ' is-active' : ''}" id="tab-settings-board" data-settings-tab="board" aria-selected="${this.activeTab === 'board' ? 'true' : 'false'}">Board</button>
-          <button type="button" role="tab" class="seg-btn${this.activeTab === 'audio' ? ' is-active' : ''}" id="tab-settings-audio" data-settings-tab="audio" aria-selected="${this.activeTab === 'audio' ? 'true' : 'false'}">Audio</button>
-          <button type="button" role="tab" class="seg-btn${this.activeTab === 'account' ? ' is-active' : ''}" id="tab-settings-account" data-settings-tab="account" aria-selected="${this.activeTab === 'account' ? 'true' : 'false'}">Account</button>
+        <div class="settings-tabs-sticky">
+          <div class="seg-control settings-tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" role="tab" class="seg-btn${this.activeTab === 'board' ? ' is-active' : ''}" id="tab-settings-board" data-settings-tab="board" aria-selected="${this.activeTab === 'board' ? 'true' : 'false'}">Board</button>
+            <button type="button" role="tab" class="seg-btn${this.activeTab === 'audio' ? ' is-active' : ''}" id="tab-settings-audio" data-settings-tab="audio" aria-selected="${this.activeTab === 'audio' ? 'true' : 'false'}">Audio</button>
+            <button type="button" role="tab" class="seg-btn${this.activeTab === 'account' ? ' is-active' : ''}" id="tab-settings-account" data-settings-tab="account" aria-selected="${this.activeTab === 'account' ? 'true' : 'false'}">Account</button>
+          </div>
         </div>
 
         <section class="play-card settings-tab-panel" data-settings-panel="board" role="tabpanel" aria-labelledby="tab-settings-board"${this.activeTab === 'board' ? '' : ' hidden'}>

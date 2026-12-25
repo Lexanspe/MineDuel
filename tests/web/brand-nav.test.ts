@@ -436,7 +436,7 @@ describe('AuthBarController online players indicator', () => {
     expect(discRight![1]).toContain('id="btn-open-profile"');
   });
 
-  it('renders a compact Feedback icon button in .topbar-right between nav tabs and Settings/Profile and wires click', () => {
+  it('renders a centered labeled Feedback pill inside .topbar-center between .topbar-left and .topbar-right, with nav tabs in .topbar-nav below', () => {
     let opened = 0;
     const authBar = new AuthBarController(
       {} as GameClient,
@@ -462,18 +462,25 @@ describe('AuthBarController online players indicator', () => {
         onlineCount: 5,
       }),
     );
+    const rowIdx = html.indexOf('class="topbar-row"');
     const leftIdx = html.indexOf('class="topbar-left"');
-    const navIdx = html.indexOf('class="topbar-nav"');
-    const rightIdx = html.indexOf('class="topbar-right"');
+    const centerIdx = html.indexOf('class="topbar-center"');
     const feedbackIdx = html.indexOf('id="btn-topbar-feedback"');
+    const rightIdx = html.indexOf('class="topbar-right"');
     const settingsIdx = html.indexOf('id="btn-open-settings"');
     const profileIdx = html.indexOf('id="btn-open-profile"');
-    expect(leftIdx).toBeGreaterThan(-1);
-    expect(navIdx).toBeGreaterThan(leftIdx);
-    expect(rightIdx).toBeGreaterThan(navIdx);
-    expect(feedbackIdx).toBeGreaterThan(rightIdx);
-    expect(settingsIdx).toBeGreaterThan(feedbackIdx);
+    const navIdx = html.indexOf('class="topbar-nav"');
+    expect(rowIdx).toBeGreaterThan(-1);
+    expect(leftIdx).toBeGreaterThan(rowIdx);
+    expect(centerIdx).toBeGreaterThan(leftIdx);
+    expect(feedbackIdx).toBeGreaterThan(centerIdx);
+    expect(rightIdx).toBeGreaterThan(feedbackIdx);
+    expect(settingsIdx).toBeGreaterThan(rightIdx);
     expect(profileIdx).toBeGreaterThan(settingsIdx);
+    expect(navIdx).toBeGreaterThan(profileIdx);
+    expect(html).toContain('class="topbar-feedback-pill"');
+    expect(html).toContain('<span class="topbar-feedback-label">Feedback</span>');
+    expect(html.slice(rightIdx)).not.toContain('id="btn-topbar-feedback"');
 
     let clickHandler: (() => void) | null = null;
     const fakeBtn = {
