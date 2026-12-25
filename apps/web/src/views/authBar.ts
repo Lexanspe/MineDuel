@@ -89,12 +89,11 @@ export class AuthBarController {
 
     const userHtml = snap.user
       ? snap.user.isGuest
-        ? `<span class="pill">${escapeHtml(snap.user.username)} <span class="muted">(Guest)</span></span>`
-        : `<button type="button" class="pill pill-btn${this.isViewingOwnProfile?.() ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${escapeHtml(snap.user.username)}</button>`
+        ? `<span class="topbar-action topbar-guest-tag" id="topbar-guest-tag"><span class="topbar-user-name">${escapeHtml(snap.user.username)}</span> <span class="topbar-guest-suffix">(Guest)</span></span>`
+        : `<button type="button" class="btn btn-sm topbar-action topbar-user-btn${this.isViewingOwnProfile?.() ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${escapeHtml(snap.user.username)}</button>`
       : `
-        <button class="btn btn-primary btn-sm" id="btn-top-guest">Play as Guest</button>
-        <button class="btn btn-sm" id="btn-open-login">Sign In</button>
-        <button class="btn btn-sm" id="btn-open-register">Register</button>
+        <button type="button" class="btn btn-sm topbar-action" id="btn-open-login">Sign In</button>
+        <button type="button" class="btn btn-sm topbar-action" id="btn-open-register">Register</button>
       `;
 
     const modalHtml = this.modalMode
@@ -132,7 +131,7 @@ export class AuthBarController {
     const settingsActive = Boolean(this.isViewingSettings?.());
     const settingsBtnHtml = this.onOpenSettings
       ? `<button
-          class="btn btn-sm btn-toggle${settingsActive ? ' is-active' : ''}"
+          class="btn btn-sm btn-toggle topbar-action${settingsActive ? ' is-active' : ''}"
           id="btn-open-settings"
           type="button"
           aria-pressed="${settingsActive ? 'true' : 'false'}"
@@ -150,17 +149,19 @@ export class AuthBarController {
               <span class="brand-sub">1v1 Minesweeper</span>
             </span>
           </button>
-          <span
-            class="online-indicator"
-            id="online-players-indicator"
-            aria-label="${escapeHtml(onlineAria)}"
-            title="${escapeHtml(onlineAria)}"
-            ${hasOnline ? '' : 'hidden'}
-          ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
+          <div class="topbar-status">
+            ${snap.user ? `<span class="topbar-status-pill topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
+            <span
+              class="topbar-status-pill online-indicator"
+              id="online-players-indicator"
+              aria-label="${escapeHtml(onlineAria)}"
+              title="${escapeHtml(onlineAria)}"
+              ${hasOnline ? '' : 'hidden'}
+            ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
+          </div>
         </div>
         <div class="topbar-right">
-          ${snap.user ? `<span class="pill ${connClass}"><span class="dot"></span>${connLabel}</span>` : ''}
-          ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm" id="btn-reconnect" type="button">Reconnect</button>` : ''}
+          ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-action" id="btn-reconnect" type="button">Reconnect</button>` : ''}
           ${userHtml}
           ${settingsBtnHtml}
         </div>
@@ -180,12 +181,6 @@ export class AuthBarController {
     root.querySelector('#btn-reconnect')?.addEventListener('click', () => {
       this.client.clearError();
       this.client.connectSocket();
-    });
-    root.querySelector('#btn-top-guest')?.addEventListener('click', () => {
-      void this.client.loginAsGuest().catch((err) => {
-        this.modalError = err instanceof Error ? err.message : 'Guest login failed';
-        this.onRerender();
-      });
     });
     root.querySelector('#btn-open-login')?.addEventListener('click', () => this.openModal('login'));
     root.querySelector('#btn-open-register')?.addEventListener('click', () => this.openModal('register'));

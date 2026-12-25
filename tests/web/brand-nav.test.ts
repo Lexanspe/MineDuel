@@ -361,4 +361,49 @@ describe('AuthBarController online players indicator', () => {
     expect(indicatorAttrs.get('aria-label')).toBe('');
     expect(indicatorAttrs.get('title')).toBe('');
   });
+
+  it('places connection status beside online count in .topbar-left and removes duplicate Play as Guest CTA', () => {
+    const authBar = makeAuthBar();
+
+    const signedOutHtml = authBar.render(
+      makeSnapshot({ user: null, token: null, connectionStatus: 'DISCONNECTED', onlineCount: 2 }),
+    );
+    expect(signedOutHtml).not.toContain('id="btn-top-guest"');
+    expect(signedOutHtml).not.toContain('Play as Guest');
+    expect(signedOutHtml).not.toContain('id="topbar-conn-status"');
+    expect(signedOutHtml).toContain('class="btn btn-sm topbar-action" id="btn-open-login"');
+    expect(signedOutHtml).toContain('class="btn btn-sm topbar-action" id="btn-open-register"');
+    expect(signedOutHtml).toContain('class="btn btn-sm btn-toggle topbar-action"');
+
+    const guestHtml = authBar.render(
+      makeSnapshot({
+        user: { userId: 'u_g', username: 'Guest-42', isGuest: true, createdAtMs: 0 },
+        connectionStatus: 'CONNECTED',
+        onlineCount: 3,
+      }),
+    );
+    const leftMatch = guestHtml.match(/<div class="topbar-left">([\s\S]*?)<\/div>\s*<div class="topbar-right">/);
+    const rightMatch = guestHtml.match(/<div class="topbar-right">([\s\S]*?)<\/div>\s*<\/header>/);
+    expect(leftMatch).not.toBeNull();
+    expect(rightMatch).not.toBeNull();
+    expect(leftMatch![1]).toContain('id="topbar-conn-status"');
+    expect(leftMatch![1]).toContain('class="topbar-status-dot"');
+    expect(leftMatch![1]).toContain('id="online-players-indicator"');
+    expect(rightMatch![1]).not.toContain('id="topbar-conn-status"');
+    expect(rightMatch![1]).toContain('class="topbar-action topbar-guest-tag" id="topbar-guest-tag"');
+    expect(rightMatch![1]).toContain('topbar-action');
+
+    const disconnectedRegHtml = authBar.render(
+      makeSnapshot({
+        user: { userId: 'u_r', username: 'Alice', isGuest: false, createdAtMs: 0 },
+        connectionStatus: 'DISCONNECTED',
+        onlineCount: 1,
+      }),
+    );
+    const discRight = disconnectedRegHtml.match(/<div class="topbar-right">([\s\S]*?)<\/div>\s*<\/header>/);
+    expect(disconnectedRegHtml).toContain('topbar-conn-pill offline');
+    expect(disconnectedRegHtml).toContain('>Offline</span>');
+    expect(discRight![1]).toContain('class="btn btn-sm topbar-action" id="btn-reconnect"');
+    expect(discRight![1]).toContain('class="btn btn-sm topbar-action topbar-user-btn" id="btn-open-profile"');
+  });
 });
