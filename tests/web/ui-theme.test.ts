@@ -771,11 +771,13 @@ describe('Clean UI & board theme', () => {
           getBoundingClientRect: () => ({ left: 0, top: 0, width: 102, height: 102 }),
         });
 
+        let currentInputMode: 'reveal' | 'flag' = 'reveal';
         const renderer = new BoardRenderer(canvas, {
           interactive: true,
           callbacks: {
             isInputEnabled: () => true,
             isLeftClickChordEnabled: () => true,
+            getInputMode: () => currentInputMode,
             getUiTheme: () => theme,
             isTouchHoverEnabled: () => true,
           },
@@ -839,6 +841,27 @@ describe('Clean UI & board theme', () => {
         });
         expect(hasChordFill()).toBe(false);
 
+        // Holding steady on a revealed number in Flag mode also keeps chord preview active indefinitely past 210ms.
+        currentInputMode = 'flag';
+        viewport.dispatch('touchstart', {
+          touches: [{ identifier: 11, clientX: 51, clientY: 51 }],
+          preventDefault: vi.fn(),
+        });
+        fills.length = 0;
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
+        expect(hasChordFill()).toBe(true);
+        fills.length = 0;
+        vi.advanceTimersByTime(600);
+        renderer.render({ boardKey: `touch-chord-${theme}`, width: 3, height: 3, cells, values, nowMs: 1600 });
+        expect(hasChordFill()).toBe(true);
+        fills.length = 0;
+        viewport.dispatch('touchend', {
+          touches: [],
+          changedTouches: [{ identifier: 11, clientX: 51, clientY: 51 }],
+        });
+        expect(hasChordFill()).toBe(false);
+        currentInputMode = 'reveal';
+
         // Press hidden cell (0,0) and stay stationary => hover highlight activates after delay.
         viewport.dispatch('touchstart', {
           touches: [{ identifier: 2, clientX: 15, clientY: 15 }],
@@ -846,28 +869,33 @@ describe('Clean UI & board theme', () => {
         });
         fills.length = 0;
         expect(hasHoverFill()).toBe(false);
+        // Sub-threshold movement (8px < 10px) does not cancel pending hover.
+        viewport.dispatch('touchmove', {
+          touches: [{ identifier: 2, clientX: 23, clientY: 15 }],
+          preventDefault: vi.fn(),
+        });
         vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
         expect(hasHoverFill()).toBe(true);
 
-        // Move >= 8px => cancels hover immediately and suppresses it until touchend.
+        // Move >= 10px => cancels hover immediately and suppresses it until touchend.
         fills.length = 0;
         viewport.dispatch('touchmove', {
-          touches: [{ identifier: 2, clientX: 25, clientY: 15 }],
+          touches: [{ identifier: 2, clientX: 26, clientY: 15 }],
           preventDefault: vi.fn(),
         });
         expect(hasHoverFill()).toBe(false);
         viewport.dispatch('touchend', {
           touches: [],
-          changedTouches: [{ identifier: 2, clientX: 25, clientY: 15 }],
+          changedTouches: [{ identifier: 2, clientX: 26, clientY: 15 }],
         });
 
-        // Moving >= 8px BEFORE delay cancels pending timer so highlight never appears.
+        // Moving >= 10px BEFORE delay cancels pending timer so highlight never appears.
         viewport.dispatch('touchstart', {
           touches: [{ identifier: 3, clientX: 51, clientY: 51 }],
           preventDefault: vi.fn(),
         });
         viewport.dispatch('touchmove', {
-          touches: [{ identifier: 3, clientX: 60, clientY: 51 }],
+          touches: [{ identifier: 3, clientX: 62, clientY: 51 }],
           preventDefault: vi.fn(),
         });
         fills.length = 0;
@@ -875,7 +903,7 @@ describe('Clean UI & board theme', () => {
         expect(hasChordFill()).toBe(false);
         viewport.dispatch('touchend', {
           touches: [],
-          changedTouches: [{ identifier: 3, clientX: 60, clientY: 51 }],
+          changedTouches: [{ identifier: 3, clientX: 62, clientY: 51 }],
         });
 
         // Multi-finger pinch suppresses chord preview immediately.

@@ -24,6 +24,7 @@ import {
   computeWheelZoom,
   resolvePrimaryAction,
   resolveSecondaryAction,
+  TOUCH_DRAG_THRESHOLD_PX,
   TOUCH_LONG_PRESS_MS,
   type BoardAction,
 } from './boardInput';
@@ -39,7 +40,7 @@ export const CLEAN_REVEALED_DIVIDER = '#363532';
 export const CLEAN_REVEALED_CONTOUR = CLEAN_ISLAND_FRAME;
 export const CLEAN_FLAGGED_CONTOUR = CLEAN_ISLAND_FRAME;
 export const TOUCH_HOVER_DELAY_MS = 65;
-export const TOUCH_HOVER_MOVE_THRESHOLD_PX = 8;
+export const TOUCH_HOVER_MOVE_THRESHOLD_PX = TOUCH_DRAG_THRESHOLD_PX;
 
 export interface GridPoint {
   readonly x: number;
@@ -1047,6 +1048,11 @@ export class BoardRenderer {
       const cellPt = this.touchStartCell;
       const idx = cellPt.y * this.lastData.width + cellPt.x;
       const cell = this.lastData.cells[idx] ?? 'hidden';
+      // Never fire a long-press secondary action on revealed cells (in either Reveal or Flag mode):
+      // holding a revealed number keeps chordPreviewCenter active indefinitely until release or pan.
+      if (cell === 'revealed') {
+        return;
+      }
       const val = this.lastData.values[idx] ?? 0;
       const leftChord = this.callbacks.isLeftClickChordEnabled?.() ?? true;
       const action = resolveSecondaryAction(cell, val, this.getInputMode(), leftChord);
