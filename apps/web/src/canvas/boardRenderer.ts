@@ -258,9 +258,9 @@ export function tracePaddedPredicateLoops(
 }
 
 /**
- * Traces unified contour loops for unrevealed cells (`hidden` and `flagged` treated identically),
- * padded by 1 clamped border cell on all four sides so outer board edges never receive an interior
- * contour border or double-rounded cutout.
+ * Traces contour loops for unrevealed (`hidden`) cells only — treating `flagged` cells as outside
+ * the unrevealed region (just like `revealed` cells) so unrevealed borders stay straight under flags —
+ * padded by 1 clamped border cell on all four sides so outer board edges never receive an interior contour.
  */
 export function tracePaddedUnrevealedLoops(
   cells: readonly PublicCellState[],
@@ -272,7 +272,7 @@ export function tracePaddedUnrevealedLoops(
     cells,
     width,
     height,
-    (state) => state === 'hidden' || state === 'flagged',
+    (state) => state === 'hidden',
     diagonalMode,
   );
 }
@@ -1789,7 +1789,7 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2: Unified unrevealed region (hidden + flagged) with zero outer dark border on revealed cells.
+    // Layer 2: Unrevealed (`hidden`) regions only (flagged cells are outside so borders stay straight under flags).
     const unrevLoops = tracePaddedUnrevealedLoops(data.cells, data.width, data.height, 'split');
     if (unrevLoops.length > 0) {
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
@@ -1852,82 +1852,86 @@ export class BoardRenderer {
         }
       }
 
-      // Layer 2b: Distinct flagged regions bordered continuously with the revealed cell background color.
-      const flagLoops = tracePaddedPredicateLoops(
-        data.cells,
-        data.width,
-        data.height,
-        (state) => state === 'flagged',
-        'split',
-      );
-      if (flagLoops.length > 0) {
-        const flagPixelLoops = flagLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
-        this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
-        ctx.fillStyle = palette.cleanFlaggedBg;
-        ctx.fill('evenodd');
+      ctx.restore();
+    }
 
-        // Continuous dividing border between flagged and unrevealed cells using revealed cell bg color.
-        ctx.strokeStyle = palette.cleanRevealedBg;
-        ctx.lineWidth = frameW;
-        ctx.lineJoin = 'round';
-        ctx.stroke();
-      }
+    // Layer 2b: Flagged tiles rendered independently with distinct bg and clipped revealed-bg border.
+    const flagLoops = tracePaddedPredicateLoops(
+      data.cells,
+      data.width,
+      data.height,
+      (state) => state === 'flagged',
+      'split',
+    );
+    if (flagLoops.length > 0) {
+      const flagPixelLoops = flagLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
+      this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
+      ctx.fillStyle = palette.cleanFlaggedBg;
+      ctx.fill('evenodd');
 
-      for (let y = 0; y < data.height; y++) {
-        for (let x = 0; x < data.width; x++) {
-          const idx = y * data.width + x;
-          if ((data.cells[idx] ?? 'hidden') !== 'flagged') continue;
-          const px = x * s;
-          const py = y * s;
-          const cellAnim = this.anim.getCellAnim(idx, nowMs);
+      // Clipped inward stroke keeps the revealed-bg border strictly inside flagged tiles without dipping into unrevealed edges.
+      ctx.save();
+      this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
+      ctx.clip('evenodd');
+      ctx.strokeStyle = palette.cleanRevealedBg;
+      ctx.lineWidth = frameW * 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
 
-          if (cellAnim && cellAnim.type === 'flag_place') {
-            const p = cellAnim.raw;
-            const flagScale =
-              p < 0.55
-                ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
-                : 1.1 - ((p - 0.55) / 0.45) * 0.1;
-            ctx.save();
-            ctx.translate(px + s / 2, py + s / 2);
-            ctx.scale(flagScale, flagScale);
-            this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
-            ctx.restore();
-          } else {
-            this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
-          }
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        const idx = y * data.width + x;
+        if ((data.cells[idx] ?? 'hidden') !== 'flagged') continue;
+        const px = x * s;
+        const py = y * s;
+        const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
-          if (mineSet && !mineSet.has(idx)) {
-            const overlayAlpha = finish
-              ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
-              : 1;
-            if (overlayAlpha > 0.01) {
-              const drawWrongFlag = (ox: number, oy: number) => {
-                ctx.strokeStyle = '#ca3431';
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(ox + 4, oy + 4);
-                ctx.lineTo(ox + s - 4, oy + s - 4);
-                ctx.moveTo(ox + s - 4, oy + 4);
-                ctx.lineTo(ox + 4, oy + s - 4);
-                ctx.stroke();
-              };
-              if (overlayAlpha < 0.999) {
-                const scale = 0.86 + 0.14 * overlayAlpha;
-                ctx.save();
-                ctx.globalAlpha = overlayAlpha;
-                ctx.translate(px + s / 2, py + s / 2);
-                ctx.scale(scale, scale);
-                drawWrongFlag(-s / 2, -s / 2);
-                ctx.restore();
-              } else {
-                drawWrongFlag(px, py);
-              }
+        if (cellAnim && cellAnim.type === 'flag_place') {
+          const p = cellAnim.raw;
+          const flagScale =
+            p < 0.55
+              ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
+              : 1.1 - ((p - 0.55) / 0.45) * 0.1;
+          ctx.save();
+          ctx.translate(px + s / 2, py + s / 2);
+          ctx.scale(flagScale, flagScale);
+          this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
+          ctx.restore();
+        } else {
+          this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
+        }
+
+        if (mineSet && !mineSet.has(idx)) {
+          const overlayAlpha = finish
+            ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+            : 1;
+          if (overlayAlpha > 0.01) {
+            const drawWrongFlag = (ox: number, oy: number) => {
+              ctx.strokeStyle = '#ca3431';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(ox + 4, oy + 4);
+              ctx.lineTo(ox + s - 4, oy + s - 4);
+              ctx.moveTo(ox + s - 4, oy + 4);
+              ctx.lineTo(ox + 4, oy + s - 4);
+              ctx.stroke();
+            };
+            if (overlayAlpha < 0.999) {
+              const scale = 0.86 + 0.14 * overlayAlpha;
+              ctx.save();
+              ctx.globalAlpha = overlayAlpha;
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(scale, scale);
+              drawWrongFlag(-s / 2, -s / 2);
+              ctx.restore();
+            } else {
+              drawWrongFlag(px, py);
             }
           }
         }
       }
-
-      ctx.restore();
     }
 
     // Layer 3: Detonated mine_hit cells.

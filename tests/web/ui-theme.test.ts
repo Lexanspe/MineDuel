@@ -439,8 +439,22 @@ describe('Clean UI & board theme', () => {
     expect(holeInset).toContainEqual({ x: s - inset, y: s * 2 + inset });
   });
 
-  it('traces padded unified unrevealed loops merging hidden and flagged seamlessly with no outer frame edges', () => {
-    // 3x3 board with revealed corner (0,0), flagged (0,1), and hidden cells everywhere else.
+  it('traces padded unrevealed loops treating flagged cells as outside so borders stay straight under flags', () => {
+    // Row 0: [R] [F] [R], Row 1: [H] [H] [H] => unrevealed row has a completely straight horizontal top edge at y=1.
+    const rowBelowFlag: PublicCellState[] = [
+      'revealed', 'flagged', 'revealed',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const rowLoops = tracePaddedUnrevealedLoops(rowBelowFlag, 3, 2, 'split');
+    expect(rowLoops).toHaveLength(1);
+    expect(rowLoops[0]).toEqual([
+      { x: -1, y: 1 },
+      { x: 4, y: 1 },
+      { x: 4, y: 3 },
+      { x: -1, y: 3 },
+    ]);
+
+    // 3x3 board with revealed (0,0) and flagged (0,1) => both are outside hidden, cutting a clean straight edge at x=1, y<=2.
     const cells: PublicCellState[] = [
       'revealed', 'hidden', 'hidden',
       'flagged', 'hidden', 'hidden',
@@ -449,22 +463,20 @@ describe('Clean UI & board theme', () => {
     const loops = tracePaddedUnrevealedLoops(cells, 3, 3, 'split');
     expect(loops).toHaveLength(1);
     const loop = loops[0]!;
-    // All board outer edges are padded out to -1 / 4 (strictly outside [0..3, 0..3]).
     expect(loop.some((p) => p.x === -1)).toBe(true);
     expect(loop.some((p) => p.x === 4)).toBe(true);
     expect(loop.some((p) => p.y === -1)).toBe(true);
     expect(loop.some((p) => p.y === 4)).toBe(true);
-    // Flagged cell (0,1) merges seamlessly with hidden cells: only the revealed (0,0) pocket corner (1,1) cuts in.
-    expect(loop).toContainEqual({ x: 1, y: 1 });
+    expect(loop).toContainEqual({ x: 1, y: 2 });
     expect(loop).toContainEqual({ x: 1, y: -1 });
-    expect(loop).toContainEqual({ x: -1, y: 1 });
+    expect(loop).toContainEqual({ x: -1, y: 2 });
 
-    // All-unrevealed/flagged board produces a single outer padded rectangle with zero interior cuts.
-    const allHiddenOrFlagged: PublicCellState[] = [
-      'hidden', 'flagged',
-      'flagged', 'hidden',
+    // All-hidden board produces a single outer padded rectangle with zero interior cuts.
+    const allHidden: PublicCellState[] = [
+      'hidden', 'hidden',
+      'hidden', 'hidden',
     ];
-    const fullLoops = tracePaddedUnrevealedLoops(allHiddenOrFlagged, 2, 2, 'split');
+    const fullLoops = tracePaddedUnrevealedLoops(allHidden, 2, 2, 'split');
     expect(fullLoops).toHaveLength(1);
     expect(fullLoops[0]).toEqual([
       { x: -1, y: -1 },
@@ -473,9 +485,11 @@ describe('Clean UI & board theme', () => {
       { x: -1, y: 3 },
     ]);
 
-    // All-revealed board produces zero unrevealed loops.
+    // All-revealed or all-flagged boards produce zero unrevealed loops.
     const allRevealed: PublicCellState[] = ['revealed', 'revealed', 'revealed', 'revealed'];
+    const allFlagged: PublicCellState[] = ['flagged', 'flagged', 'flagged', 'flagged'];
     expect(tracePaddedUnrevealedLoops(allRevealed, 2, 2, 'split')).toHaveLength(0);
+    expect(tracePaddedUnrevealedLoops(allFlagged, 2, 2, 'split')).toHaveLength(0);
   });
 
   it('renders transparent outer corners, unified hidden+flagged contour, revealed-only dividers, reduced digits, and single-color flag icon in Clean mode', () => {
