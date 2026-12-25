@@ -1,3 +1,5 @@
+export type PrimaryTab = 'play' | 'leaderboard' | 'history';
+
 export interface BrandNavContext {
   viewingReplay: boolean;
   viewingProfile?: boolean;

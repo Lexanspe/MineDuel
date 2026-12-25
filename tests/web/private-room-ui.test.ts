@@ -66,7 +66,7 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
-  it('renders only Create, ROOM CODE input, and Join inside the Lobby Custom / Private Room card', () => {
+  it('renders streamlined Play view with single primary CTA, Solo Play second, minimal Private Room third, and separate Leaderboard/History tabs', () => {
     const fakeClient = {
       getServerNowMs: () => 0,
     } as unknown as GameClient;
@@ -75,23 +75,50 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
       () => {},
       () => {},
       () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => 'Best 42.10s · Int',
     );
     const html = lobby.render(makeSnapshot('u_host'));
 
-    const cardStart = html.indexOf('Custom / Private Room');
-    const cardEnd = html.indexOf('Leaderboard', cardStart);
-    expect(cardStart).toBeGreaterThan(-1);
-    expect(cardEnd).toBeGreaterThan(cardStart);
-    const cardHtml = html.slice(cardStart, cardEnd);
+    // Single bright green primary CTA on Play view
+    const primaryMatches = html.match(/btn-primary/g) ?? [];
+    expect(primaryMatches).toHaveLength(1);
+    expect(html).toContain('class="btn btn-primary play-cta-btn" id="btn-play-find-match"');
 
+    // Section ordering: Quick Match -> Solo Play -> Private Room
+    const qmIdx = html.indexOf('1v1 Quick Match');
+    const soloIdx = html.indexOf('Solo Play');
+    const roomIdx = html.indexOf('Private Room');
+    expect(qmIdx).toBeGreaterThan(-1);
+    expect(soloIdx).toBeGreaterThan(qmIdx);
+    expect(roomIdx).toBeGreaterThan(soloIdx);
+
+    // Segmented Mode and Queue controls
+    expect(html).toContain('id="btn-mode-ng"');
+    expect(html).toContain('id="btn-mode-classic"');
+    expect(html).toContain('id="btn-tier-ranked"');
+    expect(html).toContain('id="btn-tier-unranked"');
+
+    // Solo local best summary shown
+    expect(html).toContain('Best 42.10s · Int');
+    expect(html).toContain('id="btn-open-solo"');
+
+    // Leaderboard & Recent Matches removed from Play view
+    expect(html).not.toContain('id="leaderboard-tab-root"');
+    expect(html).not.toContain('id="history-tab-root"');
+    expect(html).not.toContain('Your Recent Matches');
+
+    // Minimal Private Room card with secondary Create Room button and zero config controls
+    const cardHtml = html.slice(roomIdx);
     expect(cardHtml).toContain('id="btn-create-room"');
-    expect(cardHtml).toContain('>Create</button>');
+    expect(cardHtml).toContain('>Create Room</button>');
+    expect(cardHtml).not.toContain('btn-primary');
     expect(cardHtml).toContain('id="join-room-code"');
-    expect(cardHtml).toContain('placeholder="ROOM CODE"');
+    expect(cardHtml).toContain('placeholder="Room code"');
     expect(cardHtml).toContain('id="btn-join-room"');
     expect(cardHtml).toContain('>Join</button>');
-
-    // Removed configuration controls must not appear in Lobby
     expect(cardHtml).not.toContain('data-preset=');
     expect(cardHtml).not.toContain('custom-mode');
     expect(cardHtml).not.toContain('custom-bestof');
@@ -101,6 +128,53 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(cardHtml).not.toContain('Beginner');
     expect(cardHtml).not.toContain('Intermediate');
     expect(cardHtml).not.toContain('Expert');
+
+    // Dedicated Leaderboard tab
+    lobby.setActiveTab('leaderboard');
+    const lbHtml = lobby.render(makeSnapshot('u_host'));
+    expect(lbHtml).toContain('id="leaderboard-tab-root"');
+    expect(lbHtml).toContain('id="tab-lb-ng"');
+    expect(lbHtml).toContain('id="tab-lb-classic"');
+    expect(lbHtml).toContain('id="btn-refresh-data"');
+    expect(lbHtml).not.toContain('id="btn-play-find-match"');
+
+    // Dedicated History tab (empty, signed-out, and BO3 series replay button + outcome coloring)
+    lobby.setActiveTab('history');
+    const emptyHistoryHtml = lobby.render(makeSnapshot('u_host'));
+    expect(emptyHistoryHtml).toContain('id="history-tab-root"');
+    expect(emptyHistoryHtml).toContain('No matches played yet.');
+    expect(emptyHistoryHtml).toContain('id="btn-history-go-play"');
+
+    const signedOutSnap: ClientSnapshot = { ...makeSnapshot('u_host'), user: null, token: null };
+    const signedOutHistoryHtml = lobby.render(signedOutSnap);
+    expect(signedOutHistoryHtml).toContain('Sign in to view your match history and replays.');
+    expect(signedOutHistoryHtml).toContain('id="btn-history-signin"');
+
+    (lobby as unknown as { recentMatches: unknown[] }).recentMatches = [
+      {
+        matchId: 'm_bo3',
+        mode: 'no_guess',
+        isRanked: true,
+        boardConfig: { width: 16, height: 16, mines: 40 },
+        bestOf: 3,
+        players: [
+          { userId: 'u_host', username: 'HostPlayer', isGuest: false },
+          { userId: 'u_opp', username: 'RivalPro', isGuest: false },
+        ],
+        winnerUserId: 'u_host',
+        finalScores: { u_host: 2, u_opp: 1 },
+        replayIds: ['rep_1', 'rep_2', 'rep_3'],
+        createdAtMs: 0,
+        endedAtMs: 1000,
+      },
+    ];
+    const populatedHistoryHtml = lobby.render(makeSnapshot('u_host'));
+    expect(populatedHistoryHtml).toContain('class="history-outcome is-win">Win</span>');
+    expect(populatedHistoryHtml).toContain('RivalPro');
+    expect(populatedHistoryHtml).toContain('2:1');
+    expect(populatedHistoryHtml).toContain('BO3');
+    expect(populatedHistoryHtml).toContain('data-replay-ids="rep_1,rep_2,rep_3"');
+    expect(populatedHistoryHtml).toContain('>Replays (3)</button>');
   });
 
   it('shows live editable settings for the room host and read-only synced settings for non-hosts', () => {

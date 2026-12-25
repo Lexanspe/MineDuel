@@ -339,7 +339,6 @@ export class ProfileViewController {
     const identityStrip = `
       <div class="card profile-header">
         <div class="row" style="gap:10px">
-          <button type="button" class="btn btn-sm" id="btn-profile-back">← Lobby</button>
           <div>
             <div class="row" style="gap:8px">
               <h1 class="profile-username">${escapeHtml(p.username)}</h1>

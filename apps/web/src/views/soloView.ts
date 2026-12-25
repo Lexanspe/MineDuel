@@ -915,7 +915,6 @@ export class SoloViewController {
       <div class="stack" id="solo-menu-root">
         <div class="card profile-header">
           <div class="row" style="gap:10px">
-            <button type="button" class="btn btn-sm" id="btn-solo-back-lobby">← Lobby</button>
             <div>
               <div class="row" style="gap:8px">
                 <h1 class="profile-username">Singleplayer</h1>
@@ -1081,8 +1080,8 @@ export class SoloViewController {
   }
 
   bind(root: HTMLElement): void {
+    void this.onBackToLobby;
     if (this.subView === 'menu') {
-      root.querySelector('#btn-solo-back-lobby')?.addEventListener('click', () => this.onBackToLobby());
       root.querySelectorAll<HTMLElement>('[data-solo-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const next = btn.dataset.soloPreset as SoloPresetId | undefined;

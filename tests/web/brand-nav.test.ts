@@ -205,7 +205,7 @@ describe('AuthBarController brand button', () => {
     expect(brandButtonMatch![1]).not.toContain('<div');
   });
 
-  it('renders an ultra-minimal top bar with brand, Live status, profile link, and Settings (no Elo badges, ANIM, or Logout)', () => {
+  it('renders a slim single-row top bar with brand, icon actions, inline tabs, and disconnect-only status (no Live pill or subtitle)', () => {
     const authBar = new AuthBarController(
       {} as GameClient,
       () => {},
@@ -217,6 +217,9 @@ describe('AuthBarController brand button', () => {
       () => false,
       () => {},
       () => false,
+      () => {},
+      () => 'play',
+      () => {},
     );
 
     const guestHtml = authBar.render(
@@ -233,10 +236,15 @@ describe('AuthBarController brand button', () => {
     expect(guestHtml).not.toContain('topbar-elo-cl');
     expect(guestHtml).not.toContain('id="btn-toggle-anim"');
     expect(guestHtml).not.toContain('id="btn-logout"');
-    expect(guestHtml).not.toContain('id="btn-open-profile"');
+    expect(guestHtml).not.toContain('1v1 Minesweeper');
+    expect(guestHtml).not.toContain('id="topbar-conn-status"');
+    expect(guestHtml).toContain('id="btn-open-profile"');
     expect(guestHtml).toContain('id="btn-open-settings"');
-    expect(guestHtml).toContain('(Guest)');
-    expect(guestHtml).toContain('Live');
+    expect(guestHtml).toContain('id="btn-topbar-feedback"');
+    expect(guestHtml).toContain('>Guest</span>');
+    expect(guestHtml).toContain('data-nav-tab="play"');
+    expect(guestHtml).toContain('data-nav-tab="leaderboard"');
+    expect(guestHtml).toContain('data-nav-tab="history"');
 
     const regHtml = authBar.render(
       makeSnapshot({
@@ -260,11 +268,34 @@ describe('AuthBarController brand button', () => {
     expect(regHtml).not.toContain('topbar-elo-cl');
     expect(regHtml).not.toContain('id="btn-toggle-anim"');
     expect(regHtml).not.toContain('id="btn-logout"');
+    expect(regHtml).not.toContain('id="topbar-conn-status"');
     expect(regHtml).toContain('id="btn-open-profile"');
-    expect(regHtml).toContain('>RegisteredPro</button>');
+    expect(regHtml).toContain('>RegisteredPro</span>');
     expect(regHtml).toContain('id="btn-open-settings"');
-    expect(regHtml).toContain('Live');
     expect(regHtml).not.toContain('>Profile</button>');
+  });
+
+  it('renders mobile bottom navigation with active state for Play, Leaderboard, and History tabs', () => {
+    const picked: string[] = [];
+    const authBar = new AuthBarController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+      () => {},
+      () => false,
+      () => {},
+      () => 'leaderboard',
+      (tab) => picked.push(tab),
+    );
+    const navHtml = authBar.renderBottomNav();
+    expect(navHtml).toContain('data-nav-tab="play"');
+    expect(navHtml).toMatch(/class="bottom-nav-btn is-active" data-nav-tab="leaderboard" aria-current="page"/);
+    expect(navHtml).toContain('data-nav-tab="history"');
   });
 });
 
@@ -363,7 +394,7 @@ describe('AuthBarController online players indicator', () => {
     expect(indicatorAttrs.get('title')).toBe('');
   });
 
-  it('places connection status beside online count in .topbar-left and removes duplicate Play as Guest CTA', () => {
+  it('shows disconnect-only connection status in .topbar-left and keeps single Sign In button when signed out', () => {
     const authBar = makeAuthBar();
 
     const signedOutHtml = authBar.render(
@@ -372,27 +403,24 @@ describe('AuthBarController online players indicator', () => {
     expect(signedOutHtml).not.toContain('id="btn-top-guest"');
     expect(signedOutHtml).not.toContain('Play as Guest');
     expect(signedOutHtml).not.toContain('id="topbar-conn-status"');
-    expect(signedOutHtml).toContain('class="btn btn-sm topbar-action" id="btn-open-login"');
-    expect(signedOutHtml).toContain('class="btn btn-sm topbar-action" id="btn-open-register"');
-    expect(signedOutHtml).toContain('class="btn btn-sm btn-toggle topbar-action"');
+    expect(signedOutHtml).toContain('id="btn-open-login"');
+    expect(signedOutHtml).toContain('id="btn-open-settings"');
 
-    const guestHtml = authBar.render(
+    const connectedGuestHtml = authBar.render(
       makeSnapshot({
         user: { userId: 'u_g', username: 'Guest-42', isGuest: true, createdAtMs: 0 },
         connectionStatus: 'CONNECTED',
         onlineCount: 3,
       }),
     );
-    const leftMatch = guestHtml.match(/<div class="topbar-left">([\s\S]*?)<\/div>\s*<div class="topbar-right">/);
-    const rightMatch = guestHtml.match(/<div class="topbar-right">([\s\S]*?)<\/div>\s*<\/header>/);
+    const leftMatch = connectedGuestHtml.match(/<div class="topbar-left">([\s\S]*?)<\/div>\s*<div class="topbar-right">/);
+    const rightMatch = connectedGuestHtml.match(/<div class="topbar-right">([\s\S]*?)<\/div>\s*<\/header>/);
     expect(leftMatch).not.toBeNull();
     expect(rightMatch).not.toBeNull();
-    expect(leftMatch![1]).toContain('id="topbar-conn-status"');
-    expect(leftMatch![1]).toContain('class="topbar-status-dot"');
+    expect(leftMatch![1]).not.toContain('id="topbar-conn-status"');
     expect(leftMatch![1]).toContain('id="online-players-indicator"');
-    expect(rightMatch![1]).not.toContain('id="topbar-conn-status"');
-    expect(rightMatch![1]).toContain('class="topbar-action topbar-guest-tag" id="topbar-guest-tag"');
-    expect(rightMatch![1]).toContain('topbar-action');
+    expect(rightMatch![1]).toContain('id="btn-open-settings"');
+    expect(rightMatch![1]).toContain('id="btn-open-profile"');
 
     const disconnectedRegHtml = authBar.render(
       makeSnapshot({
@@ -404,11 +432,11 @@ describe('AuthBarController online players indicator', () => {
     const discRight = disconnectedRegHtml.match(/<div class="topbar-right">([\s\S]*?)<\/div>\s*<\/header>/);
     expect(disconnectedRegHtml).toContain('topbar-conn-pill offline');
     expect(disconnectedRegHtml).toContain('>Offline</span>');
-    expect(discRight![1]).toContain('class="btn btn-sm topbar-action" id="btn-reconnect"');
-    expect(discRight![1]).toContain('class="btn btn-sm topbar-action topbar-user-btn" id="btn-open-profile"');
+    expect(discRight![1]).toContain('id="btn-reconnect"');
+    expect(discRight![1]).toContain('id="btn-open-profile"');
   });
 
-  it('renders a compact centered Feedback pill between .topbar-left and .topbar-right and wires click', () => {
+  it('renders a compact Feedback icon button in .topbar-right between nav tabs and Settings/Profile and wires click', () => {
     let opened = 0;
     const authBar = new AuthBarController(
       {} as GameClient,
@@ -424,6 +452,8 @@ describe('AuthBarController online players indicator', () => {
       () => {
         opened++;
       },
+      () => 'play',
+      () => {},
     );
 
     const html = authBar.render(
@@ -433,13 +463,17 @@ describe('AuthBarController online players indicator', () => {
       }),
     );
     const leftIdx = html.indexOf('class="topbar-left"');
-    const centerIdx = html.indexOf('class="topbar-center"');
+    const navIdx = html.indexOf('class="topbar-nav"');
     const rightIdx = html.indexOf('class="topbar-right"');
+    const feedbackIdx = html.indexOf('id="btn-topbar-feedback"');
+    const settingsIdx = html.indexOf('id="btn-open-settings"');
+    const profileIdx = html.indexOf('id="btn-open-profile"');
     expect(leftIdx).toBeGreaterThan(-1);
-    expect(centerIdx).toBeGreaterThan(leftIdx);
-    expect(rightIdx).toBeGreaterThan(centerIdx);
-    expect(html).toContain('id="btn-topbar-feedback"');
-    expect(html).toContain('class="topbar-feedback-label">Feedback</span>');
+    expect(navIdx).toBeGreaterThan(leftIdx);
+    expect(rightIdx).toBeGreaterThan(navIdx);
+    expect(feedbackIdx).toBeGreaterThan(rightIdx);
+    expect(settingsIdx).toBeGreaterThan(feedbackIdx);
+    expect(profileIdx).toBeGreaterThan(settingsIdx);
 
     let clickHandler: (() => void) | null = null;
     const fakeBtn = {

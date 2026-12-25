@@ -230,7 +230,9 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(html).not.toContain('id="btn-toggle-anim"');
     expect(html).not.toContain('id="btn-logout"');
     expect(html).toContain('id="btn-open-profile"');
-    expect(html).toContain('Live');
+    expect(html).toContain('MineDuel');
+    expect(html).not.toContain('id="topbar-conn-status"');
+    expect(html).not.toContain('1v1 Minesweeper');
   });
 
   it('computes clamped chase drain ratios and low-time urgency cues', () => {

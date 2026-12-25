@@ -5,11 +5,15 @@ import {
   type LeaderboardEntry,
   type MatchSummaryRecord,
 } from '@minesweeper/protocol';
+import type { PrimaryTab } from './brandNav';
 import { escapeHtml, formatQueueClock, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
 
 export class LobbyViewController {
   private joinCode = '';
+  private activeTab: PrimaryTab = 'play';
+  private selectedMode: GameMode = 'no_guess';
+  private selectedRanked: boolean | null = null;
 
   private lbMode: GameMode = 'no_guess';
   private leaderboard: LeaderboardEntry[] = [];
@@ -27,7 +31,22 @@ export class LobbyViewController {
     private readonly isAnimationsEnabled: () => boolean = () => true,
     private readonly onOpenProfile?: (username: string) => void,
     private readonly onOpenSolo?: () => void,
+    private readonly getSoloBestSummary?: () => string | null,
+    private readonly onGoToPlay?: () => void,
   ) {}
+
+  setActiveTab(tab: PrimaryTab): void {
+    this.activeTab = tab;
+  }
+
+  getActiveTab(): PrimaryTab {
+    return this.activeTab;
+  }
+
+  private resolveEffectiveRanked(snap: ClientSnapshot): boolean {
+    if (this.selectedRanked !== null) return this.selectedRanked;
+    return Boolean(snap.user && !snap.user.isGuest);
+  }
 
   async refreshData(): Promise<void> {
     const reqVersion = ++this.refreshVersion;
@@ -35,7 +54,7 @@ export class LobbyViewController {
     try {
       const [lb, rec] = await Promise.all([
         this.client.fetchLeaderboard(this.lbMode),
-        this.client.fetchRecentMatches(12),
+        this.client.fetchRecentMatches(20),
       ]);
       if (reqVersion !== this.refreshVersion) return;
       this.leaderboard = [...lb.entries];
@@ -60,6 +79,10 @@ export class LobbyViewController {
 
   getRenderKey(snap: ClientSnapshot): string {
     return [
+      this.activeTab,
+      this.selectedMode,
+      this.selectedRanked === null ? 'auto' : this.selectedRanked ? '1' : '0',
+      this.getSoloBestSummary?.() ?? '',
       snap.user?.userId ?? '',
       snap.user?.isGuest ? '1' : '0',
       snap.user?.noGuessElo ?? '',
@@ -73,6 +96,38 @@ export class LobbyViewController {
       this.recentMatches.length,
       this.recentMatches[0]?.matchId ?? '',
     ].join('|');
+  }
+
+  private getFindMatchButtonState(snap: ClientSnapshot): {
+    label: string;
+    cls: string;
+    disabled: boolean;
+    queuedExact: boolean;
+  } {
+    const canQueueAny = Boolean(snap.user && snap.connectionStatus === 'CONNECTED');
+    const isGuest = Boolean(snap.user?.isGuest);
+    const effectiveRanked = this.resolveEffectiveRanked(snap);
+    const isQueuedNow = snap.queueMode !== null;
+    const queuedRanked = snap.queueRanked !== false;
+    const queuedExact = isQueuedNow && snap.queueMode === this.selectedMode && queuedRanked === effectiveRanked;
+
+    if (queuedExact) {
+      return {
+        label: 'Searching · Cancel',
+        cls: 'btn btn-danger play-cta-btn is-queued',
+        disabled: false,
+        queuedExact: true,
+      };
+    }
+
+    const blockedByGuest = isGuest && effectiveRanked;
+    const canStart = canQueueAny && !blockedByGuest;
+    return {
+      label: isQueuedNow ? 'Switch Queue' : 'Find Match',
+      cls: 'btn btn-primary play-cta-btn',
+      disabled: !canStart,
+      queuedExact: false,
+    };
   }
 
   patchQueueDock(root: HTMLElement, snap: ClientSnapshot): void {
@@ -94,44 +149,13 @@ export class LobbyViewController {
       elapsedEl.textContent = formatQueueClock(elapsed);
     }
 
-    const canQueueAny = Boolean(snap.user && snap.connectionStatus === 'CONNECTED');
-    const isGuest = Boolean(snap.user?.isGuest);
-    const canQueueRanked = canQueueAny && !isGuest;
-
-    const ngUnranked = snap.queueMode === 'no_guess' && snap.queueRanked === false;
-    const ngRanked = snap.queueMode === 'no_guess' && snap.queueRanked !== false;
-    const clUnranked = snap.queueMode === 'classic' && snap.queueRanked === false;
-    const clRanked = snap.queueMode === 'classic' && snap.queueRanked !== false;
-
-    const ngUnrankedBtn = root.querySelector('#btn-queue-unranked-ng') as HTMLButtonElement | null;
-    if (ngUnrankedBtn) {
-      ngUnrankedBtn.textContent = ngUnranked ? 'Cancel Unranked' : 'Queue Unranked';
-      ngUnrankedBtn.disabled = !ngUnranked && !canQueueAny;
-      ngUnrankedBtn.classList.toggle('is-queued', ngUnranked);
+    const ctaBtn = root.querySelector('#btn-play-find-match') as HTMLButtonElement | null;
+    if (ctaBtn) {
+      const state = this.getFindMatchButtonState(snap);
+      ctaBtn.textContent = state.label;
+      ctaBtn.className = state.cls;
+      ctaBtn.disabled = state.disabled;
     }
-    const ngRankedBtn = root.querySelector('#btn-queue-ranked-ng') as HTMLButtonElement | null;
-    if (ngRankedBtn) {
-      ngRankedBtn.textContent = ngRanked ? 'Cancel Ranked' : isGuest ? 'Ranked (Locked)' : 'Queue Ranked';
-      ngRankedBtn.disabled = !ngRanked && !canQueueRanked;
-      ngRankedBtn.classList.toggle('is-queued', ngRanked);
-      ngRankedBtn.classList.toggle('is-locked', isGuest);
-    }
-    const clUnrankedBtn = root.querySelector('#btn-queue-unranked-classic') as HTMLButtonElement | null;
-    if (clUnrankedBtn) {
-      clUnrankedBtn.textContent = clUnranked ? 'Cancel Unranked' : 'Queue Unranked';
-      clUnrankedBtn.disabled = !clUnranked && !canQueueAny;
-      clUnrankedBtn.classList.toggle('is-queued', clUnranked);
-    }
-    const clRankedBtn = root.querySelector('#btn-queue-ranked-classic') as HTMLButtonElement | null;
-    if (clRankedBtn) {
-      clRankedBtn.textContent = clRanked ? 'Cancel Ranked' : isGuest ? 'Ranked (Locked)' : 'Queue Ranked';
-      clRankedBtn.disabled = !clRanked && !canQueueRanked;
-      clRankedBtn.classList.toggle('is-queued', clRanked);
-      clRankedBtn.classList.toggle('is-locked', isGuest);
-    }
-
-    root.querySelector('#mode-card-ng')?.classList.toggle('is-queued', ngUnranked || ngRanked);
-    root.querySelector('#mode-card-classic')?.classList.toggle('is-queued', clUnranked || clRanked);
 
     this.syncQueueTicker(snap, root);
   }
@@ -158,53 +182,25 @@ export class LobbyViewController {
     }
   }
 
-  render(snap: ClientSnapshot): string {
-    const hero = !snap.user
-      ? `
-        <section class="hero">
-          <div>
-            <h1>1v1 Minesweeper</h1>
-            <p>
-              Server-authoritative boards, synchronized starts, separate <strong>No-Guess</strong> and
-              <strong>Classic (50/50)</strong> Elo queues, custom Bo1/Bo3/Bo5 rooms, and move-by-move replays.
-            </p>
-          </div>
-          <div class="row">
-            <button class="btn btn-primary" id="btn-hero-guest">Play as Guest</button>
-            <button class="btn" id="btn-hero-register">Create Account</button>
-          </div>
-        </section>
-      `
-      : '';
-
-    const disabledAttr = !snap.user || snap.connectionStatus !== 'CONNECTED' ? 'disabled' : '';
-    const isGuest = Boolean(snap.user?.isGuest);
-    const rankedDisabledAttr = !snap.user || isGuest || snap.connectionStatus !== 'CONNECTED' ? 'disabled' : '';
-    const showRegisteredElo = Boolean(snap.user && !snap.user.isGuest);
+  private renderQueueDock(snap: ClientSnapshot): string {
     const queueElapsed =
       snap.queueMode && snap.queueJoinedAtMs
         ? formatQueueClock(Math.max(0, this.client.getServerNowMs() - snap.queueJoinedAtMs))
         : '00:00';
-
-    const ngUnranked = snap.queueMode === 'no_guess' && snap.queueRanked === false;
-    const ngRanked = snap.queueMode === 'no_guess' && snap.queueRanked !== false;
-    const clUnranked = snap.queueMode === 'classic' && snap.queueRanked === false;
-    const clRanked = snap.queueMode === 'classic' && snap.queueRanked !== false;
     const dockModeLabel = snap.queueMode
       ? `${snap.queueRanked === false ? 'Unranked' : 'Ranked'} ${modeLabel(snap.queueMode)}`
-      : 'Matchmaking Queue';
+      : 'Matchmaking';
 
-    const queueBanner = `
+    return `
       <div class="queue-dock-shell ${snap.queueMode ? 'is-open' : ''}" id="queue-dock-shell" aria-live="polite">
         <div class="queue-dock-inner">
           <div class="queue-dock">
             <div class="queue-dock-meta">
-              <span class="queue-dock-tag">QUEUEING</span>
+              <span class="queue-dock-dot" aria-hidden="true"></span>
               <strong id="queue-dock-mode">${dockModeLabel}</strong>
-              <span class="muted mono" style="font-size:12px">Fixed ${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} / ${RANKED_BOARD_CONFIG.mines} mines</span>
-              <span class="mono" id="queue-elapsed" style="color:var(--accent);font-weight:700">${queueElapsed}</span>
+              <span class="muted mono queue-dock-elapsed" id="queue-elapsed">${queueElapsed}</span>
             </div>
-            <button class="btn btn-danger btn-sm" id="btn-leave-queue">Cancel Queue</button>
+            <button type="button" class="btn btn-sm" id="btn-leave-queue">Cancel</button>
             <div class="queue-scan-track" aria-hidden="true">
               <div class="queue-scan-bar"></div>
             </div>
@@ -212,12 +208,110 @@ export class LobbyViewController {
         </div>
       </div>
     `;
+  }
 
+  private renderPlay(snap: ClientSnapshot): string {
+    const disabledAttr = !snap.user || snap.connectionStatus !== 'CONNECTED' ? 'disabled' : '';
+    const isGuest = Boolean(snap.user?.isGuest);
+    const effectiveRanked = this.resolveEffectiveRanked(snap);
+    const showRegisteredElo = Boolean(snap.user && !snap.user.isGuest);
+    const modeElo =
+      showRegisteredElo && this.selectedMode === 'no_guess'
+        ? snap.user?.noGuessElo
+        : showRegisteredElo
+          ? snap.user?.classicElo
+          : undefined;
+    const ruleSummary =
+      this.selectedMode === 'no_guess'
+        ? 'No guessing — any mistake ends the round.'
+        : 'Random board — mistakes add time penalties.';
+    const cta = this.getFindMatchButtonState(snap);
+    const soloBest = this.getSoloBestSummary?.() ?? null;
+
+    const welcomeBanner = !snap.user
+      ? `
+        <section class="play-welcome">
+          <div class="play-welcome-copy">Play live 1v1 matches or offline Solo Minesweeper.</div>
+          <div class="play-welcome-actions">
+            <button type="button" class="btn btn-sm" id="btn-hero-guest">Play as Guest</button>
+            <button type="button" class="btn btn-sm" id="btn-hero-register">Create Account</button>
+          </div>
+        </section>
+      `
+      : '';
+
+    return `
+      <div class="play-home stack">
+        ${welcomeBanner}
+
+        <section class="play-card play-card-primary" aria-labelledby="play-quickmatch-title">
+          <div class="play-card-head">
+            <h2 class="play-card-title" id="play-quickmatch-title">1v1 Quick Match</h2>
+            <span class="play-card-meta mono">${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} · ${RANKED_BOARD_CONFIG.mines} mines</span>
+          </div>
+
+          <div class="play-toggles">
+            <div class="seg-control" role="group" aria-label="Game mode">
+              <button type="button" class="seg-btn${this.selectedMode === 'no_guess' ? ' is-active' : ''}" id="btn-mode-ng" aria-pressed="${this.selectedMode === 'no_guess' ? 'true' : 'false'}">No-Guess</button>
+              <button type="button" class="seg-btn${this.selectedMode === 'classic' ? ' is-active' : ''}" id="btn-mode-classic" aria-pressed="${this.selectedMode === 'classic' ? 'true' : 'false'}">Classic (50/50)</button>
+            </div>
+            <div class="seg-control" role="group" aria-label="Queue type">
+              <button type="button" class="seg-btn${effectiveRanked ? ' is-active' : ''}" id="btn-tier-ranked" aria-pressed="${effectiveRanked ? 'true' : 'false'}">Ranked</button>
+              <button type="button" class="seg-btn${!effectiveRanked ? ' is-active' : ''}" id="btn-tier-unranked" aria-pressed="${!effectiveRanked ? 'true' : 'false'}">Unranked</button>
+            </div>
+          </div>
+
+          <div class="play-mode-summary">
+            <span class="play-rule-text">${ruleSummary}</span>
+            ${typeof modeElo === 'number' ? `<span class="play-elo-readout mono">${modeElo} Elo</span>` : ''}
+          </div>
+
+          ${
+            isGuest && effectiveRanked
+              ? `<div class="play-guest-note">
+                  <span>Ranked matchmaking requires a free account.</span>
+                  <button type="button" class="btn btn-sm" id="btn-upgrade-register">Create Account</button>
+                </div>`
+              : ''
+          }
+
+          <button type="button" class="${cta.cls}" id="btn-play-find-match"${cta.disabled ? ' disabled' : ''}>${cta.label}</button>
+        </section>
+
+        <section class="play-card solo-play-card" id="card-open-solo" aria-labelledby="play-solo-title">
+          <div class="play-card-head">
+            <h2 class="play-card-title" id="play-solo-title">Solo Play</h2>
+            ${soloBest ? `<span class="play-card-meta mono" id="solo-best-readout">${escapeHtml(soloBest)}</span>` : `<span class="play-card-meta">Offline</span>`}
+          </div>
+          <div class="solo-play-row">
+            <p class="play-card-desc">No-Guess &amp; Classic practice with personal bests and seed replays.</p>
+            <button type="button" class="btn play-secondary-btn" id="btn-open-solo">Play Solo</button>
+          </div>
+        </section>
+
+        <section class="play-card private-room-card" aria-labelledby="play-private-title">
+          <div class="play-card-head">
+            <h2 class="play-card-title" id="play-private-title">Private Room</h2>
+            <span class="play-card-meta">Unranked · Shareable link</span>
+          </div>
+          <div class="private-room-bar">
+            <button type="button" class="btn" id="btn-create-room" ${disabledAttr}>Create Room</button>
+            <div class="private-room-join">
+              <input class="input mono" type="text" id="join-room-code" placeholder="Room code" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" />
+              <button type="button" class="btn" id="btn-join-room" ${disabledAttr}>Join</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  private renderLeaderboard(): string {
     const lbRows =
       this.leaderboard.length === 0
-        ? `<tr><td colspan="4" class="muted">No registered players ranked yet.</td></tr>`
+        ? `<tr><td colspan="4" class="muted tab-empty-cell">No registered players ranked yet.</td></tr>`
         : this.leaderboard
-            .slice(0, 12)
+            .slice(0, 50)
             .map(
               (e) => `
               <tr>
@@ -230,171 +324,141 @@ export class LobbyViewController {
             )
             .join('');
 
-    const matchEmptyText = snap.user
-      ? 'No matches played yet.'
-      : 'Sign in to view your recent matches.';
-    const matchRows =
-      this.recentMatches.length === 0
-        ? `<tr><td colspan="4" class="muted">${matchEmptyText}</td></tr>`
-        : this.recentMatches
-            .slice(0, 8)
-            .map((m) => {
-              const p0Entry = m.players[0];
-              const p1Entry = m.players[1];
-              const p0 = p0Entry?.username ?? '?';
-              const p1 = p1Entry?.username ?? '?';
-              const p0Guest = p0Entry?.isGuest ?? p0.startsWith('Guest-');
-              const p1Guest = p1Entry?.isGuest ?? p1.startsWith('Guest-');
-              const p0Html =
-                p0Entry && !p0Guest
-                  ? `<button type="button" class="player-link" data-profile-username="${escapeHtml(p0)}">${escapeHtml(p0)}</button>`
-                  : escapeHtml(p0);
-              const p1Html =
-                p1Entry && !p1Guest
-                  ? `<button type="button" class="player-link" data-profile-username="${escapeHtml(p1)}">${escapeHtml(p1)}</button>`
-                  : escapeHtml(p1);
-              const s0 = p0Entry ? (m.finalScores[p0Entry.userId] ?? 0) : 0;
-              const s1 = p1Entry ? (m.finalScores[p1Entry.userId] ?? 0) : 0;
-              const seriesIds = m.replayIds.filter(Boolean);
-              const seriesTag =
-                m.bestOf > 1
-                  ? `<span class="muted mono" style="font-size:10.5px;margin-left:4px">BO${m.bestOf}</span>`
-                  : '';
-              const replayBtn = seriesIds[0]
-                ? `<button class="btn btn-sm" data-replay-id="${escapeHtml(seriesIds[0])}" data-replay-ids="${escapeHtml(seriesIds.join(','))}">${seriesIds.length > 1 ? `Replays (${seriesIds.length})` : 'Replay'}</button>`
-                : '';
-              return `
-                <tr>
-                  <td>
-                    <span class="pill ${m.mode === 'no_guess' ? 'ng' : 'classic'}" style="padding:2px 8px;font-size:11px">
-                      ${m.mode === 'no_guess' ? 'NG' : 'CL'}
-                    </span>
-                    ${m.isRanked ? '' : '<span class="muted" style="font-size:11px;margin-left:4px">Unranked</span>'}${seriesTag}
-                  </td>
-                  <td>${p0Html} <span class="mono muted">${s0}:${s1}</span> ${p1Html}</td>
-                  <td class="mono muted">${m.boardConfig.width}×${m.boardConfig.height}/${m.boardConfig.mines}</td>
-                  <td style="text-align:right">${replayBtn}</td>
-                </tr>
-              `;
-            })
-            .join('');
-
     return `
-      ${hero}
-      ${queueBanner}
-      <div class="grid-lobby">
-        <div class="stack">
-          <div class="card">
-            <h2 class="card-title">
-              <span>Matchmaking</span>
-              <span class="muted mono" style="font-size:12px">Fixed ${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} · ${RANKED_BOARD_CONFIG.mines} mines</span>
-            </h2>
-            <div class="grid-2">
-              <div class="mode-card${ngUnranked || ngRanked ? ' is-queued' : ''}" id="mode-card-ng">
-                <div class="row" style="justify-content:space-between">
-                  <strong>No-Guess</strong>
-                  ${showRegisteredElo && typeof snap.user?.noGuessElo === 'number' ? `<span class="mono" style="color:var(--text);font-weight:700">${snap.user.noGuessElo} Elo</span>` : ''}
-                </div>
-                <p class="mode-desc">Logically solvable board. Any mine hit or bad chord ends the round immediately.</p>
-                <div class="mode-actions">
-                  <button class="btn btn-mode${ngUnranked ? ' is-queued' : ''}" id="btn-queue-unranked-ng" ${ngUnranked ? '' : disabledAttr}>
-                    ${ngUnranked ? 'Cancel Unranked' : 'Queue Unranked'}
-                  </button>
-                  <button class="btn btn-primary${ngRanked ? ' is-queued' : ''}${isGuest ? ' is-locked' : ''}" id="btn-queue-ranked-ng" ${ngRanked ? '' : rankedDisabledAttr} ${isGuest ? 'title="Create a free account to play Ranked"' : ''}>
-                    ${ngRanked ? 'Cancel Ranked' : isGuest ? 'Ranked (Locked)' : 'Queue Ranked'}
-                  </button>
-                </div>
-              </div>
-              <div class="mode-card${clUnranked || clRanked ? ' is-queued' : ''}" id="mode-card-classic">
-                <div class="row" style="justify-content:space-between">
-                  <strong>Classic (50/50)</strong>
-                  ${showRegisteredElo && typeof snap.user?.classicElo === 'number' ? `<span class="mono" style="color:var(--text);font-weight:700">${snap.user.classicElo} Elo</span>` : ''}
-                </div>
-                <p class="mode-desc">Random board. Mines add +5s, +10s, +15s... penalty. Lowest final time wins.</p>
-                <div class="mode-actions">
-                  <button class="btn btn-mode${clUnranked ? ' is-queued' : ''}" id="btn-queue-unranked-classic" ${clUnranked ? '' : disabledAttr}>
-                    ${clUnranked ? 'Cancel Unranked' : 'Queue Unranked'}
-                  </button>
-                  <button class="btn btn-primary${clRanked ? ' is-queued' : ''}${isGuest ? ' is-locked' : ''}" id="btn-queue-ranked-classic" ${clRanked ? '' : rankedDisabledAttr} ${isGuest ? 'title="Create a free account to play Ranked"' : ''}>
-                    ${clRanked ? 'Cancel Ranked' : isGuest ? 'Ranked (Locked)' : 'Queue Ranked'}
-                  </button>
-                </div>
-              </div>
+      <div class="tab-page stack" id="leaderboard-tab-root">
+        <div class="tab-page-head">
+          <h1 class="tab-page-title">Leaderboard</h1>
+          <div class="tab-page-controls">
+            <div class="seg-control seg-control-compact" role="group" aria-label="Leaderboard mode">
+              <button type="button" class="seg-btn${this.lbMode === 'no_guess' ? ' is-active' : ''}" id="tab-lb-ng" aria-pressed="${this.lbMode === 'no_guess' ? 'true' : 'false'}">No-Guess</button>
+              <button type="button" class="seg-btn${this.lbMode === 'classic' ? ' is-active' : ''}" id="tab-lb-classic" aria-pressed="${this.lbMode === 'classic' ? 'true' : 'false'}">Classic</button>
             </div>
-            ${
-              isGuest
-                ? `
-                  <div class="guest-ranked-note">
-                    <span class="muted">Ranked matchmaking and Elo require a registered account. Unranked uses hidden skill matching.</span>
-                    <button class="btn btn-sm" type="button" id="btn-upgrade-register">Create Account</button>
-                  </div>
-                `
-                : `<div class="muted mode-footnote">Unranked pairs by hidden rating with zero Elo change. Ranked is for registered accounts.</div>`
-            }
-          </div>
-
-          <div class="card">
-            <h2 class="card-title">
-              <span>Custom / Private Room</span>
-              <span class="muted" style="font-size:12px">Unranked · Shareable link</span>
-            </h2>
-            <div class="private-room-bar">
-              <button class="btn btn-primary" id="btn-create-room" ${disabledAttr}>Create</button>
-              <div class="private-room-join">
-                <input class="input mono" type="text" id="join-room-code" placeholder="ROOM CODE" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" />
-                <button class="btn" id="btn-join-room" ${disabledAttr}>Join</button>
-              </div>
-            </div>
+            <button type="button" class="btn btn-sm" id="btn-refresh-data" aria-label="Refresh leaderboard" title="Refresh">Refresh</button>
           </div>
         </div>
-
-        <div class="stack">
-          <div class="card">
-            <h2 class="card-title">
-              <span>Leaderboard</span>
-              <div class="row">
-                <div class="tabs">
-                  <button class="tab-btn ${this.lbMode === 'no_guess' ? 'active' : ''}" id="tab-lb-ng">No-Guess</button>
-                  <button class="tab-btn ${this.lbMode === 'classic' ? 'active' : ''}" id="tab-lb-classic">Classic</button>
-                </div>
-                <button class="btn btn-sm" id="btn-refresh-data">↻</button>
-              </div>
-            </h2>
-            <div class="table-scroll">
-              <table class="table">
-                <thead>
-                  <tr><th>#</th><th>Player</th><th>Elo</th><th>W-L-D</th></tr>
-                </thead>
-                <tbody${this.settleLeaderboard && this.isAnimationsEnabled() ? ' class="table-settle"' : ''}>${lbRows}</tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card">
-            <h2 class="card-title"><span>Your Recent Matches</span></h2>
-            <div class="table-scroll">
-              <table class="table">
-                <thead>
-                  <tr><th>Mode</th><th>Players</th><th>Board</th><th></th></tr>
-                </thead>
-                <tbody>${matchRows}</tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card solo-entry-card" id="card-open-solo" role="button" tabindex="0">
-            <div class="solo-entry-head">
-              <div>
-                <div class="solo-entry-title">Singleplayer</div>
-                <div class="muted solo-entry-desc">Offline No-Guess &amp; Classic practice with personal bests and seed replays.</div>
-              </div>
-              <span class="pill mono" style="font-size:10.5px">Local</span>
-            </div>
-            <button class="btn btn-sm" type="button" id="btn-open-solo">Open Singleplayer</button>
+        <div class="play-card tab-table-card">
+          <div class="table-scroll">
+            <table class="table calm-table">
+              <thead>
+                <tr><th>Rank</th><th>Player</th><th>Elo</th><th>W-L-D</th></tr>
+              </thead>
+              <tbody${this.settleLeaderboard && this.isAnimationsEnabled() ? ' class="table-settle"' : ''}>${lbRows}</tbody>
+            </table>
           </div>
         </div>
       </div>
     `;
+  }
+
+  private renderHistory(snap: ClientSnapshot): string {
+    if (!snap.user) {
+      return `
+        <div class="tab-page stack" id="history-tab-root">
+          <div class="tab-page-head">
+            <h1 class="tab-page-title">Match History</h1>
+          </div>
+          <div class="play-card tab-empty-card">
+            <p class="tab-empty-text">Sign in to view your match history and replays.</p>
+            <div class="row">
+              <button type="button" class="btn btn-sm" id="btn-history-signin">Sign In</button>
+              <button type="button" class="btn btn-sm" id="btn-history-register">Create Account</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.recentMatches.length === 0) {
+      return `
+        <div class="tab-page stack" id="history-tab-root">
+          <div class="tab-page-head">
+            <h1 class="tab-page-title">Match History</h1>
+            <button type="button" class="btn btn-sm" id="btn-refresh-data">Refresh</button>
+          </div>
+          <div class="play-card tab-empty-card">
+            <p class="tab-empty-text">No matches played yet. Finish a 1v1 match to see your results and replays here.</p>
+            <div class="row">
+              <button type="button" class="btn btn-sm" id="btn-history-go-play">Go to Play</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const myId = snap.user.userId;
+    const matchRows = this.recentMatches
+      .map((m) => {
+        const selfEntry = m.players.find((p) => p.userId === myId) ?? m.players[0];
+        const oppEntry = m.players.find((p) => p.userId !== myId) ?? m.players[1];
+        const oppName = oppEntry?.username ?? '?';
+        const oppGuest = oppEntry?.isGuest ?? oppName.startsWith('Guest-');
+        const oppHtml =
+          oppEntry && !oppGuest
+            ? `<button type="button" class="player-link" data-profile-username="${escapeHtml(oppName)}">${escapeHtml(oppName)}</button>`
+            : escapeHtml(oppName);
+
+        const selfScore = selfEntry ? (m.finalScores[selfEntry.userId] ?? 0) : 0;
+        const oppScore = oppEntry ? (m.finalScores[oppEntry.userId] ?? 0) : 0;
+
+        const isDraw = m.winnerUserId === null;
+        const didWin = m.winnerUserId === myId;
+        const outcomeCls = isDraw ? 'is-draw' : didWin ? 'is-win' : 'is-loss';
+        const outcomeLabel = isDraw ? 'Draw' : didWin ? 'Win' : 'Loss';
+
+        const metaParts = [
+          m.mode === 'no_guess' ? 'No-Guess' : 'Classic',
+          ...(m.isRanked ? [] : ['Unranked']),
+          ...(m.bestOf > 1 ? [`BO${m.bestOf}`] : []),
+          `${m.boardConfig.width}×${m.boardConfig.height}`,
+        ];
+        const seriesIds = m.replayIds.filter(Boolean);
+        const replayBtn = seriesIds[0]
+          ? `<button type="button" class="btn btn-sm" data-replay-id="${escapeHtml(seriesIds[0])}" data-replay-ids="${escapeHtml(seriesIds.join(','))}">${seriesIds.length > 1 ? `Replays (${seriesIds.length})` : 'Replay'}</button>`
+          : '';
+
+        return `
+          <tr>
+            <td><span class="history-outcome ${outcomeCls}">${outcomeLabel}</span></td>
+            <td>
+              <span class="history-opponent">vs ${oppHtml}</span>
+              <span class="history-score mono muted">${selfScore}:${oppScore}</span>
+            </td>
+            <td class="muted history-meta">${escapeHtml(metaParts.join(' · '))}</td>
+            <td style="text-align:right">${replayBtn}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="tab-page stack" id="history-tab-root">
+        <div class="tab-page-head">
+          <h1 class="tab-page-title">Match History</h1>
+          <button type="button" class="btn btn-sm" id="btn-refresh-data">Refresh</button>
+        </div>
+        <div class="play-card tab-table-card">
+          <div class="table-scroll">
+            <table class="table calm-table">
+              <thead>
+                <tr><th>Result</th><th>Opponent</th><th>Details</th><th style="text-align:right">Replay</th></tr>
+              </thead>
+              <tbody>${matchRows}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  render(snap: ClientSnapshot): string {
+    const queueDock = this.renderQueueDock(snap);
+    if (this.activeTab === 'leaderboard') {
+      return `${queueDock}${this.renderLeaderboard()}`;
+    }
+    if (this.activeTab === 'history') {
+      return `${queueDock}${this.renderHistory(snap)}`;
+    }
+    return `${queueDock}${this.renderPlay(snap)}`;
   }
 
   bind(root: HTMLElement): void {
@@ -408,36 +472,36 @@ export class LobbyViewController {
       this.onOpenAuth('register');
     });
 
-    root.querySelector('#btn-queue-unranked-ng')?.addEventListener('click', () => {
-      const snap = this.client.getSnapshot();
-      if (snap.queueMode === 'no_guess' && snap.queueRanked === false) {
-        this.client.leaveQueue();
-      } else {
-        this.client.joinQueue('no_guess', false);
-      }
+    root.querySelector('#btn-mode-ng')?.addEventListener('click', () => {
+      if (this.selectedMode === 'no_guess') return;
+      this.selectedMode = 'no_guess';
+      this.onRerender();
     });
-    root.querySelector('#btn-queue-ranked-ng')?.addEventListener('click', () => {
-      const snap = this.client.getSnapshot();
-      if (snap.queueMode === 'no_guess' && snap.queueRanked !== false) {
-        this.client.leaveQueue();
-      } else {
-        this.client.joinQueue('no_guess', true);
-      }
+    root.querySelector('#btn-mode-classic')?.addEventListener('click', () => {
+      if (this.selectedMode === 'classic') return;
+      this.selectedMode = 'classic';
+      this.onRerender();
     });
-    root.querySelector('#btn-queue-unranked-classic')?.addEventListener('click', () => {
+    root.querySelector('#btn-tier-ranked')?.addEventListener('click', () => {
       const snap = this.client.getSnapshot();
-      if (snap.queueMode === 'classic' && snap.queueRanked === false) {
-        this.client.leaveQueue();
-      } else {
-        this.client.joinQueue('classic', false);
-      }
+      if (this.resolveEffectiveRanked(snap)) return;
+      this.selectedRanked = true;
+      this.onRerender();
     });
-    root.querySelector('#btn-queue-ranked-classic')?.addEventListener('click', () => {
+    root.querySelector('#btn-tier-unranked')?.addEventListener('click', () => {
       const snap = this.client.getSnapshot();
-      if (snap.queueMode === 'classic' && snap.queueRanked !== false) {
+      if (!this.resolveEffectiveRanked(snap)) return;
+      this.selectedRanked = false;
+      this.onRerender();
+    });
+
+    root.querySelector('#btn-play-find-match')?.addEventListener('click', () => {
+      const snap = this.client.getSnapshot();
+      const effectiveRanked = this.resolveEffectiveRanked(snap);
+      if (snap.queueMode === this.selectedMode && (snap.queueRanked !== false) === effectiveRanked) {
         this.client.leaveQueue();
       } else {
-        this.client.joinQueue('classic', true);
+        this.client.joinQueue(this.selectedMode, effectiveRanked);
       }
     });
     root.querySelector('#btn-leave-queue')?.addEventListener('click', () => {
@@ -491,6 +555,16 @@ export class LobbyViewController {
       });
     });
 
+    root.querySelector('#btn-history-signin')?.addEventListener('click', () => {
+      this.onOpenAuth('login');
+    });
+    root.querySelector('#btn-history-register')?.addEventListener('click', () => {
+      this.onOpenAuth('register');
+    });
+    root.querySelector('#btn-history-go-play')?.addEventListener('click', () => {
+      this.onGoToPlay?.();
+    });
+
     root.querySelectorAll('[data-replay-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const el = btn as HTMLElement;
@@ -508,21 +582,8 @@ export class LobbyViewController {
       });
     });
 
-    const openSolo = () => this.onOpenSolo?.();
-    root.querySelector('#btn-open-solo')?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      openSolo();
-    });
-    const soloCard = root.querySelector('#card-open-solo');
-    soloCard?.addEventListener('click', openSolo);
-    soloCard?.addEventListener('keydown', (ev) => {
-      const keyEv = ev as KeyboardEvent;
-      if (isImeComposingKeyEvent(keyEv)) return;
-      const k = keyEv.key;
-      if (k === 'Enter' || k === ' ') {
-        ev.preventDefault();
-        openSolo();
-      }
+    root.querySelector('#btn-open-solo')?.addEventListener('click', () => {
+      this.onOpenSolo?.();
     });
   }
 }

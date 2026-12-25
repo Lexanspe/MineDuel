@@ -25,9 +25,9 @@ import {
 } from './settings/preferences';
 import './styles.css';
 import { AuthBarController } from './views/authBar';
-import { decideBrandNavigation } from './views/brandNav';
+import { decideBrandNavigation, type PrimaryTab } from './views/brandNav';
 import { FeedbackModalController } from './views/feedbackModal';
-import { escapeHtml, modeLabel } from './views/format';
+import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
 import { isEditableEventTarget, isImeComposingKeyEvent } from './views/inputGuard';
 import { LobbyViewController } from './views/lobbyView';
 import { MatchViewController } from './views/matchView';
@@ -41,12 +41,13 @@ import { SoloViewController } from './views/soloView';
 const root = document.getElementById('app');
 if (!root) throw new Error('Missing #app root element');
 
-// Mount a stable 3-slot shell once so topbar, errors, and main view update independently without flickering.
+// Mount a stable shell once so topbar, errors, main view, and bottom nav update independently without flickering.
 root.innerHTML = `
   <div class="app-shell">
     <div id="slot-topbar"></div>
     <div id="slot-error"></div>
     <main id="slot-main"></main>
+    <nav id="slot-bottom-nav" class="bottom-nav" aria-label="Primary navigation" hidden></nav>
     <div id="slot-modal"></div>
     <div id="slot-feedback-modal"></div>
   </div>
@@ -55,6 +56,7 @@ const appShell = root.querySelector('.app-shell') as HTMLElement;
 const topbarSlot = root.querySelector('#slot-topbar') as HTMLElement;
 const errorSlot = root.querySelector('#slot-error') as HTMLElement;
 const mainSlot = root.querySelector('#slot-main') as HTMLElement;
+const bottomNavSlot = root.querySelector('#slot-bottom-nav') as HTMLElement;
 const modalSlot = root.querySelector('#slot-modal') as HTMLElement;
 const feedbackModalSlot = root.querySelector('#slot-feedback-modal') as HTMLElement;
 
@@ -99,7 +101,10 @@ let initialProfileUsername: string | null = initialProfileRoute.username;
 let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | null = null;
 let lastMatchId: string | null = null;
 let lastSoloMountKey = '';
+let activeTab: PrimaryTab = 'play';
+let currentNavTab: PrimaryTab | null = 'play';
 let lastTopbarKey = '';
+let lastBottomNavKey = '';
 let lastErrorKey = '';
 let lastLobbyKey = '';
 let lastModalKey = '';
@@ -320,11 +325,20 @@ const render = (): void => {
             : viewingProfile
               ? 'profile'
               : 'lobby';
-  appShell.classList.toggle('in-match', activeView === 'match' || (activeView === 'solo' && soloView.isPlaying()));
+  const inGameplay = activeView === 'match' || (activeView === 'solo' && soloView.isPlaying());
+  appShell.classList.toggle('in-match', inGameplay);
+  appShell.classList.toggle('in-replay', activeView === 'replay');
   if (activeView !== 'match') appShell.classList.remove('focus-mode');
-  if (activeView !== 'match' && !(activeView === 'solo' && soloView.isPlaying())) {
+  if (!inGameplay) {
     appShell.classList.remove('has-result', 'result-transitioning');
   }
+
+  currentNavTab =
+    activeView === 'lobby'
+      ? activeTab
+      : activeView === 'solo' && !soloView.isPlaying()
+        ? 'play'
+        : null;
 
   // 1. Update topbar only when its state changes (never disturbs active board or queue dock).
   const topbarKey = authBar.getRenderKey(snap);
@@ -334,6 +348,17 @@ const render = (): void => {
     authBar.bind(topbarSlot);
   } else {
     authBar.patchOnlineCount(topbarSlot, snap);
+  }
+
+  const hideBottomNav = inGameplay || activeView === 'replay';
+  bottomNavSlot.hidden = hideBottomNav;
+  if (!hideBottomNav) {
+    const bottomNavKey = authBar.getBottomNavKey();
+    if (bottomNavKey !== lastBottomNavKey || !bottomNavSlot.innerHTML) {
+      lastBottomNavKey = bottomNavKey;
+      bottomNavSlot.innerHTML = authBar.renderBottomNav();
+      authBar.bindBottomNav(bottomNavSlot);
+    }
   }
 
   // 2. Update error banner only when error changes (smooth exit when cleared).
@@ -553,6 +578,8 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
       viewingProfile = false;
       viewingSolo = false;
       viewingSettings = false;
+      activeTab = 'play';
+      lobbyView.setActiveTab('play');
       clearRoomQueryParam();
       void lobbyView.refreshData();
       render();
@@ -729,9 +756,51 @@ window.addEventListener('popstate', () => {
   }
 });
 
+const selectTab = (tab: PrimaryTab): void => {
+  cancelSettingsExit();
+  const snap = client.getSnapshot();
+  if (snap.match && snap.match.matchEnded === null) {
+    confirmModal = 'leave_match';
+    renderConfirmModal(snap);
+    return;
+  }
+  confirmModal = null;
+  viewingReplay = false;
+  viewingProfile = false;
+  viewingSolo = false;
+  viewingSettings = false;
+  if (snap.match && snap.match.matchEnded !== null) {
+    if (snap.room) client.leaveRoom();
+    client.clearMatchView();
+  } else if (snap.room) {
+    client.leaveRoom();
+  }
+  activeTab = tab;
+  lobbyView.setActiveTab(tab);
+  clearRoomQueryParam();
+  if (tab === 'leaderboard' || tab === 'history') {
+    void lobbyView.refreshData();
+  }
+  render();
+};
+
 const goHome = (): void => {
   cancelSettingsExit();
   const snap = client.getSnapshot();
+  if (
+    !viewingReplay &&
+    !viewingProfile &&
+    !viewingSolo &&
+    !viewingSettings &&
+    !snap.match &&
+    !snap.room &&
+    activeTab !== 'play'
+  ) {
+    activeTab = 'play';
+    lobbyView.setActiveTab('play');
+    render();
+    return;
+  }
   const decision = decideBrandNavigation({
     viewingReplay,
     viewingProfile,
@@ -764,6 +833,8 @@ const goHome = (): void => {
   if (decision.closeSettings) viewingSettings = false;
   if (decision.leaveRoom) client.leaveRoom();
   if (decision.clearMatch) client.clearMatchView();
+  activeTab = 'play';
+  lobbyView.setActiveTab('play');
   clearRoomQueryParam();
   void lobbyView.refreshData();
   render();
@@ -782,6 +853,8 @@ const handleLogout = (): void => {
   viewingProfile = false;
   viewingSolo = false;
   viewingSettings = false;
+  activeTab = 'play';
+  lobbyView.setActiveTab('play');
   confirmModal = null;
   clearRoomQueryParam();
   client.connectPresence();
@@ -824,6 +897,8 @@ const authBar = new AuthBarController(
   () => openSettings(),
   () => viewingSettings,
   () => feedbackModal.open(),
+  () => currentNavTab,
+  (tab) => selectTab(tab),
 );
 const settingsView = new SettingsViewController({
   sound: soundEngine,
@@ -902,6 +977,25 @@ const settingsView = new SettingsViewController({
   },
   onOpenFeedback: () => feedbackModal.open(),
 });
+const getSoloBestSummary = (): string | null => {
+  const scope = client.getSnapshot().user?.userId ?? 'guest_local';
+  const wins = soloStore.listRuns(scope).filter((r) => r.won);
+  if (wins.length === 0) return null;
+  const intNg = wins
+    .filter((r) => r.preset === 'intermediate' && r.mode === 'no_guess')
+    .sort((a, b) => a.finalTimeMs - b.finalTimeMs);
+  const best = intNg[0] ?? [...wins].sort((a, b) => a.finalTimeMs - b.finalTimeMs)[0]!;
+  const presetLabel =
+    best.preset === 'beginner'
+      ? 'Beg'
+      : best.preset === 'intermediate'
+        ? 'Int'
+        : best.preset === 'expert'
+          ? 'Exp'
+          : `${best.boardConfig.width}×${best.boardConfig.height}`;
+  return `Best ${formatTimeMs(best.finalTimeMs, 2)} · ${presetLabel}`;
+};
+
 const lobbyView = new LobbyViewController(
   client,
   openReplay,
@@ -910,6 +1004,8 @@ const lobbyView = new LobbyViewController(
   () => enableAnimations,
   (username) => openProfile(username),
   () => openSolo(),
+  getSoloBestSummary,
+  () => selectTab('play'),
 );
 const roomView = new RoomViewController(client, render, () => enableAnimations);
 const toggleUiTheme = (): void => {

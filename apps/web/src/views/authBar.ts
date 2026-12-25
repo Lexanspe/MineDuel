@@ -1,8 +1,30 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import type { PrimaryTab } from './brandNav';
 import { escapeHtml } from './format';
 
 const TOPBAR_ICON_FEEDBACK =
-  '<svg class="topbar-feedback-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+  '<svg class="topbar-feedback-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
+const TOPBAR_ICON_SETTINGS =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+
+const TOPBAR_ICON_USER =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+
+const NAV_ICON_PLAY =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
+
+const NAV_ICON_LEADERBOARD =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>';
+
+const NAV_ICON_HISTORY =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+
+const PRIMARY_TABS: ReadonlyArray<{ id: PrimaryTab; label: string; icon: string }> = [
+  { id: 'play', label: 'Play', icon: NAV_ICON_PLAY },
+  { id: 'leaderboard', label: 'Leaderboard', icon: NAV_ICON_LEADERBOARD },
+  { id: 'history', label: 'History', icon: NAV_ICON_HISTORY },
+];
 
 function formatOnlineAriaLabel(count: number | null): string {
   if (count === null) return '';
@@ -26,6 +48,8 @@ export class AuthBarController {
     private readonly onOpenSettings?: () => void,
     private readonly isViewingSettings?: () => boolean,
     private readonly onOpenFeedback?: () => void,
+    private readonly getActiveTab?: () => PrimaryTab | null,
+    private readonly onSelectTab?: (tab: PrimaryTab) => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
@@ -53,10 +77,15 @@ export class AuthBarController {
       this.modalMode !== null ? '' : snap.connectionStatus,
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
+      this.getActiveTab?.() ?? '',
       this.modalMode ?? '',
       this.modalError,
       this.modalBusy ? '1' : '0',
     ].join('|');
+  }
+
+  getBottomNavKey(): string {
+    return this.getActiveTab?.() ?? '';
   }
 
   patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
@@ -77,33 +106,77 @@ export class AuthBarController {
     if (countEl) countEl.textContent = String(snap.onlineCount);
   }
 
+  renderBottomNav(): string {
+    const activeTab = this.getActiveTab?.() ?? null;
+    return PRIMARY_TABS.map((tab) => {
+      const isActive = activeTab === tab.id;
+      return `<button type="button" class="bottom-nav-btn${isActive ? ' is-active' : ''}" data-nav-tab="${tab.id}"${isActive ? ' aria-current="page"' : ''}>${tab.icon}<span class="bottom-nav-label">${tab.label}</span></button>`;
+    }).join('');
+  }
+
+  bindBottomNav(root: HTMLElement): void {
+    root.querySelectorAll?.<HTMLElement>('[data-nav-tab]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.navTab as PrimaryTab | undefined;
+        if (tab) this.onSelectTab?.(tab);
+      });
+    });
+  }
+
   render(snap: ClientSnapshot): string {
+    const showConnWarning = Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
     const connClass =
-      snap.connectionStatus === 'CONNECTED'
-        ? 'online'
-        : snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING'
-          ? 'reconnecting'
-          : 'offline';
+      snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING'
+        ? 'reconnecting'
+        : 'offline';
     const connLabel =
-      snap.connectionStatus === 'CONNECTED'
-        ? 'Live'
-        : snap.connectionStatus === 'RECONNECTING'
-          ? 'Reconnecting'
-          : snap.connectionStatus === 'CONNECTING'
-            ? 'Connecting'
-            : 'Offline';
+      snap.connectionStatus === 'RECONNECTING'
+        ? 'Reconnecting'
+        : snap.connectionStatus === 'CONNECTING'
+          ? 'Connecting'
+          : 'Offline';
 
     const hasOnline = snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
+    const activeTab = this.getActiveTab?.() ?? null;
+    const profileActive = Boolean(this.isViewingOwnProfile?.());
+    const settingsActive = Boolean(this.isViewingSettings?.());
 
-    const userHtml = snap.user
+    const navHtml = this.onSelectTab
+      ? `<nav class="topbar-nav" aria-label="Primary navigation">
+          ${PRIMARY_TABS.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return `<button type="button" class="topbar-nav-btn${isActive ? ' is-active' : ''}" data-nav-tab="${tab.id}"${isActive ? ' aria-current="page"' : ''}>${tab.label}</button>`;
+          }).join('')}
+        </nav>`
+      : '';
+
+    const feedbackBtnHtml = this.onOpenFeedback
+      ? `<button
+          type="button"
+          class="topbar-icon-btn"
+          id="btn-topbar-feedback"
+          aria-label="Send feedback"
+          title="Send feedback"
+        >${TOPBAR_ICON_FEEDBACK}</button>`
+      : '';
+
+    const settingsBtnHtml = this.onOpenSettings
+      ? `<button
+          class="topbar-icon-btn${settingsActive ? ' is-active' : ''}"
+          id="btn-open-settings"
+          type="button"
+          aria-pressed="${settingsActive ? 'true' : 'false'}"
+          aria-label="Settings"
+          title="Settings"
+        >${TOPBAR_ICON_SETTINGS}</button>`
+      : '';
+
+    const profileHtml = snap.user
       ? snap.user.isGuest
-        ? `<span class="topbar-action topbar-guest-tag" id="topbar-guest-tag"><span class="topbar-user-name">${escapeHtml(snap.user.username)}</span> <span class="topbar-guest-suffix">(Guest)</span></span>`
-        : `<button type="button" class="btn btn-sm topbar-action topbar-user-btn${this.isViewingOwnProfile?.() ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${escapeHtml(snap.user.username)}</button>`
-      : `
-        <button type="button" class="btn btn-sm topbar-action" id="btn-open-login">Sign In</button>
-        <button type="button" class="btn btn-sm topbar-action" id="btn-open-register">Register</button>
-      `;
+        ? `<button type="button" class="topbar-icon-btn topbar-profile-btn is-guest${profileActive ? ' is-active' : ''}" id="btn-open-profile" aria-label="Guest profile" title="${escapeHtml(snap.user.username)} (Guest)">${TOPBAR_ICON_USER}<span class="topbar-profile-name">Guest</span></button>`
+        : `<button type="button" class="topbar-icon-btn topbar-profile-btn${profileActive ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${TOPBAR_ICON_USER}<span class="topbar-profile-name">${escapeHtml(snap.user.username)}</span></button>`
+      : `<button type="button" class="btn btn-sm topbar-signin-btn" id="btn-open-login">Sign In</button>`;
 
     const modalHtml = this.modalMode
       ? `
@@ -137,55 +210,28 @@ export class AuthBarController {
       `
       : '';
 
-    const settingsActive = Boolean(this.isViewingSettings?.());
-    const settingsBtnHtml = this.onOpenSettings
-      ? `<button
-          class="btn btn-sm btn-toggle topbar-action${settingsActive ? ' is-active' : ''}"
-          id="btn-open-settings"
-          type="button"
-          aria-pressed="${settingsActive ? 'true' : 'false'}"
-          title="Open audio, visual, account, and gameplay settings"
-        >Settings</button>`
-      : '';
-
-    const feedbackBtnHtml = this.onOpenFeedback
-      ? `<div class="topbar-center">
-          <button
-            type="button"
-            class="topbar-feedback-btn"
-            id="btn-topbar-feedback"
-            aria-label="Send feedback"
-            title="Send feedback"
-          >${TOPBAR_ICON_FEEDBACK}<span class="topbar-feedback-label">Feedback</span></button>
-        </div>`
-      : '';
-
     return `
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
             <span class="brand-mark" aria-hidden="true">M</span>
-            <span class="brand-text">
-              <span class="brand-title">MINEDUEL</span>
-              <span class="brand-sub">1v1 Minesweeper</span>
-            </span>
+            <span class="brand-title">MineDuel</span>
           </button>
-          <div class="topbar-status">
-            ${snap.user ? `<span class="topbar-status-pill topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
-            <span
-              class="topbar-status-pill online-indicator"
-              id="online-players-indicator"
-              aria-label="${escapeHtml(onlineAria)}"
-              title="${escapeHtml(onlineAria)}"
-              ${hasOnline ? '' : 'hidden'}
-            ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
-          </div>
+          <span
+            class="online-indicator"
+            id="online-players-indicator"
+            aria-label="${escapeHtml(onlineAria)}"
+            title="${escapeHtml(onlineAria)}"
+            ${hasOnline ? '' : 'hidden'}
+          ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
+          ${showConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
         </div>
-        ${feedbackBtnHtml}
+        ${navHtml}
         <div class="topbar-right">
-          ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-action" id="btn-reconnect" type="button">Reconnect</button>` : ''}
-          ${userHtml}
+          ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
+          ${feedbackBtnHtml}
           ${settingsBtnHtml}
+          ${profileHtml}
         </div>
       </header>
       ${modalHtml}
@@ -193,12 +239,17 @@ export class AuthBarController {
   }
 
   bind(root: HTMLElement): void {
-    // Keep unused constructor hooks referenced cleanly under strict TS checks.
     void this._isAnimationsEnabled;
     void this._onToggleAnimations;
     void this._onLogout;
 
     root.querySelector('#btn-brand-home')?.addEventListener('click', () => this.onHome());
+    root.querySelectorAll?.<HTMLElement>('.topbar-nav [data-nav-tab]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.navTab as PrimaryTab | undefined;
+        if (tab) this.onSelectTab?.(tab);
+      });
+    });
     root.querySelector('#btn-topbar-feedback')?.addEventListener('click', () => this.onOpenFeedback?.());
     root.querySelector('#btn-open-settings')?.addEventListener('click', () => this.onOpenSettings?.());
     root.querySelector('#btn-reconnect')?.addEventListener('click', () => {
