@@ -3,6 +3,7 @@ import type { UiTheme } from '../settings/preferences';
 
 export type CellAnimationType = 'reveal' | 'flag_place' | 'flag_remove' | 'mine_hit';
 export type BoardFinishOutcome = 'win' | 'loss' | 'draw';
+export type AnimationPacing = 'default' | 'solo';
 
 export interface ActiveCellAnimation {
   readonly type: CellAnimationType;
@@ -65,6 +66,22 @@ const FINISH_DRAW_FRAME_MS = 300;
 const MINE_OVERLAY_SWEEP_MS = 340;
 const MINE_OVERLAY_LOSS_DELAY_MS = 110;
 const LONG_PRESS_CUE_MS = 220;
+
+// Solo-only extended end-of-game animation timings (~1.5–1.85s total; MP stays on defaults above).
+const SOLO_FINISH_WIN_FRAME_MS = 1750;
+const SOLO_FINISH_LOSS_FRAME_MS = 1800;
+const SOLO_FINISH_DRAW_FRAME_MS = 1500;
+const SOLO_WIN_FLAG_DURATION_MS = 420;
+const SOLO_WIN_FLAG_MAX_DELAY_MS = 1150;
+const SOLO_WIN_REVEAL_DURATION_MS = 420;
+const SOLO_WIN_REVEAL_MAX_DELAY_MS = 950;
+const SOLO_LOSS_MINE_CELL_MS = 950;
+const SOLO_LOSS_MINE_SHAKE_MS = 520;
+const SOLO_LOSS_MINE_FLASH_MS = 680;
+const SOLO_LOSS_MINE_BLAST_MS = 1150;
+const SOLO_LOSS_MINE_OVERLAY_DELAY_MS = 380;
+const SOLO_LOSS_MINE_OVERLAY_SWEEP_MS = 1450;
+
 export const CHASE_URGENCY_MS = 5000;
 
 /**
@@ -171,18 +188,26 @@ export function createConfettiSpecs(count = 28): ConfettiPieceSpec[] {
  * Never blocks input or mutates authoritative board state.
  */
 export class BoardAnimationController {
+  private readonly pacing: AnimationPacing;
   private enabled = true;
   private style: UiTheme = 'classic';
   private boardKey: string | null = null;
+  private lastBoardWidth = 0;
   private prevCells: PublicCellState[] | null = null;
   private cellAnims = new Map<number, ActiveCellAnimation>();
   private mineEffectStartedAtMs: number | null = null;
-  private mineBlast: { cellIndex: number; startedAtMs: number } | null = null;
+  private mineShakeDurationMs = MINE_SHAKE_DURATION_MS;
+  private mineFlashDurationMs = MINE_FLASH_DURATION_MS;
+  private mineBlast: { cellIndex: number; startedAtMs: number; durationMs: number } | null = null;
   private startSnapStartedAtMs: number | null = null;
   private roundFinish: { outcome: BoardFinishOutcome; startedAtMs: number } | null = null;
   private longPressCue: { cellIndex: number; action: 'reveal' | 'flag' | 'chord'; startedAtMs: number } | null = null;
   private pendingRevealOrigin: Point | null = null;
   private hasManualRevealWave = false;
+
+  constructor(options?: { pacing?: AnimationPacing }) {
+    this.pacing = options?.pacing ?? 'default';
+  }
 
   setStyle(style: UiTheme): void {
     this.style = style;
@@ -206,6 +231,8 @@ export class BoardAnimationController {
   clearActive(): void {
     this.cellAnims.clear();
     this.mineEffectStartedAtMs = null;
+    this.mineShakeDurationMs = MINE_SHAKE_DURATION_MS;
+    this.mineFlashDurationMs = MINE_FLASH_DURATION_MS;
     this.mineBlast = null;
     this.startSnapStartedAtMs = null;
     this.roundFinish = null;
@@ -269,12 +296,103 @@ export class BoardAnimationController {
   triggerRoundFinish(outcome: BoardFinishOutcome, nowMs: number): void {
     if (!this.enabled) return;
     this.roundFinish = { outcome, startedAtMs: nowMs };
+
+    if (this.pacing !== 'solo') return;
+
+    const totalCells = this.prevCells?.length ?? 0;
+    const width = this.lastBoardWidth;
+    const height = width > 0 ? Math.ceil(totalCells / width) : 0;
+    const maxDiag = width > 0 && height > 0 ? Math.max(1, width + height - 2) : 1;
+
+    if (outcome === 'win') {
+      const flagIndices: number[] = [];
+      const revealIndices: number[] = [];
+      for (const [idx, anim] of this.cellAnims.entries()) {
+        if (anim.type === 'flag_place') flagIndices.push(idx);
+        else if (anim.type === 'reveal') revealIndices.push(idx);
+      }
+
+      if (flagIndices.length > 0) {
+        const count = flagIndices.length;
+        for (let i = 0; i < count; i++) {
+          const idx = flagIndices[i]!;
+          const delayMs =
+            width > 0 && height > 0
+              ? Math.round((((idx % width) + Math.floor(idx / width)) / maxDiag) * SOLO_WIN_FLAG_MAX_DELAY_MS)
+              : count <= 1
+                ? 0
+                : Math.round((i / (count - 1)) * SOLO_WIN_FLAG_MAX_DELAY_MS);
+          this.cellAnims.set(idx, {
+            type: 'flag_place',
+            startedAtMs: nowMs,
+            durationMs: SOLO_WIN_FLAG_DURATION_MS,
+            delayMs,
+          });
+        }
+      }
+
+      if (revealIndices.length > 0) {
+        const count = revealIndices.length;
+        for (let i = 0; i < count; i++) {
+          const idx = revealIndices[i]!;
+          const existing = this.cellAnims.get(idx);
+          const scaledDelay =
+            count <= 1
+              ? 0
+              : Math.min(
+                  SOLO_WIN_REVEAL_MAX_DELAY_MS,
+                  existing?.delayMs
+                    ? Math.round(existing.delayMs * 3.5)
+                    : Math.round((i / (count - 1)) * Math.min(SOLO_WIN_REVEAL_MAX_DELAY_MS, count * 28)),
+                );
+          this.cellAnims.set(idx, {
+            type: 'reveal',
+            startedAtMs: nowMs,
+            durationMs: Math.max(existing?.durationMs ?? 0, SOLO_WIN_REVEAL_DURATION_MS),
+            delayMs: scaledDelay,
+          });
+        }
+      }
+    } else if (outcome === 'loss') {
+      for (const [idx, anim] of this.cellAnims.entries()) {
+        if (anim.type === 'mine_hit') {
+          this.cellAnims.set(idx, {
+            ...anim,
+            durationMs: SOLO_LOSS_MINE_CELL_MS,
+          });
+        }
+      }
+      if (this.mineBlast) {
+        this.mineBlast = {
+          ...this.mineBlast,
+          durationMs: SOLO_LOSS_MINE_BLAST_MS,
+        };
+      }
+      if (this.mineEffectStartedAtMs !== null) {
+        this.mineShakeDurationMs = SOLO_LOSS_MINE_SHAKE_MS;
+        this.mineFlashDurationMs = SOLO_LOSS_MINE_FLASH_MS;
+      }
+    }
   }
 
   private finishFrameDuration(outcome: BoardFinishOutcome): number {
+    if (this.pacing === 'solo') {
+      if (outcome === 'win') return SOLO_FINISH_WIN_FRAME_MS;
+      if (outcome === 'loss') return SOLO_FINISH_LOSS_FRAME_MS;
+      return SOLO_FINISH_DRAW_FRAME_MS;
+    }
     if (outcome === 'win') return FINISH_WIN_FRAME_MS;
     if (outcome === 'loss') return FINISH_LOSS_FRAME_MS;
     return FINISH_DRAW_FRAME_MS;
+  }
+
+  private mineOverlayDelay(outcome: BoardFinishOutcome): number {
+    if (outcome !== 'loss') return 0;
+    return this.pacing === 'solo' ? SOLO_LOSS_MINE_OVERLAY_DELAY_MS : MINE_OVERLAY_LOSS_DELAY_MS;
+  }
+
+  private mineOverlaySweepDuration(): number {
+    return this.pacing === 'solo' ? SOLO_LOSS_MINE_OVERLAY_SWEEP_MS : MINE_OVERLAY_SWEEP_MS;
   }
 
   getRoundFinish(nowMs: number): BoardFinishSample | null {
@@ -285,8 +403,9 @@ export class BoardAnimationController {
       return { outcome, frameAlpha: 0, mineSweepProgress: 0 };
     }
     const frameDur = this.finishFrameDuration(outcome);
-    const delay = outcome === 'loss' ? MINE_OVERLAY_LOSS_DELAY_MS : 0;
-    const totalDur = Math.max(frameDur, delay + MINE_OVERLAY_SWEEP_MS);
+    const delay = this.mineOverlayDelay(outcome);
+    const sweepDur = this.mineOverlaySweepDuration();
+    const totalDur = Math.max(frameDur, delay + sweepDur);
     if (elapsed >= totalDur) {
       this.roundFinish = null;
       return null;
@@ -299,7 +418,7 @@ export class BoardAnimationController {
     }
 
     const mineSweepProgress =
-      elapsed <= delay ? 0 : Math.min(1, (elapsed - delay) / MINE_OVERLAY_SWEEP_MS);
+      elapsed <= delay ? 0 : Math.min(1, (elapsed - delay) / sweepDur);
     return { outcome, frameAlpha, mineSweepProgress };
   }
 
@@ -326,6 +445,9 @@ export class BoardAnimationController {
   }
 
   syncBoard(boardKey: string, cells: readonly PublicCellState[], nowMs: number, width?: number): void {
+    if (width && width > 0) {
+      this.lastBoardWidth = width;
+    }
     if (this.boardKey !== boardKey || !this.prevCells || this.prevCells.length !== cells.length) {
       this.boardKey = boardKey;
       this.prevCells = cells.slice();
@@ -353,7 +475,9 @@ export class BoardAnimationController {
             startedAtMs: nowMs,
             durationMs: MINE_CELL_DURATION_MS,
           });
-          this.mineBlast = { cellIndex: i, startedAtMs: nowMs };
+          this.mineBlast = { cellIndex: i, startedAtMs: nowMs, durationMs: MINE_BLAST_DURATION_MS };
+          this.mineShakeDurationMs = MINE_SHAKE_DURATION_MS;
+          this.mineFlashDurationMs = MINE_FLASH_DURATION_MS;
           triggeredMine = true;
         } else if (next === 'revealed' && (prev === 'hidden' || prev === 'flagged')) {
           newlyRevealed.push(i);
@@ -453,11 +577,11 @@ export class BoardAnimationController {
     }
     if (
       this.mineEffectStartedAtMs !== null &&
-      nowMs - this.mineEffectStartedAtMs >= Math.max(MINE_SHAKE_DURATION_MS, MINE_FLASH_DURATION_MS)
+      nowMs - this.mineEffectStartedAtMs >= Math.max(this.mineShakeDurationMs, this.mineFlashDurationMs)
     ) {
       this.mineEffectStartedAtMs = null;
     }
-    if (this.mineBlast !== null && nowMs - this.mineBlast.startedAtMs >= MINE_BLAST_DURATION_MS) {
+    if (this.mineBlast !== null && nowMs - this.mineBlast.startedAtMs >= this.mineBlast.durationMs) {
       this.mineBlast = null;
     }
     if (
@@ -468,8 +592,8 @@ export class BoardAnimationController {
     }
     if (this.roundFinish !== null) {
       const frameDur = this.finishFrameDuration(this.roundFinish.outcome);
-      const delay = this.roundFinish.outcome === 'loss' ? MINE_OVERLAY_LOSS_DELAY_MS : 0;
-      const totalDur = Math.max(frameDur, delay + MINE_OVERLAY_SWEEP_MS);
+      const delay = this.mineOverlayDelay(this.roundFinish.outcome);
+      const totalDur = Math.max(frameDur, delay + this.mineOverlaySweepDuration());
       if (nowMs - this.roundFinish.startedAtMs >= totalDur) {
         this.roundFinish = null;
       }
@@ -516,20 +640,20 @@ export class BoardAnimationController {
 
     let shakeX = 0;
     let shakeY = 0;
-    if (elapsed < MINE_SHAKE_DURATION_MS) {
-      const t = elapsed / MINE_SHAKE_DURATION_MS;
+    if (elapsed < this.mineShakeDurationMs) {
+      const t = elapsed / this.mineShakeDurationMs;
       const damp = 1 - t;
       shakeX = Math.sin(elapsed * 0.14) * 3.5 * damp;
       shakeY = Math.cos(elapsed * 0.19) * 2.2 * damp;
     }
 
     let flashAlpha = 0;
-    if (elapsed < MINE_FLASH_DURATION_MS) {
-      const t = elapsed / MINE_FLASH_DURATION_MS;
+    if (elapsed < this.mineFlashDurationMs) {
+      const t = elapsed / this.mineFlashDurationMs;
       flashAlpha = 0.22 * (1 - t);
     }
 
-    if (elapsed >= Math.max(MINE_SHAKE_DURATION_MS, MINE_FLASH_DURATION_MS)) {
+    if (elapsed >= Math.max(this.mineShakeDurationMs, this.mineFlashDurationMs)) {
       this.mineEffectStartedAtMs = null;
     }
 
@@ -539,11 +663,11 @@ export class BoardAnimationController {
   getMineBlast(nowMs: number): MineBlastSample | null {
     if (!this.enabled || !this.mineBlast) return null;
     const elapsed = nowMs - this.mineBlast.startedAtMs;
-    if (elapsed < 0 || elapsed >= MINE_BLAST_DURATION_MS) {
+    if (elapsed < 0 || elapsed >= this.mineBlast.durationMs) {
       this.mineBlast = null;
       return null;
     }
-    const raw = elapsed / MINE_BLAST_DURATION_MS;
+    const raw = elapsed / this.mineBlast.durationMs;
     return {
       cellIndex: this.mineBlast.cellIndex,
       raw,

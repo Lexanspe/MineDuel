@@ -337,4 +337,54 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     ctrl.triggerOpeningWave('open_2', openingCells, 5, { x: 2, y: 0 }, 3000, 50);
     expect(ctrl.hasActive(3060)).toBe(false);
   });
+
+  it('stretches win and fatal loss animations to ~1.5–2s strictly for solo pacing without changing multiplayer defaults', () => {
+    const solo = new BoardAnimationController({ pacing: 'solo' });
+    const mp = new BoardAnimationController();
+
+    // Solo win: staggered auto-flag wave + finish frame lasts ~1.75s (still active at 1.4s, done by 1.8s).
+    const beforeWin: PublicCellState[] = [
+      'hidden', 'hidden', 'hidden',
+      'hidden', 'hidden', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const afterWin: PublicCellState[] = [
+      'flagged', 'revealed', 'revealed',
+      'revealed', 'flagged', 'revealed',
+      'revealed', 'revealed', 'flagged',
+    ];
+    solo.syncBoard('solo_win', beforeWin, 1000, 3);
+    solo.syncBoard('solo_win', afterWin, 1010, 3);
+    solo.triggerRoundFinish('win', 1010);
+
+    // Top-left flag starts immediately while bottom-right flag waits for diagonal wave.
+    expect(solo.getCellAnim(0, 1050)?.waiting).toBeUndefined();
+    expect(solo.getCellAnim(8, 1050)?.waiting).toBe(true);
+    expect(solo.getRoundFinish(2400)?.outcome).toBe('win');
+    expect(solo.hasActive(2400)).toBe(true);
+    expect(solo.hasActive(2800)).toBe(false);
+
+    // Solo fatal loss: mine blast, shake, flash, and mine sweep stretch to ~1.83s total.
+    solo.syncBoard('solo_loss', ['hidden', 'hidden', 'hidden', 'hidden'], 3000, 2);
+    solo.syncBoard('solo_loss', ['mine_hit', 'hidden', 'hidden', 'hidden'], 3010, 2);
+    solo.triggerRoundFinish('loss', 3010);
+
+    expect(solo.getMineBlast(3900)).not.toBeNull();
+    expect(solo.getBoardEffect(3500).flashAlpha).toBeGreaterThan(0);
+    expect(solo.getRoundFinish(3300)?.mineSweepProgress).toBe(0);
+    expect(solo.getRoundFinish(4500)?.mineSweepProgress).toBeGreaterThan(0.5);
+    expect(solo.hasActive(4700)).toBe(true);
+    expect(solo.hasActive(4900)).toBe(false);
+
+    // Solo non-fatal mid-game mine hit (Classic penalty, no triggerRoundFinish) stays fast.
+    solo.syncBoard('solo_classic', ['hidden', 'hidden'], 6000, 2);
+    solo.syncBoard('solo_classic', ['mine_hit', 'hidden'], 6010, 2);
+    expect(solo.hasActive(6360)).toBe(false);
+
+    // Multiplayer (default pacing) remains completely untouched (~340–450ms).
+    mp.syncBoard('mp_loss', ['hidden', 'hidden'], 7000, 2);
+    mp.syncBoard('mp_loss', ['mine_hit', 'hidden'], 7010, 2);
+    mp.triggerRoundFinish('loss', 7010);
+    expect(mp.hasActive(7500)).toBe(false);
+  });
 });

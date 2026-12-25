@@ -55,8 +55,12 @@ function formatRunDate(tsMs: number): string {
   return `${mon} ${day}, ${yr}`;
 }
 
+export const SOLO_SETTLE_CAMERA_MS = 900;
+export const SOLO_WIN_RESULT_DELAY_MS = 1650;
+export const SOLO_LOSS_RESULT_DELAY_MS = 1750;
+
 export class SoloViewController {
-  private readonly boardAnim = new BoardAnimationController();
+  private readonly boardAnim = new BoardAnimationController({ pacing: 'solo' });
   private renderer: BoardRenderer | null = null;
   private boundCanvas: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
@@ -424,15 +428,16 @@ export class SoloViewController {
       }
 
       const animate = this.isAnimationsEnabled();
-      this.renderer?.animateToCenter(1, animate ? 300 : 0);
+      this.renderer?.animateToCenter(1, animate ? SOLO_SETTLE_CAMERA_MS : 0);
       if (animate) {
         this.resultCardReady = false;
         if (this.resultRevealTimer !== null) clearTimeout(this.resultRevealTimer);
+        const resultDelayMs = outcome === 'win' ? SOLO_WIN_RESULT_DELAY_MS : SOLO_LOSS_RESULT_DELAY_MS;
         this.resultRevealTimer = setTimeout(() => {
           this.resultRevealTimer = null;
           this.resultCardReady = true;
           this.patchResultSlot(root);
-        }, 260);
+        }, resultDelayMs);
         this.syncPostGameBar(root);
         return;
       }

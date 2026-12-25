@@ -1422,13 +1422,15 @@ export class BoardRenderer {
 
           if (state === 'flagged') {
             if (cellAnim && cellAnim.type === 'flag_place') {
-              const p = cellAnim.raw;
-              const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
-              ctx.save();
-              ctx.translate(px + s / 2, py + s / 2);
-              ctx.scale(scale, scale);
-              this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
-              ctx.restore();
+              if (!cellAnim.waiting) {
+                const p = cellAnim.raw;
+                const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
+                ctx.save();
+                ctx.translate(px + s / 2, py + s / 2);
+                ctx.scale(scale, scale);
+                this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
+                ctx.restore();
+              }
             } else {
               this.drawFlag(ctx, px, py, s, palette.classicFlagPole);
             }
@@ -1889,16 +1891,18 @@ export class BoardRenderer {
         const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
         if (cellAnim && cellAnim.type === 'flag_place') {
-          const p = cellAnim.raw;
-          const flagScale =
-            p < 0.55
-              ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
-              : 1.1 - ((p - 0.55) / 0.45) * 0.1;
-          ctx.save();
-          ctx.translate(px + s / 2, py + s / 2);
-          ctx.scale(flagScale, flagScale);
-          this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
-          ctx.restore();
+          if (!cellAnim.waiting) {
+            const p = cellAnim.raw;
+            const flagScale =
+              p < 0.55
+                ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
+                : 1.1 - ((p - 0.55) / 0.45) * 0.1;
+            ctx.save();
+            ctx.translate(px + s / 2, py + s / 2);
+            ctx.scale(flagScale, flagScale);
+            this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
+            ctx.restore();
+          }
         } else {
           this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
         }
