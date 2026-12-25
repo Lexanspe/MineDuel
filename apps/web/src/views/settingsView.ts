@@ -16,6 +16,11 @@ import {
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
 
+export type SettingsTab = 'board' | 'audio' | 'account';
+
+const FEEDBACK_ICON_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
 /**
  * Representative 4×4 board state for the live Settings preview:
  * Row 0: [R:1] [R:2] [ F ] [ F ]
@@ -54,8 +59,8 @@ export const SOUND_PREVIEW_ITEMS: readonly SoundPreviewItem[] = [
   { key: 'flag', label: 'Flag', event: 'flag' },
   { key: 'unflag', label: 'Unflag', event: 'unflag' },
   { key: 'chord', label: 'Chord', event: 'chord' },
-  { key: 'mineHitPenalty', label: 'Mine Hit (Classic)', event: 'mineHit', fatal: false },
-  { key: 'mineHitFatal', label: 'Mine Hit (NG)', event: 'mineHit', fatal: true },
+  { key: 'mineHitPenalty', label: 'Mine (Classic)', event: 'mineHit', fatal: false },
+  { key: 'mineHitFatal', label: 'Mine (NG)', event: 'mineHit', fatal: true },
   { key: 'win', label: 'Win', event: 'win' },
 ];
 
@@ -101,13 +106,33 @@ export interface SettingsViewOptions {
   readonly onOpenFeedback?: () => void;
 }
 
+function renderSwitchButton(id: string, checked: boolean, label: string): string {
+  return `<button
+    type="button"
+    role="switch"
+    class="toggle-switch${checked ? ' is-checked' : ''}"
+    id="${id}"
+    aria-checked="${checked ? 'true' : 'false'}"
+    aria-label="${escapeHtml(label)}"
+  ><span class="toggle-switch-thumb" aria-hidden="true"></span></button>`;
+}
+
 export class SettingsViewController {
+  private activeTab: SettingsTab = 'board';
   private visibilityBusy = false;
   private visibilityError = '';
   private previewRenderer: BoardRenderer | null = null;
   private previewCanvas: HTMLCanvasElement | null = null;
 
   constructor(private readonly opts: SettingsViewOptions) {}
+
+  setActiveTab(tab: SettingsTab): void {
+    this.activeTab = tab;
+  }
+
+  getActiveTab(): SettingsTab {
+    return this.activeTab;
+  }
 
   destroy(): void {
     this.previewRenderer?.destroy();
@@ -117,6 +142,14 @@ export class SettingsViewController {
 
   private getBoardColors(): BoardColors {
     return this.opts.getBoardColors?.() ?? DEFAULT_BOARD_COLORS;
+  }
+
+  private isAccountSynced(snap: ClientSnapshot): boolean {
+    return Boolean(snap.user && !snap.user.isGuest);
+  }
+
+  private getScopeTag(synced: boolean): { text: string; cls: string } {
+    return synced ? { text: 'Synced', cls: 'is-synced' } : { text: 'Device', cls: '' };
   }
 
   private paintPreview(root: HTMLElement): void {
@@ -165,16 +198,6 @@ export class SettingsViewController {
     return SOUND_PRESETS[preset].description;
   }
 
-  private getSyncBadge(snap: ClientSnapshot): { text: string; cls: string } {
-    if (snap.user && !snap.user.isGuest) {
-      return { text: 'Synced to account', cls: 'is-synced' };
-    }
-    if (snap.user && snap.user.isGuest) {
-      return { text: 'Local only (Guest)', cls: '' };
-    }
-    return { text: 'Local device', cls: '' };
-  }
-
   private isPreviewDisabled(preset: SoundPresetId, volume: number): boolean {
     return preset === 'off' || volume <= 0.001;
   }
@@ -211,7 +234,7 @@ export class SettingsViewController {
         </div>
       `;
     }
-    return `<span class="muted mono settings-note">Registered account required</span>`;
+    return `<span class="muted settings-note">Registered account required</span>`;
   }
 
   private renderAccountSection(snap: ClientSnapshot): string {
@@ -223,7 +246,7 @@ export class SettingsViewController {
             <div class="settings-toggle-title">${escapeHtml(snap.user.username)}</div>
             <div class="muted settings-toggle-desc">${acctType}</div>
           </div>
-          <button type="button" class="btn btn-danger btn-sm" id="btn-settings-logout">Logout</button>
+          <button type="button" class="btn btn-danger btn-sm settings-logout-btn" id="btn-settings-logout">Logout</button>
         </div>
       `;
     }
@@ -232,8 +255,22 @@ export class SettingsViewController {
 
   private getThemeDescription(theme: UiTheme): string {
     return theme === 'clean'
-      ? 'Seamless no-grid surface with rounded island contours and smooth tactile animations. Saved locally on this device.'
-      : 'Classic mechanical tile grid and subtle micro-animations. Saved locally on this device.';
+      ? 'Seamless no-grid surface with rounded island contours and tactile animations.'
+      : 'Classic mechanical tile grid with crisp bevel edges.';
+  }
+
+  private syncTabUi(root: HTMLElement): void {
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach((btn) => {
+      const active = btn.dataset.settingsTab === this.activeTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    root.querySelectorAll<HTMLElement>('[data-settings-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.settingsPanel !== this.activeTab;
+    });
+    if (this.activeTab === 'board') {
+      this.paintPreview(root);
+    }
   }
 
   render(snap: ClientSnapshot): string {
@@ -253,7 +290,10 @@ export class SettingsViewController {
     const hasCustomUnrevealed = normalizeHexColor(boardColors.unrevealed) !== null;
     const hasCustomRevealed = normalizeHexColor(boardColors.revealed) !== null;
     const previewDisabled = this.isPreviewDisabled(preset, volume);
-    const badge = this.getSyncBadge(snap);
+    const synced = this.isAccountSynced(snap);
+    const scope = this.getScopeTag(synced);
+    const backLabel = this.opts.getBackLabel?.() ?? '← Lobby';
+    const showBackBtn = backLabel !== '← Lobby';
 
     const presetButtons = SOUND_PRESET_OPTIONS.map(
       (opt) =>
@@ -266,96 +306,64 @@ export class SettingsViewController {
     ).join('');
 
     return `
-      <div class="stack" id="settings-root">
-        <div class="card profile-header">
-          <div class="row" style="gap:10px">
-            <button type="button" class="btn btn-sm" id="btn-settings-back-lobby">${escapeHtml(this.opts.getBackLabel?.() ?? '← Lobby')}</button>
+      <div class="settings-page stack" id="settings-root">
+        <div class="settings-header">
+          <div class="settings-header-main">
+            ${showBackBtn ? `<button type="button" class="btn btn-sm" id="btn-settings-back-lobby">${escapeHtml(backLabel)}</button>` : ''}
             <div>
-              <div class="row" style="gap:8px">
-                <h1 class="profile-username">Settings</h1>
-                <span class="pill mono settings-sync-badge${badge.cls ? ` ${badge.cls}` : ''}" id="settings-sync-badge">${escapeHtml(badge.text)}</span>
-              </div>
-              <div class="muted" style="font-size:12px;margin-top:2px">In-game audio, board controls, and visual preferences.</div>
+              <h1 class="settings-title">Settings</h1>
+              <div class="muted settings-subtitle">Board appearance, gameplay controls, audio, and account.</div>
             </div>
           </div>
         </div>
 
-        <div class="settings-grid">
-          <section class="card stack" aria-labelledby="settings-audio-heading">
-            <h2 class="card-title"><span id="settings-audio-heading">Audio</span><span class="mono muted" style="font-size:11px">Gameplay Events Only</span></h2>
+        <div class="seg-control settings-tabs" role="tablist" aria-label="Settings sections">
+          <button type="button" role="tab" class="seg-btn${this.activeTab === 'board' ? ' is-active' : ''}" id="tab-settings-board" data-settings-tab="board" aria-selected="${this.activeTab === 'board' ? 'true' : 'false'}">Board</button>
+          <button type="button" role="tab" class="seg-btn${this.activeTab === 'audio' ? ' is-active' : ''}" id="tab-settings-audio" data-settings-tab="audio" aria-selected="${this.activeTab === 'audio' ? 'true' : 'false'}">Audio</button>
+          <button type="button" role="tab" class="seg-btn${this.activeTab === 'account' ? ' is-active' : ''}" id="tab-settings-account" data-settings-tab="account" aria-selected="${this.activeTab === 'account' ? 'true' : 'false'}">Account</button>
+        </div>
 
-            <div class="profile-filter-group">
-              <div class="profile-filter-label mono">Sound Preset</div>
-              <div class="settings-preset-row" role="group" aria-label="Sound preset">
-                ${presetButtons}
-              </div>
-              <p class="muted settings-preset-desc" id="settings-preset-desc">${escapeHtml(this.getPresetDescription(preset))}</p>
+        <section class="play-card settings-tab-panel" data-settings-panel="board" role="tabpanel" aria-labelledby="tab-settings-board"${this.activeTab === 'board' ? '' : ' hidden'}>
+          <div class="play-card-head">
+            <h2 class="play-card-title" id="settings-visual-heading">Board Style &amp; Colors</h2>
+            <span class="settings-scope-tag">Device</span>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-label">Board Style</div>
+            <div class="seg-control" role="group" aria-label="Board style">
+              <button
+                type="button"
+                class="seg-btn settings-theme-btn${uiTheme === 'classic' ? ' is-active' : ''}"
+                id="btn-settings-theme-classic"
+                data-settings-theme="classic"
+                aria-pressed="${uiTheme === 'classic' ? 'true' : 'false'}"
+              >Classic (Default)</button>
+              <button
+                type="button"
+                class="seg-btn settings-theme-btn${uiTheme === 'clean' ? ' is-active' : ''}"
+                id="btn-settings-theme-clean"
+                data-settings-theme="clean"
+                aria-pressed="${uiTheme === 'clean' ? 'true' : 'false'}"
+              >Clean</button>
             </div>
+            <p class="muted settings-helper" id="settings-theme-desc">${escapeHtml(this.getThemeDescription(uiTheme))}</p>
+          </div>
 
-            <div class="profile-filter-group">
-              <div class="profile-filter-label mono">Volume</div>
-              <div class="settings-volume-row">
-                <input
-                  class="settings-volume-slider"
-                  id="settings-sound-volume"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="5"
-                  value="${volPct}"
-                  aria-label="Sound volume"
-                  ${preset === 'off' ? 'disabled' : ''}
-                />
-                <span class="mono settings-volume-val" id="settings-volume-val">${volPct}%</span>
+          <div class="settings-group settings-divider-top">
+            <div class="settings-group-label">Board Colors</div>
+            <div class="settings-colors-layout">
+              <div class="settings-preview-box">
+                <canvas id="settings-board-preview" width="144" height="144" aria-label="Live 4x4 board preview"></canvas>
               </div>
-            </div>
-
-            <div class="profile-filter-group">
-              <div class="profile-filter-label mono">Sound Preview</div>
-              <div class="sound-preview-grid" role="group" aria-label="Sound preview triggers">
-                ${previewButtons}
-              </div>
-              <p class="muted settings-preview-hint" id="settings-preview-hint">${previewDisabled ? 'Select an active preset and volume above 0% to audition sounds.' : 'Click any event to preview it at the current volume.'}</p>
-            </div>
-          </section>
-
-          <section class="card stack" aria-labelledby="settings-visual-heading">
-            <h2 class="card-title"><span id="settings-visual-heading">Visual &amp; Gameplay</span></h2>
-
-            <div class="profile-filter-group">
-              <div class="profile-filter-label mono">Appearance · Board Style</div>
-              <div class="settings-preset-row" role="group" aria-label="Board style">
-                <button
-                  type="button"
-                  class="filter-chip settings-theme-btn${uiTheme === 'classic' ? ' is-active' : ''}"
-                  id="btn-settings-theme-classic"
-                  data-settings-theme="classic"
-                  aria-pressed="${uiTheme === 'classic' ? 'true' : 'false'}"
-                >Classic (Default)</button>
-                <button
-                  type="button"
-                  class="filter-chip settings-theme-btn${uiTheme === 'clean' ? ' is-active' : ''}"
-                  id="btn-settings-theme-clean"
-                  data-settings-theme="clean"
-                  aria-pressed="${uiTheme === 'clean' ? 'true' : 'false'}"
-                >Clean</button>
-              </div>
-              <p class="muted settings-preset-desc" id="settings-theme-desc">${escapeHtml(this.getThemeDescription(uiTheme))}</p>
-            </div>
-
-            <div class="profile-filter-group">
-              <div class="profile-filter-label mono">Board Colors</div>
-              <div class="settings-colors-layout">
-                <div class="settings-preview-box">
-                  <canvas id="settings-board-preview" width="144" height="144" aria-label="Live 4x4 board preview"></canvas>
-                </div>
-                <div class="settings-color-controls">
-                  <div class="settings-color-row">
-                    <div class="settings-color-meta">
-                      <label class="settings-color-label" for="settings-color-unrevealed">Unrevealed Cell</label>
-                      <span class="mono muted settings-color-hex" id="settings-color-unrevealed-hex">${escapeHtml(effectiveUnrevealed)}</span>
-                    </div>
-                    <div class="settings-color-actions">
+              <div class="settings-color-controls">
+                <div class="settings-color-row">
+                  <div class="settings-color-meta">
+                    <label class="settings-color-label" for="settings-color-unrevealed">Unrevealed Cell</label>
+                    <span class="mono muted settings-color-hex" id="settings-color-unrevealed-hex">${escapeHtml(effectiveUnrevealed)}</span>
+                  </div>
+                  <div class="settings-color-actions">
+                    <label class="settings-color-swatch" id="swatch-color-unrevealed" style="background-color:${escapeHtml(effectiveUnrevealed)}" title="Pick unrevealed cell color">
                       <input
                         type="color"
                         class="settings-color-input"
@@ -363,20 +371,22 @@ export class SettingsViewController {
                         value="${escapeHtml(effectiveUnrevealed)}"
                         aria-label="Unrevealed cell color"
                       />
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        id="btn-settings-reset-unrevealed"
-                        ${hasCustomUnrevealed ? '' : 'disabled'}
-                      >Reset</button>
-                    </div>
+                    </label>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      id="btn-settings-reset-unrevealed"
+                      ${hasCustomUnrevealed ? '' : 'disabled'}
+                    >Reset</button>
                   </div>
-                  <div class="settings-color-row">
-                    <div class="settings-color-meta">
-                      <label class="settings-color-label" for="settings-color-revealed">Revealed Cell</label>
-                      <span class="mono muted settings-color-hex" id="settings-color-revealed-hex">${escapeHtml(effectiveRevealed)}</span>
-                    </div>
-                    <div class="settings-color-actions">
+                </div>
+                <div class="settings-color-row">
+                  <div class="settings-color-meta">
+                    <label class="settings-color-label" for="settings-color-revealed">Revealed Cell</label>
+                    <span class="mono muted settings-color-hex" id="settings-color-revealed-hex">${escapeHtml(effectiveRevealed)}</span>
+                  </div>
+                  <div class="settings-color-actions">
+                    <label class="settings-color-swatch" id="swatch-color-revealed" style="background-color:${escapeHtml(effectiveRevealed)}" title="Pick revealed cell color">
                       <input
                         type="color"
                         class="settings-color-input"
@@ -384,104 +394,136 @@ export class SettingsViewController {
                         value="${escapeHtml(effectiveRevealed)}"
                         aria-label="Revealed cell color"
                       />
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        id="btn-settings-reset-revealed"
-                        ${hasCustomRevealed ? '' : 'disabled'}
-                      >Reset</button>
-                    </div>
+                    </label>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      id="btn-settings-reset-revealed"
+                      ${hasCustomRevealed ? '' : 'disabled'}
+                    >Reset</button>
                   </div>
                 </div>
               </div>
-              <p class="muted settings-preset-desc">Number contrast adjusts automatically for light or dark revealed cells. Saved locally on this device.</p>
+            </div>
+            <p class="muted settings-helper">Number contrast adjusts automatically for light or dark revealed cells.</p>
+          </div>
+
+          <div class="settings-group settings-divider-top">
+            <div class="settings-group-label">Number Colors</div>
+            <div class="seg-control" role="group" aria-label="Number colors">
+              <button
+                type="button"
+                class="seg-btn settings-number-color-btn${numberColorMode === 'colored' ? ' is-active' : ''}"
+                id="btn-settings-number-colored"
+                data-settings-number-color="colored"
+                aria-pressed="${numberColorMode === 'colored' ? 'true' : 'false'}"
+              >Colored</button>
+              <button
+                type="button"
+                class="seg-btn settings-number-color-btn${numberColorMode === 'monochrome' ? ' is-active' : ''}"
+                id="btn-settings-number-monochrome"
+                data-settings-number-color="monochrome"
+                aria-pressed="${numberColorMode === 'monochrome' ? 'true' : 'false'}"
+              >Monochrome</button>
+            </div>
+          </div>
+
+          <div class="settings-toggle-list settings-divider-top">
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">Cosmetic Animations <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-anim-scope">${scope.text}</span></div>
+                <div class="muted settings-toggle-desc">Board reveal pops, flag snaps, shake, and UI transitions.</div>
+              </div>
+              ${renderSwitchButton('btn-settings-anim', animOn, 'Cosmetic Animations')}
             </div>
 
-            <div class="profile-filter-group">
-              <div class="profile-filter-label mono">Number Colors</div>
-              <div class="settings-preset-row" role="group" aria-label="Number colors">
-                <button
-                  type="button"
-                  class="filter-chip settings-number-color-btn${numberColorMode === 'colored' ? ' is-active' : ''}"
-                  id="btn-settings-number-colored"
-                  data-settings-number-color="colored"
-                  aria-pressed="${numberColorMode === 'colored' ? 'true' : 'false'}"
-                >Colored</button>
-                <button
-                  type="button"
-                  class="filter-chip settings-number-color-btn${numberColorMode === 'monochrome' ? ' is-active' : ''}"
-                  id="btn-settings-number-monochrome"
-                  data-settings-number-color="monochrome"
-                  aria-pressed="${numberColorMode === 'monochrome' ? 'true' : 'false'}"
-                >Monochrome</button>
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">L-Click Chord <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-chord-scope">${scope.text}</span></div>
+                <div class="muted settings-toggle-desc">Tap or left-click a satisfied revealed number to chord neighbors.</div>
               </div>
-              <p class="muted settings-preset-desc">Color each digit by value or render all numbers in a single high-contrast color.</p>
+              ${renderSwitchButton('btn-settings-chord', chordOn, 'L-Click Chord')}
             </div>
 
-            <div class="settings-toggle-list">
-              <div class="settings-toggle-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Cosmetic Animations</div>
-                  <div class="muted settings-toggle-desc">Board reveal pops, flag snaps, shake, and crisp UI transitions.</div>
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-sm settings-toggle-btn mono${animOn ? ' is-active' : ''}"
-                  id="btn-settings-anim"
-                  aria-pressed="${animOn ? 'true' : 'false'}"
-                >${animOn ? 'ON' : 'OFF'}</button>
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">Touch Hover Highlight <span class="settings-inline-tag">Mobile</span></div>
+                <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (cancels while panning).</div>
               </div>
-
-              <div class="settings-toggle-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">L-Click Chord</div>
-                  <div class="muted settings-toggle-desc">Tap or left-click a satisfied revealed number to chord neighbors.</div>
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-sm settings-toggle-btn mono${chordOn ? ' is-active' : ''}"
-                  id="btn-settings-chord"
-                  aria-pressed="${chordOn ? 'true' : 'false'}"
-                >${chordOn ? 'ON' : 'OFF'}</button>
-              </div>
-
-              <div class="settings-toggle-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Touch Hover Highlight <span class="mono muted" style="font-size:10.5px;margin-left:4px">Mobile</span></div>
-                  <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (automatically cancelled while panning).</div>
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-sm settings-toggle-btn mono${touchHoverOn ? ' is-active' : ''}"
-                  id="btn-settings-touch-hover"
-                  aria-pressed="${touchHoverOn ? 'true' : 'false'}"
-                >${touchHoverOn ? 'ON' : 'OFF'}</button>
-              </div>
-
-              <div class="settings-toggle-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Profile Visibility</div>
-                  <div class="muted settings-toggle-desc">Control whether other players can view your profile stats and history.</div>
-                </div>
-                <div id="settings-visibility-slot">
-                  ${this.renderVisibilityControl(snap)}
-                </div>
-              </div>
+              ${renderSwitchButton('btn-settings-touch-hover', touchHoverOn, 'Touch Hover Highlight')}
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
-        <section class="card stack settings-account-card" aria-labelledby="settings-account-heading">
-          <h2 class="card-title"><span id="settings-account-heading">Account</span></h2>
-          <div id="settings-account-slot">
+        <section class="play-card settings-tab-panel" data-settings-panel="audio" role="tabpanel" aria-labelledby="tab-settings-audio"${this.activeTab === 'audio' ? '' : ' hidden'}>
+          <div class="play-card-head">
+            <h2 class="play-card-title" id="settings-audio-heading">Audio</h2>
+            <span class="settings-scope-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-audio-scope">${scope.text}</span>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-label">Sound Preset</div>
+            <div class="settings-preset-row" role="group" aria-label="Sound preset">
+              ${presetButtons}
+            </div>
+            <p class="muted settings-helper" id="settings-preset-desc">${escapeHtml(this.getPresetDescription(preset))}</p>
+          </div>
+
+          <div class="settings-group settings-divider-top">
+            <div class="settings-group-label">Volume</div>
+            <div class="settings-volume-row">
+              <input
+                class="settings-volume-slider"
+                id="settings-sound-volume"
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value="${volPct}"
+                aria-label="Sound volume"
+                ${preset === 'off' ? 'disabled' : ''}
+              />
+              <span class="mono settings-volume-val" id="settings-volume-val">${volPct}%</span>
+            </div>
+          </div>
+
+          <div class="settings-group settings-divider-top">
+            <div class="settings-group-label">Sound Preview</div>
+            <div class="sound-preview-grid" role="group" aria-label="Sound preview triggers">
+              ${previewButtons}
+            </div>
+            <p class="muted settings-helper" id="settings-preview-hint">${previewDisabled ? 'Select an active preset and volume above 0% to audition sounds.' : 'Click any event to preview it at the current volume.'}</p>
+          </div>
+        </section>
+
+        <section class="play-card settings-tab-panel" data-settings-panel="account" role="tabpanel" aria-labelledby="tab-settings-account"${this.activeTab === 'account' ? '' : ' hidden'}>
+          <div class="play-card-head">
+            <h2 class="play-card-title"><span id="settings-account-heading">Account</span></h2>
+            <span class="settings-scope-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-account-scope">${scope.text}</span>
+          </div>
+
+          <div id="settings-account-slot" class="settings-group">
             ${this.renderAccountSection(snap)}
           </div>
-          <div class="settings-feedback-row">
-            <div class="settings-toggle-meta">
-              <div class="settings-toggle-title">Feedback</div>
-              <div class="muted settings-toggle-desc">Spot a bug or have an idea? Send a quick note.</div>
+
+          <div class="settings-toggle-list settings-divider-top">
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">Profile Visibility</div>
+                <div class="muted settings-toggle-desc">Control whether other players can view your profile stats and history.</div>
+              </div>
+              <div id="settings-visibility-slot">
+                ${this.renderVisibilityControl(snap)}
+              </div>
             </div>
-            <button type="button" class="btn btn-sm" id="btn-settings-feedback">Send Feedback</button>
+
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">Feedback</div>
+                <div class="muted settings-toggle-desc">Spot a bug or have an idea? Send a quick note.</div>
+              </div>
+              <button type="button" class="btn btn-sm settings-feedback-btn" id="btn-settings-feedback">${FEEDBACK_ICON_SVG}<span>Send Feedback</span></button>
+            </div>
           </div>
         </section>
       </div>
@@ -505,15 +547,23 @@ export class SettingsViewController {
     const effectiveUnrevealed = customUnrevealed ?? defaultColors.unrevealed;
     const effectiveRevealed = customRevealed ?? defaultColors.revealed;
     const previewDisabled = this.isPreviewDisabled(preset, volume);
-    const badge = this.getSyncBadge(snap);
+    const synced = this.isAccountSynced(snap);
+    const scope = this.getScopeTag(synced);
 
     const backBtn = root.querySelector('#btn-settings-back-lobby');
     if (backBtn) backBtn.textContent = this.opts.getBackLabel?.() ?? '← Lobby';
 
-    const badgeEl = root.querySelector('#settings-sync-badge');
-    if (badgeEl) {
-      badgeEl.textContent = badge.text;
-      badgeEl.classList.toggle('is-synced', badge.cls === 'is-synced');
+    for (const sel of [
+      '#settings-audio-scope',
+      '#settings-account-scope',
+      '#settings-anim-scope',
+      '#settings-chord-scope',
+    ]) {
+      const el = root.querySelector(sel);
+      if (el) {
+        el.textContent = scope.text;
+        el.classList.toggle('is-synced', synced);
+      }
     }
 
     root.querySelectorAll<HTMLButtonElement>('[data-settings-preset]').forEach((btn) => {
@@ -543,6 +593,8 @@ export class SettingsViewController {
     if (unrevInput && (customUnrevealed === null || typeof document === 'undefined' || document.activeElement !== unrevInput)) {
       unrevInput.value = effectiveUnrevealed;
     }
+    const unrevSwatch = root.querySelector('#swatch-color-unrevealed') as HTMLElement | null;
+    if (unrevSwatch) unrevSwatch.style.backgroundColor = effectiveUnrevealed;
     const unrevHex = root.querySelector('#settings-color-unrevealed-hex');
     if (unrevHex) unrevHex.textContent = effectiveUnrevealed;
     const unrevReset = root.querySelector('#btn-settings-reset-unrevealed') as HTMLButtonElement | null;
@@ -552,6 +604,8 @@ export class SettingsViewController {
     if (revInput && (customRevealed === null || typeof document === 'undefined' || document.activeElement !== revInput)) {
       revInput.value = effectiveRevealed;
     }
+    const revSwatch = root.querySelector('#swatch-color-revealed') as HTMLElement | null;
+    if (revSwatch) revSwatch.style.backgroundColor = effectiveRevealed;
     const revHex = root.querySelector('#settings-color-revealed-hex');
     if (revHex) revHex.textContent = effectiveRevealed;
     const revReset = root.querySelector('#btn-settings-reset-revealed') as HTMLButtonElement | null;
@@ -579,26 +633,15 @@ export class SettingsViewController {
         : 'Click any event to preview it at the current volume.';
     }
 
-    const animBtn = root.querySelector('#btn-settings-anim');
-    if (animBtn) {
-      animBtn.textContent = animOn ? 'ON' : 'OFF';
-      animBtn.classList.toggle('is-active', animOn);
-      animBtn.setAttribute('aria-pressed', animOn ? 'true' : 'false');
-    }
-
-    const chordBtn = root.querySelector('#btn-settings-chord');
-    if (chordBtn) {
-      chordBtn.textContent = chordOn ? 'ON' : 'OFF';
-      chordBtn.classList.toggle('is-active', chordOn);
-      chordBtn.setAttribute('aria-pressed', chordOn ? 'true' : 'false');
-    }
-
-    const touchHoverBtn = root.querySelector('#btn-settings-touch-hover');
-    if (touchHoverBtn) {
-      touchHoverBtn.textContent = touchHoverOn ? 'ON' : 'OFF';
-      touchHoverBtn.classList.toggle('is-active', touchHoverOn);
-      touchHoverBtn.setAttribute('aria-pressed', touchHoverOn ? 'true' : 'false');
-    }
+    const patchSwitch = (sel: string, checked: boolean) => {
+      const btn = root.querySelector(sel);
+      if (!btn) return;
+      btn.classList.toggle('is-checked', checked);
+      btn.setAttribute('aria-checked', checked ? 'true' : 'false');
+    };
+    patchSwitch('#btn-settings-anim', animOn);
+    patchSwitch('#btn-settings-chord', chordOn);
+    patchSwitch('#btn-settings-touch-hover', touchHoverOn);
 
     const visSlot = root.querySelector('#settings-visibility-slot');
     if (visSlot) {
@@ -620,6 +663,16 @@ export class SettingsViewController {
   bind(root: HTMLElement): void {
     root.querySelector('#btn-settings-back-lobby')?.addEventListener('click', () => {
       this.opts.onBackToLobby();
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.settingsTab as SettingsTab | undefined;
+        if (next !== 'board' && next !== 'audio' && next !== 'account') return;
+        if (this.activeTab === next) return;
+        this.activeTab = next;
+        this.syncTabUi(root);
+      });
     });
 
     root.querySelectorAll<HTMLButtonElement>('[data-settings-preset]').forEach((btn) => {
@@ -678,7 +731,9 @@ export class SettingsViewController {
       emitColorChange('revealed', null);
     });
 
-    this.paintPreview(root);
+    if (this.activeTab === 'board') {
+      this.paintPreview(root);
+    }
 
     const slider = root.querySelector('#settings-sound-volume') as HTMLInputElement | null;
     slider?.addEventListener('input', () => {

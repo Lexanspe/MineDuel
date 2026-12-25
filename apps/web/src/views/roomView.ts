@@ -6,11 +6,11 @@ import { isImeComposingKeyEvent } from './inputGuard';
 
 const ROOM_CODE_COPIED_MS = 1600;
 
-function renderCopyCodeButtonContent(copied: boolean): string {
+function renderCopyButtonContent(label: string, copied: boolean): string {
   if (copied) {
-    return '<svg class="room-code-copy-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.4 11.6 12.8 4.8" /></svg><span class="room-code-copy-label">Copied</span>';
+    return '<svg class="room-code-copy-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.4 11.6 12.8 4.8" /></svg><span class="room-code-copy-label">Copied!</span>';
   }
-  return '<svg class="room-code-copy-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2" /><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" /></svg><span class="room-code-copy-label">Copy</span>';
+  return `<svg class="room-code-copy-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2" /><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" /></svg><span class="room-code-copy-label">${escapeHtml(label)}</span>`;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -46,8 +46,14 @@ export class RoomViewController {
   private copied = false;
   private copiedCode = false;
   private copyCodeEpoch = 0;
+  private copyLinkEpoch = 0;
   private copyLinkTimer: ReturnType<typeof setTimeout> | null = null;
   private copyCodeTimer: ReturnType<typeof setTimeout> | null = null;
+  private customModeOpen = false;
+  private draftRoomCode: string | null = null;
+  private draftW = 16;
+  private draftH = 16;
+  private draftM = 40;
 
   constructor(
     private readonly client: GameClient,
@@ -55,8 +61,13 @@ export class RoomViewController {
     private readonly isAnimationsEnabled: () => boolean = () => true,
   ) {}
 
+  setCustomModeOpen(open: boolean): void {
+    this.customModeOpen = open;
+  }
+
   destroy(): void {
     this.copyCodeEpoch += 1;
+    this.copyLinkEpoch += 1;
     if (this.copyLinkTimer) {
       clearTimeout(this.copyLinkTimer);
       this.copyLinkTimer = null;
@@ -67,6 +78,8 @@ export class RoomViewController {
     }
     this.copied = false;
     this.copiedCode = false;
+    this.customModeOpen = false;
+    this.draftRoomCode = null;
   }
 
   render(snap: ClientSnapshot): string {
@@ -74,133 +87,185 @@ export class RoomViewController {
     if (!room) return '';
     const me = room.members.find((m) => m.userId === snap.user?.userId);
     const isHost = Boolean(me?.isHost);
-    const shareUrl = `${window.location.origin}${room.sharePath}`;
     const allReady = room.members.length === 2 && room.members.every((m) => m.ready || m.isHost);
+    const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+    const matchedPreset = BOARD_PRESETS.find(
+      (p) =>
+        room.config.boardConfig.width === p.width &&
+        room.config.boardConfig.height === p.height &&
+        room.config.boardConfig.mines === p.mines,
+    );
+    const isCustomSelected = this.customModeOpen || !matchedPreset;
+
+    if (this.draftRoomCode !== room.roomCode || !isCustomSelected) {
+      this.draftRoomCode = room.roomCode;
+      this.draftW = room.config.boardConfig.width;
+      this.draftH = room.config.boardConfig.height;
+      this.draftM = room.config.boardConfig.mines;
+    }
+
+    const isCustomDirty =
+      this.draftW !== room.config.boardConfig.width ||
+      this.draftH !== room.config.boardConfig.height ||
+      this.draftM !== room.config.boardConfig.mines;
 
     const slotsHtml = [0, 1]
       .map((i) => {
         const m = room.members[i];
         if (!m) {
           return `
-            <div class="player-slot">
-              <span class="muted">Waiting for opponent to join via link...</span>
-              <span class="pill">Open</span>
+            <div class="room-player-row is-open">
+              <span class="muted">Waiting for opponent...</span>
+              <span class="room-status-tag is-open">Open</span>
             </div>
           `;
         }
+        const statusCls = m.isHost
+          ? m.connected
+            ? 'is-online'
+            : 'is-offline'
+          : m.ready
+            ? 'is-ready'
+            : m.connected
+              ? 'is-online'
+              : 'is-offline';
+        const statusLabel = m.isHost
+          ? m.connected
+            ? 'Online'
+            : 'Offline'
+          : m.ready
+            ? 'Ready'
+            : m.connected
+              ? 'Online'
+              : 'Offline';
         return `
-          <div class="player-slot">
-            <div>
-              <strong>${escapeHtml(m.username)}</strong>${m.isGuest ? ' <span class="muted" style="font-size:11px">(Guest)</span>' : ''}
-              ${m.isHost ? '<span class="pill is-active" style="margin-left:6px;padding:2px 8px;font-size:11px">Host</span>' : ''}
-              <div class="muted mono" style="font-size:12px;margin-top:2px">${m.connected ? 'Online' : 'Offline'}</div>
+          <div class="room-player-row">
+            <div class="room-player-meta">
+              <strong class="room-player-name">${escapeHtml(m.username)}</strong>${m.isGuest ? '<span class="room-player-guest">(Guest)</span>' : ''}${m.isHost ? '<span class="room-host-badge">Host</span>' : ''}
             </div>
-            <span class="pill ${m.ready || m.isHost ? 'online' : ''}">${m.isHost ? 'Host' : m.ready ? 'Ready' : 'Not Ready'}</span>
+            <span class="room-status-tag ${statusCls}">${statusLabel}</span>
           </div>
         `;
       })
       .join('');
 
     const presetButtons = isHost
-      ? `<div class="row">${BOARD_PRESETS.map((p) => {
-          const isActive =
-            room.config.boardConfig.width === p.width &&
-            room.config.boardConfig.height === p.height &&
-            room.config.boardConfig.mines === p.mines;
-          return `<button class="btn btn-sm${isActive ? ' is-active' : ''}" type="button" data-room-preset="${p.id}" aria-pressed="${isActive ? 'true' : 'false'}">${p.label} ${p.width}×${p.height}/${p.mines}</button>`;
-        }).join('')}</div>`
+      ? `<div class="room-preset-grid" role="group" aria-label="Board preset">
+          ${BOARD_PRESETS.map((p) => {
+            const active = !this.customModeOpen && matchedPreset?.id === p.id;
+            return `<button class="room-preset-btn${active ? ' is-active' : ''}" type="button" data-room-preset="${p.id}" aria-pressed="${active ? 'true' : 'false'}"><span class="room-preset-label">${p.label}</span><span class="room-preset-dim mono">${p.width}×${p.height}/${p.mines}</span></button>`;
+          }).join('')}
+          <button class="room-preset-btn${isCustomSelected ? ' is-active' : ''}" type="button" data-room-preset="custom" aria-pressed="${isCustomSelected ? 'true' : 'false'}"><span class="room-preset-label">Custom</span><span class="room-preset-dim mono">${isCustomSelected ? `${this.draftW}×${this.draftH}/${this.draftM}` : 'W×H/M'}</span></button>
+        </div>`
       : '';
 
     return `
-      <div class="grid-lobby">
-        <div class="card stack">
-          <div class="card-title">
-            <span class="row" style="gap:6px">
-              <span>Private Room</span>
-              <span class="room-code-group">
-                <span class="room-code-badge mono${this.copiedCode ? ' is-copied' : ''}" id="room-code-value">${escapeHtml(room.roomCode)}</span>
-                <button
-                  type="button"
-                  class="room-code-copy-btn${this.copiedCode ? ' is-copied' : ''}"
-                  id="btn-copy-code"
-                  aria-label="${this.copiedCode ? 'Room code copied' : 'Copy room code'}"
-                  title="${this.copiedCode ? 'Copied' : 'Copy room code'}"
-                >${renderCopyCodeButtonContent(this.copiedCode)}</button>
-              </span>
-            </span>
-            <span class="pill">Unranked</span>
-          </div>
-
-          <div>
-            <div class="muted" style="font-size:12px;margin-bottom:6px">Share this link with your opponent:</div>
-            <div class="share-box">
-              <input class="input mono${this.copied ? ' is-copied' : ''}" readonly value="${escapeHtml(shareUrl)}" id="share-url-input" />
-              <button class="btn btn-primary btn-sm${this.copied ? ' is-copied' : ''}" id="btn-copy-link">${this.copied ? 'Copied ✓' : 'Copy'}</button>
+      <div class="room-page">
+        <section class="play-card room-card">
+          <div class="play-card-head">
+            <div class="room-title-group">
+              <h1 class="play-card-title">Private Room</h1>
+              <span class="room-code-display mono${this.copiedCode ? ' is-copied' : ''}" id="room-code-value">${escapeHtml(room.roomCode)}</span>
             </div>
+            <span class="room-tier-badge">UNRANKED</span>
           </div>
 
-          <div class="stack">${slotsHtml}</div>
+          <div class="room-invite-actions">
+            <button
+              type="button"
+              class="btn btn-sm room-invite-btn${this.copiedCode ? ' is-copied' : ''}"
+              id="btn-copy-code"
+              aria-label="${this.copiedCode ? 'Room code copied' : 'Copy room code'}"
+              title="${this.copiedCode ? 'Copied!' : 'Copy room code'}"
+            >${renderCopyButtonContent('Copy Code', this.copiedCode)}</button>
+            <button
+              type="button"
+              class="btn btn-sm room-invite-btn${this.copied ? ' is-copied' : ''}"
+              id="btn-copy-link"
+              aria-label="${this.copied ? 'Invite link copied' : 'Copy invite link'}"
+              title="${this.copied ? 'Copied!' : 'Copy invite link'}"
+            >${renderCopyButtonContent('Copy Invite Link', this.copied)}</button>
+            ${
+              canShare
+                ? `<button type="button" class="btn btn-sm room-invite-btn" id="btn-share-room" aria-label="Share room invite">Share</button>`
+                : ''
+            }
+          </div>
 
-          <div class="row">
+          <div class="room-player-list">${slotsHtml}</div>
+
+          <div class="room-actions-row">
             ${
               isHost
                 ? `<button class="btn btn-primary" id="btn-room-start" ${allReady ? '' : 'disabled'}>Start Series</button>`
                 : `<button class="btn ${me?.ready ? 'btn-danger' : 'btn-success'}" id="btn-room-ready">${me?.ready ? 'Unready' : 'Ready'}</button>`
             }
-            <div class="spacer"></div>
-            <button class="btn" id="btn-room-leave">Leave Room</button>
+            <button class="btn room-leave-btn" id="btn-room-leave">Leave Room</button>
           </div>
-        </div>
+        </section>
 
-        <div class="card stack">
-          <h2 class="card-title"><span>Match Settings</span></h2>
+        <section class="play-card room-card">
+          <div class="play-card-head">
+            <h2 class="play-card-title">Match Settings</h2>
+          </div>
           ${
             isHost
               ? `
                 ${presetButtons}
-                <div class="field">
-                  <label>Mode</label>
-                  <select class="select" id="room-mode">
-                    <option value="no_guess" ${room.config.mode === 'no_guess' ? 'selected' : ''}>No-Guess (Sudden Death)</option>
-                    <option value="classic" ${room.config.mode === 'classic' ? 'selected' : ''}>Classic 50/50 (+5s,+10s,+15s...)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Series Length</label>
-                  <select class="select" id="room-bestof">
-                    ${SERIES_LENGTHS.map(
-                      (bo) =>
-                        `<option value="${bo}" ${room.config.bestOf === bo ? 'selected' : ''}>Best of ${bo}</option>`,
-                    ).join('')}
-                  </select>
-                </div>
-                <div class="field-row">
+                <div class="room-select-row">
                   <div class="field">
-                    <label>Width</label>
-                    <input class="input mono" type="number" id="room-width" min="5" max="40" value="${room.config.boardConfig.width}" />
+                    <label for="room-mode">Mode</label>
+                    <select class="select" id="room-mode">
+                      <option value="no_guess" ${room.config.mode === 'no_guess' ? 'selected' : ''}>No-Guess</option>
+                      <option value="classic" ${room.config.mode === 'classic' ? 'selected' : ''}>Classic (50/50)</option>
+                    </select>
                   </div>
                   <div class="field">
-                    <label>Height</label>
-                    <input class="input mono" type="number" id="room-height" min="5" max="30" value="${room.config.boardConfig.height}" />
-                  </div>
-                  <div class="field">
-                    <label>Mines</label>
-                    <input class="input mono" type="number" id="room-mines" min="1" value="${room.config.boardConfig.mines}" />
+                    <label for="room-bestof">Series Length</label>
+                    <select class="select" id="room-bestof">
+                      ${SERIES_LENGTHS.map(
+                        (bo) =>
+                          `<option value="${bo}" ${room.config.bestOf === bo ? 'selected' : ''}>Best of ${bo}</option>`,
+                      ).join('')}
+                    </select>
                   </div>
                 </div>
-                <button class="btn btn-sm" id="btn-apply-board">Apply Custom Board</button>
-                <div class="muted" style="font-size:11.5px">Changing settings resets opponent ready status.</div>
+                ${
+                  isCustomSelected
+                    ? `
+                      <div class="room-custom-section">
+                        <div class="room-custom-row">
+                          <div class="field">
+                            <label for="room-width">Width</label>
+                            <input class="input mono" type="number" id="room-width" min="5" max="40" value="${this.draftW}" />
+                          </div>
+                          <div class="field">
+                            <label for="room-height">Height</label>
+                            <input class="input mono" type="number" id="room-height" min="5" max="30" value="${this.draftH}" />
+                          </div>
+                          <div class="field">
+                            <label for="room-mines">Mines</label>
+                            <input class="input mono" type="number" id="room-mines" min="1" value="${this.draftM}" />
+                          </div>
+                        </div>
+                        <button class="btn btn-sm room-apply-btn" type="button" id="btn-apply-board"${isCustomDirty ? '' : ' disabled'}>Apply Custom Board</button>
+                      </div>
+                    `
+                    : ''
+                }
+                <p class="muted room-settings-note">Changing settings resets opponent ready status.</p>
               `
               : `
-                <div class="stack" style="font-size:14px">
-                  <div><span class="muted">Mode:</span> <strong>${modeLabel(room.config.mode)}</strong></div>
-                  <div><span class="muted">Board:</span> <strong class="mono">${room.config.boardConfig.width}×${room.config.boardConfig.height} · ${room.config.boardConfig.mines} mines</strong></div>
-                  <div><span class="muted">Series:</span> <strong>Best of ${room.config.bestOf}</strong></div>
-                  <div class="muted" style="font-size:12px">Only the host can change room settings.</div>
+                <div class="room-guest-summary">
+                  <div class="room-summary-row"><span class="muted">Mode</span><strong>${modeLabel(room.config.mode)}</strong></div>
+                  <div class="room-summary-row"><span class="muted">Board</span><strong class="mono">${room.config.boardConfig.width}×${room.config.boardConfig.height} · ${room.config.boardConfig.mines} mines</strong></div>
+                  <div class="room-summary-row"><span class="muted">Series</span><strong>Best of ${room.config.bestOf}</strong></div>
+                  <p class="muted room-settings-note">Only the host can change room settings.</p>
                 </div>
               `
           }
-        </div>
+        </section>
       </div>
     `;
   }
@@ -211,32 +276,18 @@ export class RoomViewController {
 
     root.querySelector('#btn-copy-link')?.addEventListener('click', () => {
       const shareUrl = `${window.location.origin}${room.sharePath}`;
-      void navigator.clipboard?.writeText(shareUrl);
-      this.copied = true;
-      const anim = this.isAnimationsEnabled();
-      const btn = root.querySelector('#btn-copy-link');
-      const input = root.querySelector('#share-url-input');
-      if (btn) {
-        btn.textContent = 'Copied ✓';
-        btn.classList.add('is-copied');
-        triggerAnimClass(btn, 'copy-snap', anim);
-      }
-      if (input) {
-        input.classList.add('is-copied');
-        triggerAnimClass(input, 'copy-snap', anim);
-      }
-      if (this.copyLinkTimer) clearTimeout(this.copyLinkTimer);
-      this.copyLinkTimer = setTimeout(() => {
-        this.copyLinkTimer = null;
-        this.copied = false;
-        const curBtn = root.querySelector('#btn-copy-link');
-        const curInput = root.querySelector('#share-url-input');
-        if (curBtn) {
-          curBtn.textContent = 'Copy';
-          curBtn.classList.remove('is-copied');
-        }
-        curInput?.classList.remove('is-copied');
-      }, 1600);
+      const epoch = ++this.copyLinkEpoch;
+      void copyTextToClipboard(shareUrl).then((ok) => {
+        if (!ok || epoch !== this.copyLinkEpoch) return;
+        this.copied = true;
+        this.syncCopyLinkUi(root, true, true);
+        if (this.copyLinkTimer) clearTimeout(this.copyLinkTimer);
+        this.copyLinkTimer = setTimeout(() => {
+          this.copyLinkTimer = null;
+          this.copied = false;
+          this.syncCopyLinkUi(root, false, false);
+        }, ROOM_CODE_COPIED_MS);
+      });
     });
 
     root.querySelector('#btn-copy-code')?.addEventListener('click', () => {
@@ -252,6 +303,19 @@ export class RoomViewController {
           this.syncCopyCodeUi(root, false, false);
         }, ROOM_CODE_COPIED_MS);
       });
+    });
+
+    root.querySelector('#btn-share-room')?.addEventListener('click', () => {
+      const shareUrl = `${window.location.origin}${room.sharePath}`;
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        void navigator
+          .share({
+            title: 'MineDuel Private Room',
+            text: `Join my MineDuel room (${room.roomCode})`,
+            url: shareUrl,
+          })
+          .catch(() => {});
+      }
     });
 
     root.querySelector('#btn-room-leave')?.addEventListener('click', () => {
@@ -278,22 +342,57 @@ export class RoomViewController {
     root.querySelectorAll('[data-room-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = (btn as HTMLElement).dataset.roomPreset;
+        if (id === 'custom') {
+          this.customModeOpen = true;
+          this.draftRoomCode = room.roomCode;
+          this.draftW = room.config.boardConfig.width;
+          this.draftH = room.config.boardConfig.height;
+          this.draftM = room.config.boardConfig.mines;
+          this.onRerender();
+          return;
+        }
         const preset = BOARD_PRESETS.find((p) => p.id === id);
         if (!preset) return;
+        this.customModeOpen = false;
         this.client.updateRoomConfig({
           boardConfig: { width: preset.width, height: preset.height, mines: preset.mines },
         });
       });
     });
 
+    const syncApplyDirty = () => {
+      const curRoom = this.client.getSnapshot().room;
+      const btn = root.querySelector('#btn-apply-board') as HTMLButtonElement | null;
+      if (!curRoom || !btn) return;
+      const dirty =
+        this.draftW !== curRoom.config.boardConfig.width ||
+        this.draftH !== curRoom.config.boardConfig.height ||
+        this.draftM !== curRoom.config.boardConfig.mines;
+      btn.disabled = !dirty;
+    };
+
     const applyBoard = () => {
       const w = Number((root.querySelector('#room-width') as HTMLInputElement)?.value);
       const h = Number((root.querySelector('#room-height') as HTMLInputElement)?.value);
       const m = Number((root.querySelector('#room-mines') as HTMLInputElement)?.value);
+      this.draftW = w;
+      this.draftH = h;
+      this.draftM = m;
       this.client.updateRoomConfig({ boardConfig: { width: w, height: h, mines: m } });
     };
     root.querySelector('#btn-apply-board')?.addEventListener('click', applyBoard);
-    for (const sel of ['#room-width', '#room-height', '#room-mines']) {
+    for (const [sel, key] of [
+      ['#room-width', 'w'],
+      ['#room-height', 'h'],
+      ['#room-mines', 'm'],
+    ] as const) {
+      root.querySelector(sel)?.addEventListener('input', (ev) => {
+        const val = Number((ev.target as HTMLInputElement).value);
+        if (key === 'w') this.draftW = val;
+        else if (key === 'h') this.draftH = val;
+        else this.draftM = val;
+        syncApplyDirty();
+      });
       root.querySelector(sel)?.addEventListener('keydown', (ev) => {
         const keyEv = ev as KeyboardEvent;
         if (isImeComposingKeyEvent(keyEv)) return;
@@ -305,14 +404,26 @@ export class RoomViewController {
     }
   }
 
+  private syncCopyLinkUi(root: HTMLElement, copied: boolean, animate: boolean): void {
+    const anim = animate && this.isAnimationsEnabled();
+    const linkBtn = root.querySelector('#btn-copy-link');
+    if (linkBtn) {
+      linkBtn.classList.toggle('is-copied', copied);
+      linkBtn.innerHTML = renderCopyButtonContent('Copy Invite Link', copied);
+      linkBtn.setAttribute('aria-label', copied ? 'Invite link copied' : 'Copy invite link');
+      linkBtn.setAttribute('title', copied ? 'Copied!' : 'Copy invite link');
+      if (anim) triggerAnimClass(linkBtn, 'copy-snap', true);
+    }
+  }
+
   private syncCopyCodeUi(root: HTMLElement, copied: boolean, animate: boolean): void {
     const anim = animate && this.isAnimationsEnabled();
     const copyBtn = root.querySelector('#btn-copy-code');
     if (copyBtn) {
       copyBtn.classList.toggle('is-copied', copied);
-      copyBtn.innerHTML = renderCopyCodeButtonContent(copied);
+      copyBtn.innerHTML = renderCopyButtonContent('Copy Code', copied);
       copyBtn.setAttribute('aria-label', copied ? 'Room code copied' : 'Copy room code');
-      copyBtn.setAttribute('title', copied ? 'Copied' : 'Copy room code');
+      copyBtn.setAttribute('title', copied ? 'Copied!' : 'Copy room code');
       if (anim) triggerAnimClass(copyBtn, 'copy-snap', true);
     }
     const codeBadge = root.querySelector('#room-code-value');

@@ -78,12 +78,41 @@ function makeController(
 }
 
 describe('SettingsViewController', () => {
-  it('renders presets, volume slider, all 8 preview buttons, and toggles for registered users', () => {
+  it('renders 3 tabs (Board, Audio, Account), swatches, sliding switches, and contextual back button', () => {
     const sound = new SoundEngine({ preset: 'thock', volume: 0.65, contextFactory: () => null });
     const ctrl = makeController(sound, { anim: true, chord: false });
     const html = ctrl.render(makeSnapshot());
 
-    expect(html).toContain('Synced to account');
+    // Header has no blanket "Synced to account" pill and hides redundant "← Lobby"
+    expect(html).not.toContain('Synced to account');
+    expect(html).not.toContain('id="settings-sync-badge"');
+    expect(html).not.toContain('id="btn-settings-back-lobby"');
+
+    // Contextual back button appears when opened from an active match
+    const inMatchCtrl = new SettingsViewController({
+      sound,
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+      getBackLabel: () => '← Back to Match',
+    });
+    expect(inMatchCtrl.render(makeSnapshot())).toContain('>← Back to Match</button>');
+
+    // 3 tabs with Board visible by default and Audio/Account hidden
+    expect(html).toContain('id="tab-settings-board"');
+    expect(html).toContain('id="tab-settings-audio"');
+    expect(html).toContain('id="tab-settings-account"');
+    expect(html).toMatch(/data-settings-panel="board"[^>]*role="tabpanel"[^>]*>/);
+    expect(html).not.toMatch(/data-settings-panel="board"[^>]*hidden/);
+    expect(html).toMatch(/data-settings-panel="audio"[^>]*hidden/);
+    expect(html).toMatch(/data-settings-panel="account"[^>]*hidden/);
+
+    // Audio tab presets, volume, and all 8 preview buttons + Synced label
     for (const label of ['Off', 'Mat / Tok', 'Thock', 'Soft Drop', 'Muted Retro']) {
       expect(html).toContain(label);
     }
@@ -91,13 +120,16 @@ describe('SettingsViewController', () => {
     expect(html).toContain('id="settings-sound-volume"');
     expect(html).toContain('value="65"');
     expect(html).toContain('>65%</span>');
+    expect(html).toMatch(/id="settings-audio-scope">Synced</);
+    expect(html).toMatch(/id="settings-account-scope">Synced</);
 
     for (const item of SOUND_PREVIEW_ITEMS) {
       expect(html).toContain(`data-preview="${item.key}"`);
       expect(html).toContain(`>${item.label}</button>`);
     }
 
-    expect(html).toContain('Appearance · Board Style');
+    // Board tab style, color swatches, 4x4 preview, and number colors
+    expect(html).toContain('Board Style');
     expect(html).toContain('id="btn-settings-theme-classic"');
     expect(html).toContain('data-settings-theme="classic"');
     expect(html).toContain('>Classic (Default)</button>');
@@ -112,6 +144,8 @@ describe('SettingsViewController', () => {
     expect(cleanHtml).toContain('rounded island contours');
 
     expect(html).toContain('id="settings-board-preview"');
+    expect(html).toContain('id="swatch-color-unrevealed"');
+    expect(html).toContain('id="swatch-color-revealed"');
     expect(html).toContain('id="settings-color-unrevealed"');
     expect(html).toContain('id="settings-color-revealed"');
     expect(html).toMatch(/id="btn-settings-reset-unrevealed"[^>]*disabled/);
@@ -121,6 +155,8 @@ describe('SettingsViewController', () => {
       uiTheme: 'clean',
       boardColors: { unrevealed: '#455a64', revealed: '#f4f1ea' },
     }).render(makeSnapshot());
+    expect(customColorHtml).toContain('id="swatch-color-unrevealed" style="background-color:#455a64"');
+    expect(customColorHtml).toContain('id="swatch-color-revealed" style="background-color:#f4f1ea"');
     expect(customColorHtml).toContain('value="#455a64"');
     expect(customColorHtml).toContain('value="#f4f1ea"');
     expect(customColorHtml).not.toMatch(/id="btn-settings-reset-unrevealed"[^>]*disabled/);
@@ -136,16 +172,15 @@ describe('SettingsViewController', () => {
       expect.arrayContaining([0, 1, 2, 3]),
     );
 
-    expect(html).toContain('id="btn-settings-anim"');
-    expect(html).toContain('aria-pressed="true"');
-    expect(html).toContain('id="btn-settings-chord"');
-    expect(html).toContain('aria-pressed="false"');
+    // Accessible sliding toggle switches
+    expect(html).toMatch(/role="switch"[^>]*id="btn-settings-anim"[^>]*aria-checked="true"/);
+    expect(html).toMatch(/role="switch"[^>]*id="btn-settings-chord"[^>]*aria-checked="false"/);
+    expect(html).toMatch(/role="switch"[^>]*id="btn-settings-touch-hover"[^>]*aria-checked="true"/);
+
     expect(html).toContain('id="btn-settings-number-colored"');
     expect(html).toContain('id="btn-settings-number-monochrome"');
     expect(html).toMatch(/id="btn-settings-number-colored"[^>]*aria-pressed="true"/);
     expect(html).toMatch(/id="btn-settings-number-monochrome"[^>]*aria-pressed="false"/);
-    expect(html).toContain('id="btn-settings-touch-hover"');
-    expect(html).toMatch(/id="btn-settings-touch-hover"[^>]*aria-pressed="true"/);
 
     const monoAndNoHoverHtml = makeController(sound, {
       numberColorMode: 'monochrome',
@@ -153,22 +188,28 @@ describe('SettingsViewController', () => {
     }).render(makeSnapshot());
     expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-number-colored"[^>]*aria-pressed="false"/);
     expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-number-monochrome"[^>]*aria-pressed="true"/);
-    expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-touch-hover"[^>]*aria-pressed="false"/);
-    expect(html).toContain('id="btn-settings-visibility"');
-    expect(html).toContain('>Public</button>');
-    expect(html).toContain('id="settings-account-heading"');
-    expect(html).toContain('id="btn-settings-logout"');
-    expect(html).toContain('id="btn-settings-feedback"');
-    expect(html).toContain('>Send Feedback</button>');
-    expect(html).toContain('Registered account');
+    expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-touch-hover"[^>]*aria-checked="false"/);
+
+    // Profile Visibility lives inside the Account panel
+    const accountPanelStart = html.indexOf('data-settings-panel="account"');
+    expect(accountPanelStart).toBeGreaterThan(-1);
+    const accountPanelHtml = html.slice(accountPanelStart);
+    expect(accountPanelHtml).toContain('id="btn-settings-visibility"');
+    expect(accountPanelHtml).toContain('>Public</button>');
+    expect(accountPanelHtml).toContain('id="settings-account-heading"');
+    expect(accountPanelHtml).toContain('id="btn-settings-logout"');
+    expect(accountPanelHtml).toContain('id="btn-settings-feedback"');
+    expect(accountPanelHtml).toContain('Send Feedback');
+    expect(accountPanelHtml).toContain('Registered account');
   });
 
-  it('disables preview triggers when preset is off or volume is 0%, and guards guest/signed-out visibility', () => {
+  it('disables preview triggers when preset is off or volume is 0%, shows Device scope for guests, and guards visibility', () => {
     const offSound = new SoundEngine({ preset: 'off', volume: 0.55, contextFactory: () => null });
     const offCtrl = makeController(offSound);
     const offHtml = offCtrl.render(makeSnapshot({ isGuest: true, username: 'Guest-1234' }));
 
-    expect(offHtml).toContain('Local only (Guest)');
+    expect(offHtml).toMatch(/id="settings-audio-scope">Device</);
+    expect(offHtml).toMatch(/id="settings-account-scope">Device</);
     expect(offHtml).toContain('Registered account required');
     expect(offHtml).toContain('id="btn-settings-logout"');
     expect(offHtml).toContain('Guest session');
@@ -181,7 +222,7 @@ describe('SettingsViewController', () => {
     const zeroCtrl = makeController(zeroSound);
     const zeroHtml = zeroCtrl.render(makeSnapshot(null));
 
-    expect(zeroHtml).toContain('Local device');
+    expect(zeroHtml).toMatch(/id="settings-audio-scope">Device</);
     expect(zeroHtml).toContain('Not signed in');
     expect(zeroHtml).not.toContain('id="btn-settings-logout"');
     expect(zeroHtml).not.toMatch(/id="settings-sound-volume"[^>]*disabled/);

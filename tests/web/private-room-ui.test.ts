@@ -177,7 +177,7 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(populatedHistoryHtml).toContain('>Replays (3)</button>');
   });
 
-  it('shows live editable settings for the room host and read-only synced settings for non-hosts', () => {
+  it('shows 4 presets, hides custom inputs on standard preset, removes duplicate Host badge, and shows read-only view for guests', () => {
     vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
     const room = makeRoom();
     const roomView = new RoomViewController({} as GameClient, () => {});
@@ -186,16 +186,30 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(hostHtml).toContain('data-room-preset="beginner"');
     expect(hostHtml).toContain('data-room-preset="intermediate"');
     expect(hostHtml).toContain('data-room-preset="expert"');
+    expect(hostHtml).toContain('data-room-preset="custom"');
     expect(hostHtml).toContain('id="room-mode"');
     expect(hostHtml).toContain('id="room-bestof"');
-    expect(hostHtml).toContain('id="room-width"');
-    expect(hostHtml).toContain('id="room-height"');
-    expect(hostHtml).toContain('id="room-mines"');
-    expect(hostHtml).toContain('id="btn-apply-board"');
+    // Standard preset hides custom inputs & apply button
+    expect(hostHtml).not.toContain('id="room-width"');
+    expect(hostHtml).not.toContain('id="room-height"');
+    expect(hostHtml).not.toContain('id="room-mines"');
+    expect(hostHtml).not.toContain('id="btn-apply-board"');
     expect(hostHtml).toContain('Changing settings resets opponent ready status.');
-    // Active intermediate preset highlighted
     expect(hostHtml).toMatch(/data-room-preset="intermediate" aria-pressed="true"/);
 
+    // Host row shows exactly ONE Host badge and Online on the right
+    expect((hostHtml.match(/>Host</g) ?? [])).toHaveLength(1);
+    expect(hostHtml).toContain('>Online</span>');
+
+    // Selecting Custom reveals compact 3-col inputs with Apply Custom Board disabled until dirty
+    roomView.setCustomModeOpen(true);
+    const customHtml = roomView.render(makeSnapshot('u_host', room));
+    expect(customHtml).toContain('id="room-width"');
+    expect(customHtml).toContain('id="room-height"');
+    expect(customHtml).toContain('id="room-mines"');
+    expect(customHtml).toMatch(/id="btn-apply-board"[^>]*disabled/);
+
+    // Guest sees read-only summary
     const guestHtml = roomView.render(makeSnapshot('u_guest', room));
     expect(guestHtml).not.toContain('data-room-preset=');
     expect(guestHtml).not.toContain('id="room-mode"');
@@ -290,25 +304,30 @@ describe('Private Room code Copy button', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders room code badge and adjacent Copy button for both host and guest', () => {
+  it('renders prominent room code, UNRANKED badge, Copy Code & Copy Invite Link (no raw URL box), and optional Share button', () => {
     vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
+    vi.stubGlobal('navigator', {});
     const room = makeRoom();
     const roomView = new RoomViewController({} as GameClient, () => {});
 
     for (const userId of ['u_host', 'u_guest']) {
       const html = roomView.render(makeSnapshot(userId, room));
-      expect(html).toContain('class="room-code-group"');
       expect(html).toContain('id="room-code-value">AB12CD</span>');
+      expect(html).toContain('UNRANKED');
+      expect(html).not.toContain('id="share-url-input"');
       expect(html).toContain('id="btn-copy-code"');
-      expect(html).toContain('aria-label="Copy room code"');
-      expect(html).toContain('<span class="room-code-copy-label">Copy</span>');
-      expect(html).toContain('<rect x="5.5" y="5.5"');
-      expect(html).not.toContain('room-code-copied');
+      expect(html).toContain('>Copy Code</span>');
+      expect(html).toContain('id="btn-copy-link"');
+      expect(html).toContain('>Copy Invite Link</span>');
+      expect(html).not.toContain('id="btn-share-room"');
       expect(html).not.toContain('is-copied');
     }
+
+    vi.stubGlobal('navigator', { share: vi.fn().mockResolvedValue(undefined) });
+    expect(roomView.render(makeSnapshot('u_host', room))).toContain('id="btn-share-room"');
   });
 
-  it('copies room code, switches to Copied confirmation across re-renders, and reverts after 1600ms', async () => {
+  it('copies room code, switches to Copied! confirmation across re-renders, and reverts after 1600ms', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('window', { location: { origin: 'http://localhost:3000' } });
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -334,16 +353,16 @@ describe('Private Room code Copy button', () => {
     expect(writeText).toHaveBeenCalledWith('AB12CD');
     expect(copyBtn.classList.contains('is-copied')).toBe(true);
     expect(codeBadge.classList.contains('is-copied')).toBe(true);
-    expect(copyBtn.innerHTML).toContain('Copied');
+    expect(copyBtn.innerHTML).toContain('Copied!');
     expect(copyBtn.innerHTML).toContain('M3.2 8.4 6.4 11.6 12.8 4.8');
     expect(copyBtn.getAttribute('aria-label')).toBe('Room code copied');
-    expect(copyBtn.getAttribute('title')).toBe('Copied');
+    expect(copyBtn.getAttribute('title')).toBe('Copied!');
 
     const rerendered = roomView.render(snap);
-    expect(rerendered).toContain('room-code-badge mono is-copied');
-    expect(rerendered).toContain('room-code-copy-btn is-copied');
+    expect(rerendered).toContain('room-code-display mono is-copied');
+    expect(rerendered).toContain('room-invite-btn is-copied');
     expect(rerendered).toContain('aria-label="Room code copied"');
-    expect(rerendered).toContain('<span class="room-code-copy-label">Copied</span>');
+    expect(rerendered).toContain('<span class="room-code-copy-label">Copied!</span>');
 
     vi.advanceTimersByTime(1599);
     expect(copyBtn.classList.contains('is-copied')).toBe(true);
@@ -351,7 +370,7 @@ describe('Private Room code Copy button', () => {
     vi.advanceTimersByTime(1);
     expect(copyBtn.classList.contains('is-copied')).toBe(false);
     expect(codeBadge.classList.contains('is-copied')).toBe(false);
-    expect(copyBtn.innerHTML).toContain('>Copy</span>');
+    expect(copyBtn.innerHTML).toContain('>Copy Code</span>');
     expect(copyBtn.innerHTML).toContain('<rect x="5.5" y="5.5"');
     expect(copyBtn.getAttribute('aria-label')).toBe('Copy room code');
     expect(copyBtn.getAttribute('title')).toBe('Copy room code');
