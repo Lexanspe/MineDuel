@@ -21,7 +21,7 @@ export class LobbyViewController {
 
   constructor(
     private readonly client: GameClient,
-    private readonly onOpenReplay: (replayId: string) => void,
+    private readonly onOpenReplay: (replayId: string, seriesReplayIds?: readonly string[]) => void,
     private readonly onRerender: () => void,
     private readonly onOpenAuth: (mode: 'login' | 'register') => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
@@ -255,8 +255,13 @@ export class LobbyViewController {
                   : escapeHtml(p1);
               const s0 = p0Entry ? (m.finalScores[p0Entry.userId] ?? 0) : 0;
               const s1 = p1Entry ? (m.finalScores[p1Entry.userId] ?? 0) : 0;
-              const replayBtn = m.replayIds[0]
-                ? `<button class="btn btn-sm" data-replay-id="${escapeHtml(m.replayIds[0])}">Replay</button>`
+              const seriesIds = m.replayIds.filter(Boolean);
+              const seriesTag =
+                m.bestOf > 1
+                  ? `<span class="muted mono" style="font-size:10.5px;margin-left:4px">BO${m.bestOf}</span>`
+                  : '';
+              const replayBtn = seriesIds[0]
+                ? `<button class="btn btn-sm" data-replay-id="${escapeHtml(seriesIds[0])}" data-replay-ids="${escapeHtml(seriesIds.join(','))}">${seriesIds.length > 1 ? `Replays (${seriesIds.length})` : 'Replay'}</button>`
                 : '';
               return `
                 <tr>
@@ -264,7 +269,7 @@ export class LobbyViewController {
                     <span class="pill ${m.mode === 'no_guess' ? 'ng' : 'classic'}" style="padding:2px 8px;font-size:11px">
                       ${m.mode === 'no_guess' ? 'NG' : 'CL'}
                     </span>
-                    ${m.isRanked ? '' : '<span class="muted" style="font-size:11px;margin-left:4px">Unranked</span>'}
+                    ${m.isRanked ? '' : '<span class="muted" style="font-size:11px;margin-left:4px">Unranked</span>'}${seriesTag}
                   </td>
                   <td>${p0Html} <span class="mono muted">${s0}:${s1}</span> ${p1Html}</td>
                   <td class="mono muted">${m.boardConfig.width}×${m.boardConfig.height}/${m.boardConfig.mines}</td>
@@ -488,8 +493,11 @@ export class LobbyViewController {
 
     root.querySelectorAll('[data-replay-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = (btn as HTMLElement).dataset.replayId;
-        if (id) this.onOpenReplay(id);
+        const el = btn as HTMLElement;
+        const id = el.dataset.replayId;
+        const idsRaw = el.dataset.replayIds;
+        const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
+        if (id) this.onOpenReplay(id, seriesIds);
       });
     });
 

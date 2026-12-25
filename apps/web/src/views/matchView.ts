@@ -300,7 +300,7 @@ export class MatchViewController {
 
   constructor(
     private readonly client: GameClient,
-    private readonly onOpenReplay: (replayId: string) => void,
+    private readonly onOpenReplay: (replayId: string, seriesReplayIds?: readonly string[]) => void,
     private readonly onBackToLobby: () => void,
     private readonly isAnimationsEnabled: () => boolean,
     private readonly onOpenProfile?: (username: string) => void,
@@ -825,8 +825,9 @@ export class MatchViewController {
     });
     slot.querySelector('#btn-watch-replay')?.addEventListener('click', () => {
       const cur = this.client.getSnapshot().match;
-      const id = cur?.lastRoundEnded?.replayId ?? cur?.matchEnded?.replayIds[0];
-      if (id) this.onOpenReplay(id);
+      const seriesIds = cur?.matchEnded?.replayIds;
+      const id = cur?.lastRoundEnded?.replayId ?? seriesIds?.[0];
+      if (id) this.onOpenReplay(id, seriesIds);
     });
     slot.querySelector('#btn-new-game')?.addEventListener('click', () => {
       const cur = this.client.getSnapshot().match;

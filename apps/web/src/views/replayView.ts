@@ -5,7 +5,7 @@ import {
   type MineBoard,
 } from '@minesweeper/core';
 import type { GameClient } from '@minesweeper/client-sdk';
-import type { BoardConfig, GameMode, PublicCellState, StoredReplay } from '@minesweeper/protocol';
+import type { BoardConfig, GameMode, Point, PublicCellState, StoredReplay } from '@minesweeper/protocol';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
@@ -29,14 +29,23 @@ export class ReplayViewController {
   private error = '';
   private loading = false;
   private renderers: BoardRenderer[] = [];
-  private soloSeedContext: { mode: GameMode; boardConfig: BoardConfig; seed: string } | null = null;
+  private soloSeedContext: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point } | null = null;
+  private seriesReplayIds: string[] = [];
+  private activeSeriesIndex = 0;
+  private readonly seriesCache = new Map<string, StoredReplay>();
+  private loadSeq = 0;
 
   constructor(
     private readonly client: GameClient,
     private readonly onBack: () => void,
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean,
-    private readonly onReplaySeed?: (opts: { mode: GameMode; boardConfig: BoardConfig; seed: string }) => void,
+    private readonly onReplaySeed?: (opts: {
+      mode: GameMode;
+      boardConfig: BoardConfig;
+      seed: string;
+      startCell?: Point;
+    }) => void,
     private readonly getUiTheme?: () => UiTheme,
     private readonly getBoardColors?: () => BoardColors,
     private readonly getNumberColorMode?: () => NumberColorMode,
@@ -70,9 +79,38 @@ export class ReplayViewController {
     this.paintBoards(root);
   }
 
-  async load(replayId: string): Promise<void> {
+  async load(replayId: string, seriesReplayIds?: readonly string[]): Promise<void> {
     this.stop();
     this.soloSeedContext = null;
+    const normalizedSeries = Array.from(
+      new Set((seriesReplayIds && seriesReplayIds.length > 0 ? seriesReplayIds : [replayId]).filter(Boolean)),
+    );
+    if (!normalizedSeries.includes(replayId)) {
+      normalizedSeries.unshift(replayId);
+    }
+    const sameSeries =
+      normalizedSeries.length === this.seriesReplayIds.length &&
+      normalizedSeries.every((id, i) => id === this.seriesReplayIds[i]);
+    if (!sameSeries) {
+      this.seriesCache.clear();
+    }
+    this.seriesReplayIds = normalizedSeries;
+    this.activeSeriesIndex = Math.max(0, this.seriesReplayIds.indexOf(replayId));
+
+    const cached = this.seriesCache.get(replayId);
+    if (cached) {
+      this.loading = false;
+      this.error = '';
+      this.replay = cached;
+      this.board = reconstructReplayBoard(cached);
+      this.durationMs = getReplayDurationMs(cached);
+      this.currentOffsetMs = this.durationMs;
+      this.playing = false;
+      this.onRerender();
+      return;
+    }
+
+    const reqId = ++this.loadSeq;
     this.loading = true;
     this.error = '';
     this.replay = null;
@@ -80,33 +118,47 @@ export class ReplayViewController {
     this.onRerender();
     try {
       const replay = await this.client.fetchReplay(replayId);
+      if (reqId !== this.loadSeq) return;
+      this.seriesCache.set(replayId, replay);
       this.replay = replay;
       this.board = reconstructReplayBoard(replay);
       this.durationMs = getReplayDurationMs(replay);
       this.currentOffsetMs = this.durationMs;
       this.playing = false;
     } catch (err) {
+      if (reqId !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : 'Failed to load replay';
     } finally {
-      this.loading = false;
-      this.onRerender();
+      if (reqId === this.loadSeq) {
+        this.loading = false;
+        this.onRerender();
+      }
     }
   }
 
   loadLocalReplay(
     replay: StoredReplay,
-    seedCtx?: { mode: GameMode; boardConfig: BoardConfig; seed: string },
+    seedCtx?: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point },
   ): void {
     this.stop();
+    this.loadSeq++;
     this.loading = false;
     this.error = '';
+    this.seriesReplayIds = [];
+    this.activeSeriesIndex = 0;
+    this.seriesCache.clear();
     this.replay = replay;
     this.board = reconstructReplayBoard(replay);
     this.durationMs = getReplayDurationMs(replay);
     this.currentOffsetMs = this.durationMs;
     this.playing = false;
     this.soloSeedContext = seedCtx
-      ? { mode: seedCtx.mode, boardConfig: { ...seedCtx.boardConfig }, seed: seedCtx.seed }
+      ? {
+          mode: seedCtx.mode,
+          boardConfig: { ...seedCtx.boardConfig },
+          seed: seedCtx.seed,
+          ...(seedCtx.startCell ? { startCell: { ...seedCtx.startCell } } : {}),
+        }
       : null;
     this.onRerender();
   }
@@ -121,6 +173,7 @@ export class ReplayViewController {
 
   destroy(): void {
     this.stop();
+    this.loadSeq++;
     for (const r of this.renderers) r.destroy();
     this.renderers = [];
   }
@@ -254,11 +307,55 @@ export class ReplayViewController {
       )
       .join('');
 
+    const hasSeriesNav = this.seriesReplayIds.length > 1;
+    const seriesNavHtml = hasSeriesNav
+      ? `
+        <div class="card replay-series-bar" role="navigation" aria-label="Series games">
+          <button
+            type="button"
+            class="btn btn-sm"
+            id="btn-replay-prev-round"
+            ${this.activeSeriesIndex <= 0 ? 'disabled' : ''}
+          >← Prev</button>
+          <div class="replay-round-tabs" role="tablist" aria-label="Select game in series">
+            ${this.seriesReplayIds
+              .map((id, idx) => {
+                const isActive = idx === this.activeSeriesIndex;
+                const cached = this.seriesCache.get(id);
+                const winnerName = cached
+                  ? cached.winnerUserId
+                    ? cached.players.find((p) => p.userId === cached.winnerUserId)?.username ?? null
+                    : 'Draw'
+                  : null;
+                const outcomeBadge = winnerName
+                  ? `<span class="replay-round-outcome">${escapeHtml(winnerName)}</span>`
+                  : '';
+                return `<button
+                  type="button"
+                  role="tab"
+                  aria-selected="${isActive ? 'true' : 'false'}"
+                  class="filter-chip replay-round-tab${isActive ? ' is-active' : ''}"
+                  data-replay-round-idx="${idx}"
+                ><span>Game ${idx + 1}</span>${outcomeBadge}</button>`;
+              })
+              .join('')}
+          </div>
+          <button
+            type="button"
+            class="btn btn-sm"
+            id="btn-replay-next-round"
+            ${this.activeSeriesIndex >= this.seriesReplayIds.length - 1 ? 'disabled' : ''}
+          >Next →</button>
+        </div>
+      `
+      : '';
+
     return `
       <div class="stack${this.isAnimationsEnabled() ? ' view-enter' : ''}">
         <div class="row">
           <button class="btn btn-sm" id="btn-replay-back">← Back</button>
           <span class="pill is-active">${modeLabel(r.mode)}</span>
+          ${hasSeriesNav ? `<span class="pill mono">Game ${this.activeSeriesIndex + 1} / ${this.seriesReplayIds.length}</span>` : ''}
           <span class="pill mono">${r.boardConfig.width}×${r.boardConfig.height} / ${r.boardConfig.mines}</span>
           <span class="pill mono">3BV ${r.threeBv}</span>
           <span class="pill">${reasonLabel(r.reason)}</span>
@@ -270,6 +367,7 @@ export class ReplayViewController {
               : ''
           }
         </div>
+        ${seriesNavHtml}
 
         <div class="card">
           <div class="replay-controls${this.playing ? ' is-playing' : ''}">
@@ -335,8 +433,31 @@ export class ReplayViewController {
         mode: this.soloSeedContext.mode,
         boardConfig: { ...this.soloSeedContext.boardConfig },
         seed: this.soloSeedContext.seed,
+        ...(this.soloSeedContext.startCell ? { startCell: { ...this.soloSeedContext.startCell } } : {}),
       });
     });
+
+    if (this.seriesReplayIds.length > 1) {
+      const switchRound = (nextIdx: number) => {
+        if (nextIdx < 0 || nextIdx >= this.seriesReplayIds.length || nextIdx === this.activeSeriesIndex) return;
+        const targetId = this.seriesReplayIds[nextIdx];
+        if (targetId) {
+          void this.load(targetId, this.seriesReplayIds);
+        }
+      };
+      root.querySelector('#btn-replay-prev-round')?.addEventListener('click', () => {
+        switchRound(this.activeSeriesIndex - 1);
+      });
+      root.querySelector('#btn-replay-next-round')?.addEventListener('click', () => {
+        switchRound(this.activeSeriesIndex + 1);
+      });
+      root.querySelectorAll<HTMLElement>('[data-replay-round-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.replayRoundIdx);
+          if (Number.isInteger(idx)) switchRound(idx);
+        });
+      });
+    }
 
     if (!this.replay || !this.board) return;
 

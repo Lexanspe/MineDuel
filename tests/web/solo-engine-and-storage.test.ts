@@ -38,6 +38,53 @@ function solveAllSafe(session: SoloGameSession, startMs = 1000): void {
 }
 
 describe('Client-side Singleplayer engine & storage', () => {
+  it('starts Solo in tap-to-reveal state, generates seed & safe 3x3 on first click, starts timer, and replays seed deterministically', () => {
+    const cfg = { width: 9, height: 9, mines: 10 };
+    for (const mode of ['no_guess', 'classic'] as const) {
+      const s = new SoloGameSession({ mode, boardConfig: cfg });
+      expect(s.isAwaitingFirstClick()).toBe(true);
+      expect(s.seed).toBe('');
+      expect(s.mines).toEqual([]);
+      expect(s.getElapsedMs(5000)).toBe(0);
+      expect(s.getRenderData(false).cells.every((c) => c === 'hidden')).toBe(true);
+
+      // Flagging/chording before first click is a safe no-op.
+      expect(s.toggleFlag(2, 2, 1000).changed).toBe(false);
+      expect(s.chord(2, 2, 1000).changed).toBe(false);
+      expect(s.isAwaitingFirstClick()).toBe(true);
+
+      // First click generates seed + mines with a guaranteed safe 3x3 centered on (2, 3) and starts timer.
+      const firstClick = s.reveal(2, 3, 2000);
+      expect(firstClick.changed).toBe(true);
+      expect(firstClick.fatalMineHit).toBe(false);
+      expect(s.isAwaitingFirstClick()).toBe(false);
+      expect(s.seed.length).toBeGreaterThan(0);
+      expect(s.board.startCell).toEqual({ x: 2, y: 3 });
+      expect(s.getElapsedMs(2750)).toBe(750);
+
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = 2 + dx;
+          const ny = 3 + dy;
+          expect(s.board.mines[ny * cfg.width + nx]).toBe(0);
+        }
+      }
+
+      // Replaying the generated seed + startCell reproduces the exact same mines, startCell, and 3BV.
+      const replayed = new SoloGameSession({
+        mode,
+        boardConfig: cfg,
+        seed: s.seed,
+        startCell: s.board.startCell,
+        isSeedReplay: true,
+      });
+      expect(replayed.isAwaitingFirstClick()).toBe(false);
+      expect(replayed.mines).toEqual(s.mines);
+      expect(replayed.board.startCell).toEqual(s.board.startCell);
+      expect(replayed.threeBv).toBe(s.threeBv);
+    }
+  });
+
   it('deterministically reproduces exact mines, startCell, and 3BV from the same seed (Replay this Seed)', () => {
     const cfg = { width: 9, height: 9, mines: 10 };
     const s1 = new SoloGameSession({ mode: 'no_guess', boardConfig: cfg, seed: 'fixed-ng-seed-1' });
@@ -265,5 +312,50 @@ describe('Client-side Singleplayer engine & storage', () => {
     expect(replayHtml).toContain('Replay this Seed');
     expect(replayHtml).toContain('3BV');
     expect(replayHtml).toContain('L/R/Ch');
+    // Single-game replay hides BO3/BO5 series navigation bar.
+    expect(replayHtml).not.toContain('replay-series-bar');
+  });
+
+  it('exposes BO3/BO5 series round tabs and Prev/Next navigation in ReplayView while keeping single-game records clean', async () => {
+    const s1 = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'bo3-r1' });
+    solveAllSafe(s1, 1000);
+    const s2 = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'bo3-r2' });
+    solveAllSafe(s2, 1000);
+    const s3 = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'bo3-r3' });
+    solveAllSafe(s3, 1000);
+
+    const r1 = { ...soloRunToStoredReplay(s1.toRunRecord(1000), 'Alice'), replayId: 'rep_1', roundNumber: 1 };
+    const r2 = { ...soloRunToStoredReplay(s2.toRunRecord(2000), 'Bob'), replayId: 'rep_2', roundNumber: 2 };
+    const r3 = { ...soloRunToStoredReplay(s3.toRunRecord(3000), 'Alice'), replayId: 'rep_3', roundNumber: 3 };
+    const byId = new Map([
+      ['rep_1', r1],
+      ['rep_2', r2],
+      ['rep_3', r3],
+    ]);
+
+    const fakeClient = {
+      fetchReplay: async (id: string) => {
+        const found = byId.get(id);
+        if (!found) throw new Error('Not found');
+        return found;
+      },
+    } as unknown as GameClient;
+
+    const replayCtrl = new ReplayViewController(fakeClient, () => {}, () => {}, () => false);
+    await replayCtrl.load('rep_2', ['rep_1', 'rep_2', 'rep_3']);
+    const bo3Html = replayCtrl.render();
+    expect(bo3Html).toContain('replay-series-bar');
+    expect(bo3Html).toContain('Game 1');
+    expect(bo3Html).toContain('Game 2');
+    expect(bo3Html).toContain('Game 3');
+    expect(bo3Html).toContain('Game 2 / 3');
+    expect(bo3Html).toContain('id="btn-replay-prev-round"');
+    expect(bo3Html).toContain('id="btn-replay-next-round"');
+    expect(bo3Html).toMatch(/aria-selected="true"[^>]*data-replay-round-idx="1"/);
+
+    // Loading a single-game legacy replay hides the series switcher bar cleanly.
+    await replayCtrl.load('rep_1');
+    const singleHtml = replayCtrl.render();
+    expect(singleHtml).not.toContain('replay-series-bar');
   });
 });

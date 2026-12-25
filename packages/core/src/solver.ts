@@ -1,6 +1,6 @@
 import { buildBoardFromMines, cellIndex, forEachNeighbor, generateClassicBoard, getMineIndices, indexToPoint } from './board';
 import { createPrng, deriveSubSeed } from './prng';
-import type { CoreBoardConfig, MineBoard } from './types';
+import type { CoreBoardConfig, CorePoint, MineBoard } from './types';
 
 export interface SolveOptions {
   readonly deadlineMs?: number;
@@ -17,6 +17,7 @@ export interface SolveResult {
 }
 
 export interface GenerateNoGuessOptions {
+  readonly startCell?: CorePoint;
   readonly maxAttempts?: number;
   readonly timeoutMs?: number;
   readonly enableRepair?: boolean;
@@ -660,7 +661,7 @@ export function generateNoGuessBoard(
 
     attempts++;
     const attemptSeed = deriveSubSeed(seed, attempt);
-    let candidate = generateClassicBoard(config, attemptSeed);
+    let candidate = generateClassicBoard(config, attemptSeed, options.startCell);
     lastBoard = candidate;
 
     let result = solveNoGuess(candidate, candidate.startCell.x, candidate.startCell.y, {
@@ -725,7 +726,7 @@ export function generateNoGuessBoard(
   }
 
   if (!lastBoard) {
-    lastBoard = generateClassicBoard(config, deriveSubSeed(seed, 'fallback'));
+    lastBoard = generateClassicBoard(config, deriveSubSeed(seed, 'fallback'), options.startCell);
     stopReason = 'TIMEOUT';
   }
 

@@ -40,7 +40,7 @@ export class ProfileViewController {
     private readonly client: GameClient,
     private readonly onBackToLobby: () => void,
     private readonly onOpenProfile: (username: string) => void,
-    private readonly onOpenReplay: (replayId: string) => void,
+    private readonly onOpenReplay: (replayId: string, seriesReplayIds?: readonly string[]) => void,
     private readonly onOpenAuth: (mode: 'login' | 'register') => void,
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
@@ -206,12 +206,23 @@ export class ProfileViewController {
                   m.isRanked && m.eloDelta !== null
                     ? `<span class="mono ${m.eloDelta > 0 ? 'profile-delta-pos' : m.eloDelta < 0 ? 'profile-delta-neg' : 'muted'}">${m.eloDelta >= 0 ? '+' : ''}${m.eloDelta}</span>`
                     : `<span class="mono muted">—</span>`;
-                const replayBtn = m.replayId
-                  ? `<button type="button" class="btn btn-sm" data-replay-id="${escapeHtml(m.replayId)}">Replay</button>`
+                const seriesIds = (
+                  m.replayIds && m.replayIds.length > 0
+                    ? m.replayIds
+                    : m.replayId
+                      ? [m.replayId]
+                      : []
+                ).filter(Boolean);
+                const seriesTag =
+                  m.bestOf > 1
+                    ? `<span class="muted mono" style="font-size:10.5px;margin-left:4px">BO${m.bestOf}</span>`
+                    : '';
+                const replayBtn = seriesIds[0]
+                  ? `<button type="button" class="btn btn-sm" data-replay-id="${escapeHtml(seriesIds[0])}" data-replay-ids="${escapeHtml(seriesIds.join(','))}">${seriesIds.length > 1 ? `Replays (${seriesIds.length})` : 'Replay'}</button>`
                   : `<span class="muted mono" style="font-size:11px">—</span>`;
                 return `
                   <tr>
-                    <td>${modePill}${queueTag}</td>
+                    <td>${modePill}${queueTag}${seriesTag}</td>
                     <td>${oppHtml}</td>
                     <td class="mono"><span class="profile-outcome ${outcomeCls}">${m.outcome}</span> <span class="muted">${m.selfScore}:${m.opponentScore}</span></td>
                     <td class="mono muted">${m.boardConfig.width}×${m.boardConfig.height}/${m.boardConfig.mines} · ${formatClearTime(m.clearTimeMs)}</td>
@@ -465,7 +476,9 @@ export class ProfileViewController {
     root.querySelectorAll<HTMLElement>('[data-replay-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.replayId;
-        if (id) this.onOpenReplay(id);
+        const idsRaw = btn.dataset.replayIds;
+        const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
+        if (id) this.onOpenReplay(id, seriesIds);
       });
     });
 

@@ -295,6 +295,7 @@ export class ProfileService {
         clearTimeMs: selfEntry.bestClearTimeMs ?? null,
         eloDelta,
         replayId: m.replayIds[0] ?? null,
+        replayIds: [...m.replayIds],
         endedAtMs: m.endedAtMs,
       });
     }

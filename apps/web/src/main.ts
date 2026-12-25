@@ -585,9 +585,9 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-const openReplay = (replayId: string): void => {
+const openReplay = (replayId: string, seriesReplayIds?: readonly string[]): void => {
   viewingReplay = true;
-  void replayView.load(replayId);
+  void replayView.load(replayId, seriesReplayIds);
 };
 
 const cancelSettingsExit = (): void => {
@@ -1000,6 +1000,7 @@ const replayView = new ReplayViewController(
       mode: seedCtx.mode,
       boardConfig: seedCtx.boardConfig,
       seed: seedCtx.seed,
+      startCell: seedCtx.startCell,
       isSeedReplay: true,
     });
   },

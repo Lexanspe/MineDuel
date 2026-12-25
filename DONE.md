@@ -4,6 +4,8 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Solo tap-to-reveal & first-click seed** — Started normal Solo boards blank with a subtle `Tap to reveal` prompt, deferred seed & mine generation until the first click with a guaranteed safe 3×3 opening centered on that cell, started the timer on first reveal, and kept `Replay this Seed` deterministic.
+- [x] **BO3 / BO5 replay & match history** — Exposed all series `replayIds` in match history and match end summaries, and added `Game 1..N` tabs with round winner badges plus `Prev / Next` controls in `ReplayViewController` while keeping single-game records clean.
 - [x] **Mobile touch hover fix & setting** — Made touch hover pan-aware (65ms delay, 8px drag/pinch cancel, steady press-and-hold without premature flicker), added a persisted **Touch Hover Highlight** toggle in Settings, and scoped CSS `:hover` to `@media (hover: hover) and (pointer: fine)`.
 - [x] **Zoom support (Multiplayer & Desktop)** — Enabled desktop camera controls (mouse wheel + trackpad pinch cursor-zoom, middle-click drag pan, and zoom reset readout pill) in 1v1 multiplayer matches alongside Solo and mobile touch pinch-zoom.
 - [x] **Clean theme flag, border & layer harmony** — Gave flagged cells a distinct background with a continuous revealed-color dividing border against unrevealed cells, removed outer borders on revealed cells and the dark outer board frame, and scaled Clean flag icons slightly smaller.

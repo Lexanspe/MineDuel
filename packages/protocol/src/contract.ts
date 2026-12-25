@@ -786,6 +786,7 @@ export interface ProfileMatchHistoryItem {
   readonly clearTimeMs: number | null;
   readonly eloDelta: number | null;
   readonly replayId: string | null;
+  readonly replayIds?: readonly string[];
   readonly endedAtMs: number;
 }
 

@@ -5,6 +5,7 @@ import {
   CUSTOM_BOARD_LIMITS,
   type BoardConfig,
   type GameMode,
+  type Point,
   type SoloPresetId,
   type SoloRunRecord,
   type StoredReplay,
@@ -100,7 +101,7 @@ export class SoloViewController {
     private readonly onBackToLobby: () => void,
     private readonly onOpenLocalReplay: (
       replay: StoredReplay,
-      seedCtx: { mode: GameMode; boardConfig: BoardConfig; seed: string },
+      seedCtx: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point },
     ) => void,
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean,
@@ -312,6 +313,7 @@ export class SoloViewController {
     mode?: GameMode;
     boardConfig?: BoardConfig;
     seed?: string;
+    startCell?: Point;
     isSeedReplay?: boolean;
   }): void {
     this.setupError = '';
@@ -347,6 +349,7 @@ export class SoloViewController {
       mode: this.mode,
       boardConfig: cfg,
       seed: opts?.seed,
+      startCell: opts?.startCell,
       isSeedReplay: opts?.isSeedReplay,
     });
     this.subView = 'play';
@@ -553,7 +556,7 @@ export class SoloViewController {
           }
         },
         isLeftClickChordEnabled: () => this.leftClickChord,
-        getInputMode: () => this.inputMode,
+        getInputMode: () => (this.session?.isAwaitingFirstClick() ? 'reveal' : this.inputMode),
         onZoomChange: (zoom) => {
           this.boardZoom = zoom;
           this.syncZoomControls(root);
@@ -599,6 +602,11 @@ export class SoloViewController {
     if (canvas) {
       this.ensureRenderer(canvas, root);
       this.renderer?.render(this.session.getRenderData(this.showMinesAfterEnd, perfNow));
+    }
+
+    const tapPrompt = root.querySelector('#solo-tap-prompt') as HTMLElement | null;
+    if (tapPrompt) {
+      tapPrompt.hidden = !this.session.isAwaitingFirstClick();
     }
 
     const minesEl = root.querySelector('#solo-hud-mines');
@@ -746,7 +754,13 @@ export class SoloViewController {
       this.startRun({ mode: r.mode, boardConfig: r.boardConfig });
     });
     slot.querySelector('#btn-solo-same-seed')?.addEventListener('click', () => {
-      this.startRun({ mode: r.mode, boardConfig: r.boardConfig, seed: r.seed, isSeedReplay: true });
+      this.startRun({
+        mode: r.mode,
+        boardConfig: r.boardConfig,
+        seed: r.seed,
+        startCell: { ...r.startCell },
+        isSeedReplay: true,
+      });
     });
     slot.querySelector('#btn-solo-watch-replay')?.addEventListener('click', () => {
       const playerName = this.client.getSnapshot().user?.username ?? 'Solo';
@@ -754,6 +768,7 @@ export class SoloViewController {
         mode: r.mode,
         boardConfig: { ...r.boardConfig },
         seed: r.seed,
+        startCell: { ...r.startCell },
       });
     });
     slot.querySelector('#btn-solo-discard')?.addEventListener('click', () => {
@@ -811,6 +826,7 @@ export class SoloViewController {
           mode: run.mode,
           boardConfig: { ...run.boardConfig },
           seed: run.seed,
+          startCell: { ...run.startCell },
         });
       });
     });
@@ -983,6 +999,7 @@ export class SoloViewController {
         <div class="board-stage-frame">
           <div class="board-viewport${s.status === 'PLAYING' ? ' is-live' : ''}" id="solo-board-viewport">
             <canvas id="solo-board-canvas"></canvas>
+            <div class="solo-tap-prompt mono" id="solo-tap-prompt"${this.session.isAwaitingFirstClick() ? '' : ' hidden'}>Tap to reveal</div>
           </div>
         </div>
 
@@ -1125,7 +1142,7 @@ export class SoloViewController {
 
     if (this.pendingPlayEnterAnim) {
       this.pendingPlayEnterAnim = false;
-      if (this.session) {
+      if (this.session && !this.session.isAwaitingFirstClick()) {
         const renderData = this.session.getRenderData(this.showMinesAfterEnd, performance.now());
         this.boardAnim.triggerOpeningWave(
           renderData.boardKey ?? this.session.runId,
