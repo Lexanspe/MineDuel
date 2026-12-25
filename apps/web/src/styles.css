@@ -3223,8 +3223,11 @@ select {
   }
   .app-shell.in-match.focus-mode .board-controls-bar {
     flex: 0 0 auto;
-    position: static;
-    margin: 6px 0 0;
+    position: relative;
+    left: auto;
+    transform: none;
+    width: fit-content;
+    margin: 6px auto 0;
   }
   .app-shell.in-match.focus-mode #match-result-slot:empty {
     display: none;
@@ -4689,16 +4692,22 @@ select {
   padding: 0;
   background: transparent;
   border: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 0;
 }
 
 .app-shell.in-match.has-result .board-controls-bar {
-  position: static;
+  position: relative;
+  left: auto;
   transform: none;
+  width: fit-content;
   margin: 12px auto 6px;
+}
+
+.app-shell.in-match.has-result .board-controls-bar.solo-pill-enter {
+  animation: none;
 }
 
 .app-shell.in-match .board-controls-bar .spacer {
@@ -4754,6 +4763,10 @@ select {
 
 .app-shell.in-match .zoom-controls.is-zoomed {
   display: inline-flex;
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .app-shell.in-match .zoom-btn {
