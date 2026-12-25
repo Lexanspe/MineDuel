@@ -16,10 +16,24 @@ import {
   loadLeftClickChord,
   saveInputMode,
   type BoardInputMode,
+  type UiTheme,
 } from '../settings/preferences';
 import { flashTextIfChanged, triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
 import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
+
+const CLEAN_ICON_BACK =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+const CLEAN_ICON_MINE_SM =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
+const CLEAN_ICON_THEME =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>';
+const CLEAN_ICON_SETTINGS =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+const MODE_ICON_MINE =
+  '<svg class="mode-icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
+const MODE_ICON_FLAG =
+  '<svg class="mode-icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21V4"/><path d="M6 4h11l-2.5 4.5L17 13H6" fill="currentColor"/></svg>';
 
 export type StatusTone = 'neutral' | 'live' | 'win' | 'loss';
 
@@ -289,7 +303,16 @@ export class MatchViewController {
     private readonly onOpenProfile?: (username: string) => void,
     private readonly sound?: SoundEngine,
     private readonly onNewGame?: (mode: GameMode, isRanked: boolean) => void,
+    private readonly getUiTheme?: () => UiTheme,
+    private readonly onOpenSettings?: () => void,
+    private readonly onToggleUiTheme?: () => void,
+    private readonly onRequestExit?: () => void,
   ) {}
+
+  setUiTheme(theme: UiTheme, root: HTMLElement): void {
+    this.renderer?.setUiTheme(theme);
+    this.paintFrame(root);
+  }
 
   setLeftClickChord(enabled: boolean): void {
     this.leftClickChord = enabled;
@@ -486,6 +509,7 @@ export class MatchViewController {
           return Boolean(m && m.phase === 'ACTIVE' && m.status === 'PLAYING');
         },
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
+        getUiTheme: () => this.getUiTheme?.() ?? 'classic',
       },
     });
   }
@@ -845,6 +869,11 @@ export class MatchViewController {
       if (scoreEl) {
         scoreEl.innerHTML = renderSeriesScoreHtml(m, myId, this.prevScores, this.isAnimationsEnabled());
       }
+      const cleanScoreEl = root.querySelector('#match-clean-score');
+      if (cleanScoreEl) {
+        const oppId = m.players.find((p) => p.userId !== myId)?.userId ?? '';
+        cleanScoreEl.textContent = `${m.scores[myId] ?? 0}:${oppId ? (m.scores[oppId] ?? 0) : 0}`;
+      }
       this.prevScores = { ...m.scores };
     }
 
@@ -867,6 +896,7 @@ export class MatchViewController {
 
     const anim = this.isAnimationsEnabled();
     flashTextIfChanged(root.querySelector('#hud-mines-left'), String(m.remainingMinesEstimate), 'num-tick', anim);
+    flashTextIfChanged(root.querySelector('#match-clean-mines'), String(m.remainingMinesEstimate), 'num-tick', anim);
     const penaltyWrap = root.querySelector('#hud-penalty-wrap');
     if (penaltyWrap) {
       penaltyWrap.classList.toggle('is-penalty', m.penaltyMs > 0);
@@ -874,6 +904,15 @@ export class MatchViewController {
     const col3El = root.querySelector('#hud-col3');
     if (col3El && m.mode === 'classic') {
       flashTextIfChanged(col3El, `+${(m.penaltyMs / 1000).toFixed(0)}s`, 'num-tick-danger', anim);
+    }
+    const cleanPenaltyEl = root.querySelector('#match-clean-penalty') as HTMLElement | null;
+    if (cleanPenaltyEl) {
+      if (m.mode === 'classic' && m.penaltyMs > 0) {
+        cleanPenaltyEl.textContent = `+${(m.penaltyMs / 1000).toFixed(0)}s`;
+        cleanPenaltyEl.hidden = false;
+      } else {
+        cleanPenaltyEl.hidden = true;
+      }
     }
 
     const elapsed = this.client.getSelfElapsedMs();
@@ -887,10 +926,16 @@ export class MatchViewController {
         triggerAnimClass(selfStatusEl, 'badge-snap', true);
       }
     }
+    const elapsedText = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
     const elapsedEl = root.querySelector('#hud-elapsed');
     if (elapsedEl) {
-      elapsedEl.textContent = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
+      elapsedEl.textContent = elapsedText;
       elapsedEl.classList.toggle('is-danger', m.status === 'LOST_MINE' || hudStatus.tone === 'loss');
+    }
+    const cleanElapsedEl = root.querySelector('#match-clean-elapsed');
+    if (cleanElapsedEl) {
+      cleanElapsedEl.textContent = elapsedText;
+      cleanElapsedEl.classList.toggle('is-danger', m.status === 'LOST_MINE' || hudStatus.tone === 'loss');
     }
 
     const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
@@ -998,9 +1043,14 @@ export class MatchViewController {
 
     // Update timers directly (locked to server elapsedMs once round ends).
     const elapsed = this.client.getSelfElapsedMs();
+    const elapsedText = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
     const elapsedEl = root.querySelector('#hud-elapsed');
     if (elapsedEl) {
-      elapsedEl.textContent = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
+      elapsedEl.textContent = elapsedText;
+    }
+    const cleanElapsedEl = root.querySelector('#match-clean-elapsed');
+    if (cleanElapsedEl) {
+      cleanElapsedEl.textContent = elapsedText;
     }
 
     // Sync countdown overlay, numeral tick snap, and countdown rail.
@@ -1126,7 +1176,35 @@ export class MatchViewController {
         ? ` <span class="player-bar-elo mono">(${oppInfo.elo})</span>`
         : '';
 
+    const oppId = oppInfo?.userId ?? '';
+    const myScore = m.scores[myId] ?? 0;
+    const oppScore = oppId ? (m.scores[oppId] ?? 0) : 0;
+    const isClassicPenalty = m.mode === 'classic' && m.penaltyMs > 0;
+    const oppLost = panelPair.opponent.status === 'LOST_MINE' || panelPair.opponent.status === 'FORFEITED';
+
     return `
+      <div class="clean-play-header" id="match-clean-header">
+        <div class="clean-header-left">
+          <button type="button" class="clean-icon-btn" id="btn-match-clean-exit" aria-label="Exit match" title="Exit match">${CLEAN_ICON_BACK}</button>
+        </div>
+        <div class="clean-header-center">
+          <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.remainingMinesEstimate}</span></span>
+          <span class="clean-stat mono clean-timer${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="match-clean-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
+          <span class="clean-penalty mono" id="match-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(m.penaltyMs / 1000).toFixed(0)}s</span>
+          <button type="button" class="clean-opp-btn" id="btn-match-clean-details" aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details">
+            <span class="clean-opp-dot tone-${oppBadge.tone}" id="match-clean-opp-dot" aria-hidden="true"></span>
+            <span class="clean-opp-name">${escapeHtml(oppName)}</span>
+            <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill${oppLost ? ' lost' : ''}" id="match-clean-opp-fill" style="width:${panelPair.opponent.percentCleared}%"></span></span>
+            <span class="clean-opp-pct mono" id="match-clean-opp-pct">${panelPair.opponent.percentCleared.toFixed(0)}%</span>
+            <span class="clean-score mono" id="match-clean-score">${myScore}:${oppScore}</span>
+          </button>
+        </div>
+        <div class="clean-header-right">
+          <button type="button" class="clean-icon-btn" id="btn-match-clean-theme" aria-label="Switch to Classic theme" title="Switch to Classic theme">${CLEAN_ICON_THEME}</button>
+          <button type="button" class="clean-icon-btn" id="btn-match-clean-settings" aria-label="Open settings" title="Settings">${CLEAN_ICON_SETTINGS}</button>
+        </div>
+      </div>
+
       <div class="match-header-shell">
         <div class="match-header-inner">
           <div class="match-header" id="match-header">
@@ -1223,14 +1301,16 @@ export class MatchViewController {
                 type="button"
                 class="mode-switch-btn${this.inputMode === 'reveal' ? ' is-active' : ''}"
                 id="btn-mode-reveal"
+                aria-label="Reveal mode"
                 aria-pressed="${this.inputMode === 'reveal' ? 'true' : 'false'}"
-              >Reveal</button>
+              >${MODE_ICON_MINE}<span class="mode-switch-label">Reveal</span></button>
               <button
                 type="button"
                 class="mode-switch-btn mode-flag${this.inputMode === 'flag' ? ' is-active' : ''}"
                 id="btn-mode-flag"
+                aria-label="Flag mode"
                 aria-pressed="${this.inputMode === 'flag' ? 'true' : 'false'}"
-              ><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</button>
+              >${MODE_ICON_FLAG}<span class="mode-switch-label"><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</span></button>
             </div>
             <span class="board-mode-hint mono" id="board-mode-hint">
               ${this.inputMode === 'flag' ? 'Tap: Flag · Hold: Reveal' : 'Tap: Reveal · Hold: Flag'}
@@ -1319,16 +1399,29 @@ export class MatchViewController {
     m: ActiveMatchView,
     myId: string,
   ): void {
+    const isLost = opp.status === 'LOST_MINE' || opp.status === 'FORFEITED';
+    const pctText = `${opp.percentCleared.toFixed(0)}%`;
     const pctEl = root.querySelector('#mobile-opp-pct');
-    if (pctEl) pctEl.textContent = `${opp.percentCleared.toFixed(0)}%`;
+    if (pctEl) pctEl.textContent = pctText;
+    const cleanPctEl = root.querySelector('#match-clean-opp-pct');
+    if (cleanPctEl) cleanPctEl.textContent = pctText;
     const fillEl = root.querySelector('#mobile-opp-fill') as HTMLElement | null;
     if (fillEl) {
       fillEl.style.width = `${opp.percentCleared}%`;
-      fillEl.classList.toggle('lost', opp.status === 'LOST_MINE' || opp.status === 'FORFEITED');
+      fillEl.classList.toggle('lost', isLost);
+    }
+    const cleanFillEl = root.querySelector('#match-clean-opp-fill') as HTMLElement | null;
+    if (cleanFillEl) {
+      cleanFillEl.style.width = `${opp.percentCleared}%`;
+      cleanFillEl.classList.toggle('lost', isLost);
+    }
+    const badge = resolveOppStripStatus(opp, m, myId);
+    const cleanDotEl = root.querySelector('#match-clean-opp-dot');
+    if (cleanDotEl) {
+      cleanDotEl.className = `clean-opp-dot tone-${badge.tone}`;
     }
     const statusEl = root.querySelector('#mobile-opp-status');
     if (statusEl) {
-      const badge = resolveOppStripStatus(opp, m, myId);
       const prevText = statusEl.textContent ?? '';
       statusEl.textContent = badge.label;
       statusEl.className = `mobile-opp-status opp-status-badge mono tone-${badge.tone}`;
@@ -1354,6 +1447,10 @@ export class MatchViewController {
     if (btn) {
       btn.setAttribute('aria-expanded', this.mobileDetailsOpen ? 'true' : 'false');
       btn.textContent = this.mobileDetailsOpen ? 'Details ▴' : 'Details ▾';
+    }
+    const cleanDetailsBtn = root.querySelector('#btn-match-clean-details');
+    if (cleanDetailsBtn) {
+      cleanDetailsBtn.setAttribute('aria-expanded', this.mobileDetailsOpen ? 'true' : 'false');
     }
   }
 
@@ -1448,6 +1545,23 @@ export class MatchViewController {
     root.querySelector('#btn-toggle-mobile-panels')?.addEventListener('click', () => {
       this.mobileDetailsOpen = !this.mobileDetailsOpen;
       this.syncMobileDetailsUi(root);
+    });
+    root.querySelector('#btn-match-clean-details')?.addEventListener('click', () => {
+      this.mobileDetailsOpen = !this.mobileDetailsOpen;
+      this.syncMobileDetailsUi(root);
+    });
+    root.querySelector('#btn-match-clean-exit')?.addEventListener('click', () => {
+      if (this.onRequestExit) {
+        this.onRequestExit();
+      } else {
+        this.onBackToLobby();
+      }
+    });
+    root.querySelector('#btn-match-clean-theme')?.addEventListener('click', () => {
+      this.onToggleUiTheme?.();
+    });
+    root.querySelector('#btn-match-clean-settings')?.addEventListener('click', () => {
+      this.onOpenSettings?.();
     });
     root.querySelector('#btn-toggle-mobile-focus')?.addEventListener('click', () => {
       this.mobileFocusMode = !this.mobileFocusMode;

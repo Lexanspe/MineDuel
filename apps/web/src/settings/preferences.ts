@@ -7,8 +7,34 @@ const INPUT_MODE_STORAGE_KEY = 'ms_comp_input_mode';
 const SOUND_PRESET_STORAGE_KEY = 'ms_comp_sound_preset';
 const SOUND_VOLUME_STORAGE_KEY = 'ms_comp_sound_volume';
 const LEFT_CHORD_STORAGE_KEY = 'ms_comp_left_chord';
+const UI_THEME_STORAGE_KEY = 'ms_comp_ui_theme';
 
 export type BoardInputMode = 'reveal' | 'flag';
+export type UiTheme = 'classic' | 'clean';
+
+export const DEFAULT_UI_THEME: UiTheme = 'classic';
+
+export function isUiTheme(value: unknown): value is UiTheme {
+  return value === 'classic' || value === 'clean';
+}
+
+export function loadUiTheme(): UiTheme {
+  try {
+    const stored = window.localStorage.getItem(UI_THEME_STORAGE_KEY);
+    if (isUiTheme(stored)) return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_UI_THEME;
+}
+
+export function saveUiTheme(theme: UiTheme): void {
+  try {
+    window.localStorage.setItem(UI_THEME_STORAGE_KEY, theme);
+  } catch {
+    // ignore storage access errors
+  }
+}
 
 export function loadSoundPreset(): SoundPresetId {
   try {

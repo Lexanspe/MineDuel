@@ -2,6 +2,7 @@ import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { SOUND_PRESET_OPTIONS, SOUND_PRESETS } from '../audio/presets';
 import type { SoundEngine } from '../audio/soundEngine';
 import type { GameplaySoundEvent, SoundPresetId, SoundRecipeKey } from '../audio/types';
+import type { UiTheme } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
 
@@ -46,8 +47,10 @@ export interface SettingsViewOptions {
   readonly sound: SoundEngine;
   readonly isAnimationsEnabled: () => boolean;
   readonly getLeftClickChord: () => boolean;
+  readonly getUiTheme?: () => UiTheme;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
   readonly onChangeSoundVolume: (volume: number, commit: boolean) => void;
+  readonly onChangeUiTheme?: (theme: UiTheme) => void;
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
@@ -139,12 +142,19 @@ export class SettingsViewController {
     return `<div class="muted settings-toggle-desc">Not signed in — settings are saved locally on this device.</div>`;
   }
 
+  private getThemeDescription(theme: UiTheme): string {
+    return theme === 'clean'
+      ? 'Full-bleed minimal layout with unified island borders and a floating icon toggle. Saved locally on this device.'
+      : 'Original framed board and full match HUD layout. Saved locally on this device.';
+  }
+
   render(snap: ClientSnapshot): string {
     const preset = this.opts.sound.getPreset();
     const volume = this.opts.sound.getVolume();
     const volPct = Math.round(volume * 100);
     const animOn = this.opts.isAnimationsEnabled();
     const chordOn = this.opts.getLeftClickChord();
+    const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
     const previewDisabled = this.isPreviewDisabled(preset, volume);
     const badge = this.getSyncBadge(snap);
 
@@ -215,6 +225,27 @@ export class SettingsViewController {
           <section class="card stack" aria-labelledby="settings-visual-heading">
             <h2 class="card-title"><span id="settings-visual-heading">Visual &amp; Gameplay</span></h2>
 
+            <div class="profile-filter-group">
+              <div class="profile-filter-label mono">Appearance · Board Style</div>
+              <div class="settings-preset-row" role="group" aria-label="Board style">
+                <button
+                  type="button"
+                  class="filter-chip settings-theme-btn${uiTheme === 'classic' ? ' is-active' : ''}"
+                  id="btn-settings-theme-classic"
+                  data-settings-theme="classic"
+                  aria-pressed="${uiTheme === 'classic' ? 'true' : 'false'}"
+                >Classic (Default)</button>
+                <button
+                  type="button"
+                  class="filter-chip settings-theme-btn${uiTheme === 'clean' ? ' is-active' : ''}"
+                  id="btn-settings-theme-clean"
+                  data-settings-theme="clean"
+                  aria-pressed="${uiTheme === 'clean' ? 'true' : 'false'}"
+                >Clean</button>
+              </div>
+              <p class="muted settings-preset-desc" id="settings-theme-desc">${escapeHtml(this.getThemeDescription(uiTheme))}</p>
+            </div>
+
             <div class="settings-toggle-list">
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
@@ -271,6 +302,7 @@ export class SettingsViewController {
     const volPct = Math.round(volume * 100);
     const animOn = this.opts.isAnimationsEnabled();
     const chordOn = this.opts.getLeftClickChord();
+    const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
     const previewDisabled = this.isPreviewDisabled(preset, volume);
     const badge = this.getSyncBadge(snap);
 
@@ -291,6 +323,14 @@ export class SettingsViewController {
 
     const descEl = root.querySelector('#settings-preset-desc');
     if (descEl) descEl.textContent = this.getPresetDescription(preset);
+
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-theme]').forEach((btn) => {
+      const active = btn.dataset.settingsTheme === uiTheme;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const themeDescEl = root.querySelector('#settings-theme-desc');
+    if (themeDescEl) themeDescEl.textContent = this.getThemeDescription(uiTheme);
 
     const slider = root.querySelector('#settings-sound-volume') as HTMLInputElement | null;
     if (slider) {
@@ -353,6 +393,14 @@ export class SettingsViewController {
         const next = btn.dataset.settingsPreset as SoundPresetId | undefined;
         if (!next) return;
         this.opts.onChangeSoundPreset(next);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.settingsTheme as UiTheme | undefined;
+        if (next !== 'classic' && next !== 'clean') return;
+        this.opts.onChangeUiTheme?.(next);
       });
     });
 

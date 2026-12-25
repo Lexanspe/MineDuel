@@ -17,6 +17,7 @@ import {
   loadLeftClickChord,
   saveInputMode,
   type BoardInputMode,
+  type UiTheme,
 } from '../settings/preferences';
 import {
   resolvePresetId,
@@ -25,6 +26,21 @@ import {
 } from '../solo/soloEngine';
 import { filterPersonalLeaderboard, SoloRunStore } from '../solo/soloStorage';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
+
+const CLEAN_ICON_BACK =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+const CLEAN_ICON_RESTART =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+const CLEAN_ICON_MINE_SM =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
+const CLEAN_ICON_THEME =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>';
+const CLEAN_ICON_SETTINGS =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+const MODE_ICON_MINE =
+  '<svg class="mode-icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
+const MODE_ICON_FLAG =
+  '<svg class="mode-icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21V4"/><path d="M6 4h11l-2.5 4.5L17 13H6" fill="currentColor"/></svg>';
 
 function formatRunDate(tsMs: number): string {
   const d = new Date(tsMs);
@@ -72,8 +88,16 @@ export class SoloViewController {
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean,
     private readonly sound?: SoundEngine,
+    private readonly getUiTheme?: () => UiTheme,
+    private readonly onOpenSettings?: () => void,
+    private readonly onToggleUiTheme?: () => void,
   ) {
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
+  }
+
+  setUiTheme(theme: UiTheme, root: HTMLElement): void {
+    this.renderer?.setUiTheme(theme);
+    this.paintFrame(root);
   }
 
   setLeftClickChord(enabled: boolean): void {
@@ -104,6 +128,9 @@ export class SoloViewController {
     this.stopLoop();
     this.subView = 'menu';
     this.setupError = '';
+    if (typeof document !== 'undefined') {
+      document.querySelector('.app-shell')?.classList.remove('has-result');
+    }
     this.ensureScopeSynced();
     this.onRerender();
     void this.syncCloud();
@@ -219,6 +246,9 @@ export class SoloViewController {
       this.renderer = null;
     }
     this.boundCanvas = null;
+    if (typeof document !== 'undefined') {
+      document.querySelector('.app-shell')?.classList.remove('has-result');
+    }
   }
 
   private handleRunFinished(root: HTMLElement): void {
@@ -316,6 +346,7 @@ export class SoloViewController {
         },
         isInputEnabled: () => Boolean(this.session && !this.session.isFinished()),
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
+        getUiTheme: () => this.getUiTheme?.() ?? 'classic',
       },
     });
   }
@@ -355,8 +386,25 @@ export class SoloViewController {
 
     const minesEl = root.querySelector('#solo-hud-mines');
     if (minesEl) minesEl.textContent = String(snap.remainingMinesEstimate);
+    const cleanMinesEl = root.querySelector('#solo-clean-mines');
+    if (cleanMinesEl) cleanMinesEl.textContent = String(snap.remainingMinesEstimate);
+    const elapsedText = formatTimeMs(snap.mode === 'classic' ? snap.elapsedMs + snap.penaltyMs : snap.elapsedMs, 2);
     const elapsedEl = root.querySelector('#solo-hud-elapsed');
     if (elapsedEl) elapsedEl.textContent = formatTimeMs(snap.elapsedMs, 2);
+    const cleanElapsedEl = root.querySelector('#solo-clean-elapsed');
+    if (cleanElapsedEl) {
+      cleanElapsedEl.textContent = elapsedText;
+      cleanElapsedEl.classList.toggle('is-danger', snap.status === 'LOST_MINE');
+    }
+    const cleanPenaltyEl = root.querySelector('#solo-clean-penalty') as HTMLElement | null;
+    if (cleanPenaltyEl) {
+      if (snap.mode === 'classic' && snap.penaltyMs > 0) {
+        cleanPenaltyEl.textContent = `+${(snap.penaltyMs / 1000).toFixed(0)}s`;
+        cleanPenaltyEl.hidden = false;
+      } else {
+        cleanPenaltyEl.hidden = true;
+      }
+    }
     const col3Label = root.querySelector('#solo-hud-col3-label');
     const col3Val = root.querySelector('#solo-hud-col3');
     const myPct = snap.totalSafeCells > 0 ? ((snap.revealedSafeCount / snap.totalSafeCells) * 100).toFixed(1) : '0.0';
@@ -404,6 +452,7 @@ export class SoloViewController {
 
   private patchResultSlot(root: HTMLElement): void {
     const slot = root.querySelector('#solo-result-slot');
+    root.closest('.app-shell')?.classList.toggle('has-result', Boolean(this.lastRunRecord));
     if (!slot) return;
     if (!this.lastRunRecord) {
       if (this.lastResultKey !== '') {
@@ -657,9 +706,26 @@ export class SoloViewController {
     if (!this.session) return this.renderMenu();
     const s = this.session.getSnapshot();
     const myPct = s.totalSafeCells > 0 ? ((s.revealedSafeCount / s.totalSafeCells) * 100).toFixed(1) : '0.0';
+    const isClassicPenalty = s.mode === 'classic' && s.penaltyMs > 0;
 
     return `
-      <div class="match-header">
+      <div class="clean-play-header" id="solo-clean-header">
+        <div class="clean-header-left">
+          <button type="button" class="clean-icon-btn" id="btn-solo-clean-menu" aria-label="Back to Solo menu" title="Solo menu">${CLEAN_ICON_BACK}</button>
+          <button type="button" class="clean-icon-btn" id="btn-solo-clean-restart" aria-label="Restart board" title="Restart">${CLEAN_ICON_RESTART}</button>
+        </div>
+        <div class="clean-header-center">
+          <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="solo-clean-mines">${s.remainingMinesEstimate}</span></span>
+          <span class="clean-stat mono clean-timer${s.status === 'LOST_MINE' ? ' is-danger' : ''}" id="solo-clean-elapsed">${formatTimeMs(s.mode === 'classic' ? s.elapsedMs + s.penaltyMs : s.elapsedMs, 2)}</span>
+          <span class="clean-penalty mono" id="solo-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(s.penaltyMs / 1000).toFixed(0)}s</span>
+        </div>
+        <div class="clean-header-right">
+          <button type="button" class="clean-icon-btn" id="btn-solo-clean-theme" aria-label="Switch to Classic theme" title="Switch to Classic theme">${CLEAN_ICON_THEME}</button>
+          <button type="button" class="clean-icon-btn" id="btn-solo-clean-settings" aria-label="Open settings" title="Settings">${CLEAN_ICON_SETTINGS}</button>
+        </div>
+      </div>
+
+      <div class="match-header solo-play-header-classic">
         <div class="row">
           <button type="button" class="btn btn-sm" id="btn-solo-menu">← Solo</button>
           <span class="pill is-active">${modeLabel(s.mode)}</span>
@@ -700,8 +766,8 @@ export class SoloViewController {
 
         <div class="board-controls-bar">
           <div class="mode-switch" role="group" aria-label="Board input mode">
-            <button type="button" class="mode-switch-btn${this.inputMode === 'reveal' ? ' is-active' : ''}" id="solo-btn-mode-reveal" aria-pressed="${this.inputMode === 'reveal' ? 'true' : 'false'}">Reveal</button>
-            <button type="button" class="mode-switch-btn mode-flag${this.inputMode === 'flag' ? ' is-active' : ''}" id="solo-btn-mode-flag" aria-pressed="${this.inputMode === 'flag' ? 'true' : 'false'}"><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</button>
+            <button type="button" class="mode-switch-btn${this.inputMode === 'reveal' ? ' is-active' : ''}" id="solo-btn-mode-reveal" aria-label="Reveal mode" aria-pressed="${this.inputMode === 'reveal' ? 'true' : 'false'}">${MODE_ICON_MINE}<span class="mode-switch-label">Reveal</span></button>
+            <button type="button" class="mode-switch-btn mode-flag${this.inputMode === 'flag' ? ' is-active' : ''}" id="solo-btn-mode-flag" aria-label="Flag mode" aria-pressed="${this.inputMode === 'flag' ? 'true' : 'false'}">${MODE_ICON_FLAG}<span class="mode-switch-label"><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</span></button>
           </div>
           <span class="board-mode-hint mono" id="solo-board-mode-hint">${this.inputMode === 'flag' ? 'Tap: Flag · Hold: Reveal' : 'Tap: Reveal · Hold: Flag'}</span>
           <div class="spacer"></div>
@@ -766,9 +832,18 @@ export class SoloViewController {
     }
 
     root.querySelector('#btn-solo-menu')?.addEventListener('click', () => this.openMenu());
-    root.querySelector('#btn-solo-restart')?.addEventListener('click', () => {
+    root.querySelector('#btn-solo-clean-menu')?.addEventListener('click', () => this.openMenu());
+    const restartBoard = () => {
       if (!this.session) return;
       this.startRun({ mode: this.session.mode, boardConfig: this.session.boardConfig });
+    };
+    root.querySelector('#btn-solo-restart')?.addEventListener('click', restartBoard);
+    root.querySelector('#btn-solo-clean-restart')?.addEventListener('click', restartBoard);
+    root.querySelector('#btn-solo-clean-theme')?.addEventListener('click', () => {
+      this.onToggleUiTheme?.();
+    });
+    root.querySelector('#btn-solo-clean-settings')?.addEventListener('click', () => {
+      this.onOpenSettings?.();
     });
 
     const setInputMode = (nextMode: BoardInputMode) => {

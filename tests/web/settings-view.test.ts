@@ -42,11 +42,15 @@ function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']
   };
 }
 
-function makeController(sound: SoundEngine, opts?: { anim?: boolean; chord?: boolean }) {
+function makeController(
+  sound: SoundEngine,
+  opts?: { anim?: boolean; chord?: boolean; uiTheme?: 'classic' | 'clean' },
+) {
   return new SettingsViewController({
     sound,
     isAnimationsEnabled: () => opts?.anim ?? true,
     getLeftClickChord: () => opts?.chord ?? true,
+    ...(opts?.uiTheme ? { getUiTheme: () => opts.uiTheme! } : {}),
     onChangeSoundPreset: () => {},
     onChangeSoundVolume: () => {},
     onToggleAnimations: () => {},
@@ -75,6 +79,20 @@ describe('SettingsViewController', () => {
       expect(html).toContain(`data-preview="${item.key}"`);
       expect(html).toContain(`>${item.label}</button>`);
     }
+
+    expect(html).toContain('Appearance · Board Style');
+    expect(html).toContain('id="btn-settings-theme-classic"');
+    expect(html).toContain('data-settings-theme="classic"');
+    expect(html).toContain('>Classic (Default)</button>');
+    expect(html).toContain('id="btn-settings-theme-clean"');
+    expect(html).toContain('data-settings-theme="clean"');
+    expect(html).toMatch(/id="btn-settings-theme-classic"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/id="btn-settings-theme-clean"[^>]*aria-pressed="false"/);
+
+    const cleanHtml = makeController(sound, { uiTheme: 'clean' }).render(makeSnapshot());
+    expect(cleanHtml).toMatch(/id="btn-settings-theme-classic"[^>]*aria-pressed="false"/);
+    expect(cleanHtml).toMatch(/id="btn-settings-theme-clean"[^>]*aria-pressed="true"/);
+    expect(cleanHtml).toContain('unified island borders');
 
     expect(html).toContain('id="btn-settings-anim"');
     expect(html).toContain('aria-pressed="true"');

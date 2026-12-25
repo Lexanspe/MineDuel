@@ -7,10 +7,13 @@ import {
   loadLeftClickChord,
   loadSoundPreset,
   loadSoundVolume,
+  loadUiTheme,
   saveAnimationsEnabled,
   saveLeftClickChord,
   saveSoundPreset,
   saveSoundVolume,
+  saveUiTheme,
+  type UiTheme,
 } from './settings/preferences';
 import './styles.css';
 import { AuthBarController } from './views/authBar';
@@ -93,11 +96,22 @@ let errorExitTimer: ReturnType<typeof setTimeout> | null = null;
 let modalExitTimer: ReturnType<typeof setTimeout> | null = null;
 let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
+let uiTheme: UiTheme = loadUiTheme();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSettingsPatch: Partial<UserSettings> = {};
 document.documentElement.classList.toggle('no-animations', !enableAnimations);
+const applyUiThemeAttribute = (theme: UiTheme): void => {
+  if (theme === 'clean') {
+    document.documentElement.setAttribute('data-ui-theme', 'clean');
+    appShell.setAttribute('data-ui-theme', 'clean');
+  } else {
+    document.documentElement.removeAttribute('data-ui-theme');
+    appShell.removeAttribute('data-ui-theme');
+  }
+};
+applyUiThemeAttribute(uiTheme);
 const soundEngine = new SoundEngine({
   preset: loadSoundPreset(),
   volume: loadSoundVolume(),
@@ -202,6 +216,23 @@ const toggleAnimations = (): void => {
   }
 };
 
+const setUiTheme = (nextTheme: UiTheme): void => {
+  if (uiTheme === nextTheme) return;
+  uiTheme = nextTheme;
+  saveUiTheme(nextTheme);
+  applyUiThemeAttribute(nextTheme);
+
+  if (lastRenderedView === 'match') {
+    matchView.setUiTheme(nextTheme, mainSlot);
+  } else if (lastRenderedView === 'replay') {
+    replayView.setUiTheme(nextTheme, mainSlot);
+  } else if (lastRenderedView === 'solo') {
+    soloView.setUiTheme(nextTheme, mainSlot);
+  } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  }
+};
+
 const triggerMainEnter = (): void => {
   if (!enableAnimations) {
     mainSlot.classList.remove('view-enter');
@@ -228,7 +259,10 @@ const render = (): void => {
               ? 'profile'
               : 'lobby';
   appShell.classList.toggle('in-match', activeView === 'match' || (activeView === 'solo' && soloView.isPlaying()));
-  if (activeView !== 'match') appShell.classList.remove('focus-mode', 'has-result');
+  if (activeView !== 'match') appShell.classList.remove('focus-mode');
+  if (activeView !== 'match' && !(activeView === 'solo' && soloView.isPlaying())) {
+    appShell.classList.remove('has-result');
+  }
 
   // 1. Update topbar only when its state changes (never disturbs active board or queue dock).
   const topbarKey = authBar.getRenderKey(snap);
@@ -681,6 +715,7 @@ const settingsView = new SettingsViewController({
   sound: soundEngine,
   isAnimationsEnabled: () => enableAnimations,
   getLeftClickChord: () => leftClickChord,
+  getUiTheme: () => uiTheme,
   onChangeSoundPreset: (preset) => {
     saveSoundPreset(preset);
     soundEngine.setPreset(preset);
@@ -701,6 +736,7 @@ const settingsView = new SettingsViewController({
       settingsView.patch(mainSlot, client.getSnapshot());
     }
   },
+  onChangeUiTheme: (theme) => setUiTheme(theme),
   onToggleAnimations: toggleAnimations,
   onToggleLeftClickChord: () => applyLocalLeftClickChord(!leftClickChord, true),
   onToggleProfileVisibility: () => {
@@ -755,6 +791,9 @@ const lobbyView = new LobbyViewController(
   () => openSolo(),
 );
 const roomView = new RoomViewController(client, render, () => enableAnimations);
+const toggleUiTheme = (): void => {
+  setUiTheme(uiTheme === 'clean' ? 'classic' : 'clean');
+};
 const matchView = new MatchViewController(
   client,
   openReplay,
@@ -788,6 +827,10 @@ const matchView = new MatchViewController(
     }
     render();
   },
+  () => uiTheme,
+  () => openSettings(),
+  toggleUiTheme,
+  goHome,
 );
 const profileView = new ProfileViewController(
   client,
@@ -809,6 +852,9 @@ const soloView = new SoloViewController(
   render,
   () => enableAnimations,
   soundEngine,
+  () => uiTheme,
+  () => openSettings(),
+  toggleUiTheme,
 );
 const replayView = new ReplayViewController(
   client,
@@ -830,6 +876,7 @@ const replayView = new ReplayViewController(
       isSeedReplay: true,
     });
   },
+  () => uiTheme,
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {

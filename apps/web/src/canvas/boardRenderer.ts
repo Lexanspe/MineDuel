@@ -1,5 +1,5 @@
 import type { Point, PublicCellState } from '@minesweeper/protocol';
-import type { BoardInputMode } from '../settings/preferences';
+import type { BoardInputMode, UiTheme } from '../settings/preferences';
 import { BoardAnimationController, sampleMineSweepCell } from './boardAnimations';
 import {
   adjustCameraForViewportResize,
@@ -17,6 +17,51 @@ import {
   type BoardAction,
 } from './boardInput';
 import { BoardTouchController, type TouchSample } from './boardTouch';
+
+export const CLEAN_BOARD_BG = '#262522';
+
+export interface CellContourEdges {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+  innerTL: boolean;
+  innerTR: boolean;
+  innerBL: boolean;
+  innerBR: boolean;
+}
+
+/**
+ * Computes outer contour edges and concave inner corners for unified island rendering
+ * by comparing a cell against its 4 cardinal (and diagonal for concave corners) neighbors.
+ */
+export function computeCellContourEdges(
+  cells: readonly PublicCellState[],
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+): CellContourEdges {
+  const state = cells[y * width + x] ?? 'hidden';
+  const matches = (nx: number, ny: number): boolean => {
+    if (nx < 0 || ny < 0 || nx >= width || ny >= height) return false;
+    return (cells[ny * width + nx] ?? 'hidden') === state;
+  };
+  const top = !matches(x, y - 1);
+  const right = !matches(x + 1, y);
+  const bottom = !matches(x, y + 1);
+  const left = !matches(x - 1, y);
+  return {
+    top,
+    right,
+    bottom,
+    left,
+    innerTL: !top && !left && !matches(x - 1, y - 1),
+    innerTR: !top && !right && !matches(x + 1, y - 1),
+    innerBL: !bottom && !left && !matches(x - 1, y + 1),
+    innerBR: !bottom && !right && !matches(x + 1, y + 1),
+  };
+}
 
 const DIGIT_COLORS: Record<number, string> = {
   1: '#6aa6ff',
@@ -53,6 +98,7 @@ export interface BoardRendererCallbacks {
   onZoomChange?: (zoom: number) => void;
   isInputEnabled?: () => boolean;
   isAnimationsEnabled?: () => boolean;
+  getUiTheme?: () => UiTheme;
 }
 
 export class BoardRenderer {
@@ -64,6 +110,7 @@ export class BoardRenderer {
   private readonly maxWidthPx: number;
   private readonly maxHeightPx: number;
   private readonly anim: BoardAnimationController;
+  private uiTheme: UiTheme = 'classic';
 
   private cellSize = 28;
   private baseBoardW = 0;
@@ -112,11 +159,19 @@ export class BoardRenderer {
     this.maxHeightPx = options.maxHeightPx ?? 560;
     this.callbacks = options.callbacks ?? {};
     this.anim = options.anim ?? new BoardAnimationController();
+    this.uiTheme = this.callbacks.getUiTheme?.() ?? 'classic';
 
     this.anim.setEnabled(this.callbacks.isAnimationsEnabled?.() ?? true);
     this.canvas.classList.add('board-canvas');
     if (this.interactive) {
       this.bindEvents();
+    }
+  }
+
+  setUiTheme(theme: UiTheme): void {
+    this.uiTheme = theme;
+    if (this.lastData) {
+      this.render(this.lastData);
     }
   }
 
@@ -591,6 +646,7 @@ export class BoardRenderer {
     }
     this.canvas.style.cursor = enabled ? 'pointer' : 'default';
 
+    const isClean = this.uiTheme === 'clean';
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
     const availW = isNarrow
       ? this.viewportEl.clientWidth || Math.max(240, window.innerWidth - 18)
@@ -629,7 +685,8 @@ export class BoardRenderer {
       }
     }
 
-    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dprSource = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const rawDpr = Math.min(dprSource, 2);
     let renderDpr = rawDpr;
     if (this.interactive) {
       if (this.touch.isMultiTouchGesture()) {
@@ -659,6 +716,10 @@ export class BoardRenderer {
     const ctx = this.ctx;
     ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
+    if (isClean) {
+      ctx.fillStyle = CLEAN_BOARD_BG;
+      ctx.fillRect(0, 0, cssW, cssH);
+    }
 
     // Apply damped micro screen-shake without shifting layout or input hit-testing.
     if (effect.shakeX !== 0 || effect.shakeY !== 0) {
@@ -668,12 +729,17 @@ export class BoardRenderer {
 
     const mineSet = data.minesOverlay ? new Set(data.minesOverlay) : null;
     const s = baseSize;
-    const fontSize = Math.max(10, Math.round(s * 0.54));
-    ctx.font = `700 ${fontSize}px ${getComputedStyle(document.body).fontFamily}`;
+    const fontSize = isClean ? Math.max(11, Math.round(s * 0.58)) : Math.max(10, Math.round(s * 0.54));
+    const bodyFont =
+      typeof document !== 'undefined' && typeof getComputedStyle === 'function' && document.body
+        ? getComputedStyle(document.body).fontFamily
+        : 'system-ui, sans-serif';
+    ctx.font = `700 ${fontSize}px ${bodyFont}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
     const cp = this.chordPreviewCenter;
+    const edgeW = Math.max(1.5, Math.min(2.2, s * 0.08));
 
     for (let y = 0; y < data.height; y++) {
       for (let x = 0; x < data.width; x++) {
@@ -686,6 +752,27 @@ export class BoardRenderer {
         const inChordPreview =
           cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1 && state === 'hidden';
         const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
+
+        if (isClean) {
+          this.drawCleanCell({
+            ctx,
+            data,
+            x,
+            y,
+            idx,
+            px,
+            py,
+            s,
+            edgeW,
+            state,
+            cellAnim,
+            inChordPreview,
+            isHovered,
+            mineSet,
+            finish,
+          });
+          continue;
+        }
 
         if (state === 'revealed') {
           ctx.fillStyle = '#22211e';
@@ -973,6 +1060,207 @@ export class BoardRenderer {
       ctx.strokeStyle = `rgba(${rgb}, ${(0.32 * finish.frameAlpha).toFixed(3)})`;
       ctx.lineWidth = 1;
       ctx.strokeRect(3.5, 3.5, cssW - 7, cssH - 7);
+    }
+  }
+
+  private drawContourEdges(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    s: number,
+    edgeW: number,
+    edges: CellContourEdges,
+    color: string,
+  ): void {
+    ctx.fillStyle = color;
+    if (edges.top) ctx.fillRect(px, py, s, edgeW);
+    if (edges.bottom) ctx.fillRect(px, py + s - edgeW, s, edgeW);
+    if (edges.left) ctx.fillRect(px, py, edgeW, s);
+    if (edges.right) ctx.fillRect(px + s - edgeW, py, edgeW, s);
+    if (edges.innerTL) ctx.fillRect(px, py, edgeW, edgeW);
+    if (edges.innerTR) ctx.fillRect(px + s - edgeW, py, edgeW, edgeW);
+    if (edges.innerBL) ctx.fillRect(px, py + s - edgeW, edgeW, edgeW);
+    if (edges.innerBR) ctx.fillRect(px + s - edgeW, py + s - edgeW, edgeW, edgeW);
+  }
+
+  private drawCleanCell(args: {
+    ctx: CanvasRenderingContext2D;
+    data: BoardRenderData;
+    x: number;
+    y: number;
+    idx: number;
+    px: number;
+    py: number;
+    s: number;
+    edgeW: number;
+    state: PublicCellState;
+    cellAnim: ReturnType<BoardAnimationController['getCellAnim']>;
+    inChordPreview: boolean;
+    isHovered: boolean;
+    mineSet: Set<number> | null;
+    finish: ReturnType<BoardAnimationController['getRoundFinish']>;
+  }): void {
+    const { ctx, data, x, y, idx, px, py, s, edgeW, state, cellAnim, inChordPreview, isHovered, mineSet, finish } = args;
+
+    if (state === 'revealed') {
+      ctx.fillStyle = CLEAN_BOARD_BG;
+      ctx.fillRect(px, py, s, s);
+
+      if (cellAnim && cellAnim.type === 'reveal') {
+        ctx.fillStyle = `rgba(129, 182, 76, ${(0.14 * (1 - cellAnim.progress)).toFixed(3)})`;
+        ctx.fillRect(px, py, s, s);
+      }
+
+      const edges = computeCellContourEdges(data.cells, data.width, data.height, x, y);
+      this.drawContourEdges(ctx, px, py, s, edgeW, edges, '#6f6c64');
+
+      const v = data.values[idx] ?? 0;
+      if (v > 0) {
+        ctx.fillStyle = DIGIT_COLORS[v] ?? '#f0f0ed';
+        if (cellAnim && cellAnim.type === 'reveal') {
+          const scale = 0.84 + 0.16 * cellAnim.progress;
+          ctx.save();
+          ctx.globalAlpha = 0.35 + 0.65 * cellAnim.progress;
+          ctx.translate(px + s / 2, py + s / 2 + 0.5);
+          ctx.scale(scale, scale);
+          ctx.fillText(String(v), 0, 0);
+          ctx.restore();
+        } else {
+          ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
+        }
+      }
+      return;
+    }
+
+    if (state === 'flagged') {
+      ctx.fillStyle = '#3a2a28';
+      ctx.fillRect(px, py, s, s);
+
+      const edges = computeCellContourEdges(data.cells, data.width, data.height, x, y);
+      this.drawContourEdges(ctx, px, py, s, edgeW, edges, '#ca3431');
+
+      if (cellAnim && cellAnim.type === 'flag_place') {
+        const p = cellAnim.raw;
+        const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
+        ctx.save();
+        ctx.translate(px + s / 2, py + s / 2);
+        ctx.scale(scale, scale);
+        this.drawFlag(ctx, -s / 2, -s / 2, s);
+        ctx.restore();
+      } else {
+        this.drawFlag(ctx, px, py, s);
+      }
+
+      if (mineSet && !mineSet.has(idx)) {
+        const overlayAlpha = finish
+          ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+          : 1;
+        if (overlayAlpha > 0.01) {
+          const drawWrongFlag = (ox: number, oy: number) => {
+            ctx.strokeStyle = '#ca3431';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(ox + 4, oy + 4);
+            ctx.lineTo(ox + s - 4, oy + s - 4);
+            ctx.moveTo(ox + s - 4, oy + 4);
+            ctx.lineTo(ox + 4, oy + s - 4);
+            ctx.stroke();
+          };
+          if (overlayAlpha < 0.999) {
+            const scale = 0.86 + 0.14 * overlayAlpha;
+            ctx.save();
+            ctx.globalAlpha = overlayAlpha;
+            ctx.translate(px + s / 2, py + s / 2);
+            ctx.scale(scale, scale);
+            drawWrongFlag(-s / 2, -s / 2);
+            ctx.restore();
+          } else {
+            drawWrongFlag(px, py);
+          }
+        }
+      }
+      return;
+    }
+
+    if (state === 'mine_hit') {
+      ctx.fillStyle = '#4a1616';
+      ctx.fillRect(px, py, s, s);
+      ctx.strokeStyle = '#ca3431';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, s - 2, s - 2);
+
+      const drawDetonatedMarker = (ox: number, oy: number) => {
+        const cx = ox + s / 2;
+        const cy = oy + s / 2;
+        ctx.strokeStyle = '#fca5a5';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(4, s * 0.39), 0, Math.PI * 2);
+        ctx.stroke();
+      };
+
+      if (cellAnim && cellAnim.type === 'mine_hit') {
+        ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
+        ctx.fillRect(px + 2, py + 2, s - 4, s - 4);
+        const p = cellAnim.raw;
+        const scale = p < 0.35 ? 0.75 + (p / 0.35) * 0.33 : 1.08 - ((p - 0.35) / 0.65) * 0.08;
+        ctx.save();
+        ctx.translate(px + s / 2, py + s / 2);
+        ctx.scale(scale, scale);
+        drawDetonatedMarker(-s / 2, -s / 2);
+        this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
+        ctx.restore();
+      } else {
+        drawDetonatedMarker(px, py);
+        this.drawMine(ctx, px, py, s, '#fca5a5');
+      }
+      return;
+    }
+
+    // Hidden cell in clean mode: flat seamless fill with whisper-subtle interior dividers.
+    ctx.fillStyle = inChordPreview ? '#2c2a26' : isHovered ? '#3e3c37' : '#33312d';
+    ctx.fillRect(px, py, s, s);
+    if (inChordPreview) {
+      ctx.strokeStyle = '#3a3834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
+    } else {
+      ctx.fillStyle = '#292724';
+      if (x + 1 < data.width && (data.cells[y * data.width + (x + 1)] ?? 'hidden') === 'hidden') {
+        ctx.fillRect(px + s - 1, py, 1, s);
+      }
+      if (y + 1 < data.height && (data.cells[(y + 1) * data.width + x] ?? 'hidden') === 'hidden') {
+        ctx.fillRect(px, py + s - 1, s, 1);
+      }
+    }
+
+    if (cellAnim && cellAnim.type === 'flag_remove') {
+      const scale = 1 - 0.55 * cellAnim.progress;
+      ctx.save();
+      ctx.globalAlpha = 0.85 * (1 - cellAnim.progress);
+      ctx.translate(px + s / 2, py + s / 2);
+      ctx.scale(scale, scale);
+      this.drawFlag(ctx, -s / 2, -s / 2, s);
+      ctx.restore();
+    }
+
+    if (mineSet && mineSet.has(idx)) {
+      const overlayAlpha = finish
+        ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+        : 1;
+      if (overlayAlpha > 0.01) {
+        if (overlayAlpha < 0.999) {
+          const scale = 0.86 + 0.14 * overlayAlpha;
+          ctx.save();
+          ctx.globalAlpha = overlayAlpha;
+          ctx.translate(px + s / 2, py + s / 2);
+          ctx.scale(scale, scale);
+          this.drawMine(ctx, -s / 2, -s / 2, s, '#cbd5e1');
+          ctx.restore();
+        } else {
+          this.drawMine(ctx, px, py, s, '#cbd5e1');
+        }
+      }
     }
   }
 
