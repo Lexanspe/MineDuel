@@ -9,7 +9,9 @@ import type { BoardConfig, GameMode, PublicCellState, StoredReplay } from '@mine
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
+  DEFAULT_NUMBER_COLOR_MODE,
   type BoardColors,
+  type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
@@ -37,6 +39,7 @@ export class ReplayViewController {
     private readonly onReplaySeed?: (opts: { mode: GameMode; boardConfig: BoardConfig; seed: string }) => void,
     private readonly getUiTheme?: () => UiTheme,
     private readonly getBoardColors?: () => BoardColors,
+    private readonly getNumberColorMode?: () => NumberColorMode,
   ) {}
 
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
@@ -49,6 +52,13 @@ export class ReplayViewController {
   setBoardColors(colors: BoardColors, root: HTMLElement): void {
     for (const r of this.renderers) {
       r.setBoardColors(colors);
+    }
+    this.paintBoards(root);
+  }
+
+  setNumberColorMode(mode: NumberColorMode, root: HTMLElement): void {
+    for (const r of this.renderers) {
+      r.setNumberColorMode(mode);
     }
     this.paintBoards(root);
   }
@@ -131,6 +141,7 @@ export class ReplayViewController {
             isAnimationsEnabled: () => this.playing && this.isAnimationsEnabled(),
             getUiTheme: () => this.getUiTheme?.() ?? 'classic',
             getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
+            getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
           },
         });
       }
@@ -284,7 +295,7 @@ export class ReplayViewController {
                     <strong>${escapeHtml(p.username)}</strong>
                     <span class="muted mono" style="font-size:11.5px" id="replay-meta-${i}"></span>
                   </div>
-                  <div class="board-stage" style="min-height:240px;padding:10px">
+                  <div class="board-stage" style="min-height:240px">
                     <canvas id="replay-canvas-${i}"></canvas>
                   </div>
                 </div>

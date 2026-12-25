@@ -162,13 +162,15 @@ select {
   letter-spacing: 0.1em;
 }
 
-.brand:hover .brand-mark {
-  border-color: var(--accent);
-  background: var(--surface-hover);
-}
+@media (hover: hover) and (pointer: fine) {
+  .brand:hover .brand-mark {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
 
-.brand:hover .brand-title {
-  color: var(--accent);
+  .brand:hover .brand-title {
+    color: var(--accent);
+  }
 }
 
 .brand:active .brand-mark {
@@ -199,29 +201,35 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 11px;
+  gap: 7px;
+  height: 30px;
+  padding: 0 13px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 500;
+  border: 1px solid rgba(129, 182, 76, 0.35);
+  background: rgba(129, 182, 76, 0.1);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease, transform 75ms ease;
 }
 
-.topbar-feedback-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .topbar-feedback-btn:hover {
+    background: var(--accent-subtle);
+    border-color: rgba(129, 182, 76, 0.6);
+    color: #ffffff;
+  }
+
+  .topbar-feedback-btn:hover .topbar-feedback-icon {
+    color: var(--accent-hover);
+  }
 }
 
 .topbar-feedback-btn:active {
-  background: var(--surface-inset);
+  background: rgba(129, 182, 76, 0.22);
   transform: translateY(1px);
 }
 
@@ -231,7 +239,11 @@ select {
 }
 
 .topbar-feedback-icon {
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
+  color: var(--accent);
+  transition: color 100ms ease;
 }
 
 @media (max-width: 960px) and (min-width: 769px) {
@@ -328,9 +340,11 @@ select {
   text-align: center;
 }
 
-.topbar-user-btn:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .topbar-user-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
 }
 
 .topbar-user-btn.is-active {
@@ -381,6 +395,20 @@ select {
 
 .app-shell.in-match .topbar-conn-pill.online {
   color: var(--text-muted);
+}
+
+.app-shell.in-match .topbar-feedback-btn {
+  background: var(--surface);
+  border-color: rgba(129, 182, 76, 0.24);
+  color: var(--text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-shell.in-match .topbar-feedback-btn:hover {
+    background: var(--accent-subtle);
+    border-color: rgba(129, 182, 76, 0.5);
+    color: var(--text);
+  }
 }
 
 .app-shell.in-match .topbar-conn-pill.reconnecting {
@@ -474,9 +502,11 @@ select {
   transition: background 90ms ease, border-color 90ms ease, color 90ms ease, transform 75ms ease;
 }
 
-.btn:hover:not(:disabled) {
-  background: var(--surface-hover);
-  border-color: #545b68;
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: #545b68;
+  }
 }
 
 .btn:active:not(:disabled) {
@@ -495,9 +525,11 @@ select {
   color: var(--accent-fg);
 }
 
-.btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
 }
 
 .btn-primary:active:not(:disabled) {
@@ -510,15 +542,22 @@ select {
   color: var(--text);
 }
 
-.btn-mode:hover:not(:disabled),
 .btn-mode.is-queued {
   background: var(--info-subtle);
   border-color: var(--info);
   color: var(--text);
 }
 
-.btn-mode.is-queued:hover:not(:disabled) {
-  background: rgba(92, 156, 230, 0.24);
+@media (hover: hover) and (pointer: fine) {
+  .btn-mode:hover:not(:disabled) {
+    background: var(--info-subtle);
+    border-color: var(--info);
+    color: var(--text);
+  }
+
+  .btn-mode.is-queued:hover:not(:disabled) {
+    background: rgba(92, 156, 230, 0.24);
+  }
 }
 
 .btn-danger {
@@ -527,8 +566,10 @@ select {
   color: var(--loss-text);
 }
 
-.btn-danger:hover:not(:disabled) {
-  background: rgba(202, 52, 49, 0.26);
+@media (hover: hover) and (pointer: fine) {
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(202, 52, 49, 0.26);
+  }
 }
 
 .btn-success {
@@ -537,8 +578,10 @@ select {
   color: var(--win-fg);
 }
 
-.btn-success:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .btn-success:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 
 .btn-sm {
@@ -814,9 +857,11 @@ select {
   transition: background 100ms ease, color 100ms ease, transform 75ms ease;
 }
 
-.tab-btn:hover:not(.active) {
-  background: var(--surface);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .tab-btn:hover:not(.active) {
+    background: var(--surface);
+    color: var(--text);
+  }
 }
 
 .tab-btn:active {
@@ -931,10 +976,12 @@ select {
   transition: background 110ms ease, border-color 110ms ease, color 110ms ease, transform 75ms ease;
 }
 
-.room-code-copy-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .room-code-copy-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
 }
 
 .room-code-copy-btn:active {
@@ -942,11 +989,18 @@ select {
   transform: translateY(1px);
 }
 
-.room-code-copy-btn.is-copied,
-.room-code-copy-btn.is-copied:hover {
+.room-code-copy-btn.is-copied {
   border-color: var(--accent);
   background: var(--accent-subtle);
   color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .room-code-copy-btn.is-copied:hover {
+    border-color: var(--accent);
+    background: var(--accent-subtle);
+    color: var(--accent);
+  }
 }
 
 .room-code-copy-icon {
@@ -1451,9 +1505,11 @@ select {
   border-left: 1px solid var(--border-strong);
 }
 
-.mode-switch-btn:hover:not(.is-active) {
-  background: var(--surface);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .mode-switch-btn:hover:not(.is-active) {
+    background: var(--surface);
+    color: var(--text);
+  }
 }
 
 .mode-switch-btn:active {
@@ -1499,8 +1555,8 @@ select {
 
 .board-stage-frame {
   position: relative;
-  background: var(--surface-inset);
-  border: 1px solid var(--border);
+  background: transparent;
+  border: none;
   border-radius: 0;
   overflow: hidden;
   max-width: 100%;
@@ -1510,7 +1566,7 @@ select {
   position: relative;
   overflow: hidden;
   max-width: 100%;
-  background: var(--surface-inset);
+  background: transparent;
   overscroll-behavior: contain;
   touch-action: pan-y;
 }
@@ -1522,10 +1578,10 @@ select {
 .board-stage {
   position: relative;
   display: flex;
-  background: var(--surface-inset);
-  border: 1px solid var(--border);
+  background: transparent;
+  border: none;
   border-radius: 0;
-  padding: 14px;
+  padding: 0;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
   min-height: 360px;
@@ -2130,10 +2186,12 @@ select {
   padding: 0;
 }
 
-.board-outcome-dismiss:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) and (pointer: fine) {
+  .board-outcome-dismiss:hover {
+    color: var(--text);
+    border-color: var(--border-strong);
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 
 .board-outcome-banner.outcome-banner-in {
@@ -2317,8 +2375,10 @@ select {
   color: var(--win-fg);
 }
 
-.btn-success:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .btn-success:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 
 .result-card {
@@ -3205,10 +3265,21 @@ select {
   .topbar-center {
     justify-self: end;
   }
-  .topbar-feedback-btn {
+  .topbar-feedback-btn,
+  .app-shell.in-match .topbar-feedback-btn {
     height: 26px;
     padding: 0 8px;
     gap: 0;
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .topbar-feedback-btn .topbar-feedback-icon {
+    width: 13px;
+    height: 13px;
+    color: currentColor;
   }
   .topbar-feedback-label {
     display: none;
@@ -3617,9 +3688,11 @@ select {
   transition: color 100ms ease, border-color 100ms ease;
 }
 
-.player-link:hover {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .player-link:hover {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
 }
 
 .pill-btn {
@@ -3628,9 +3701,11 @@ select {
   transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
 }
 
-.pill-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .pill-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
 }
 
 #btn-open-profile.is-active,
@@ -3770,10 +3845,16 @@ select {
   transition: r 90ms ease;
 }
 
-.elo-chart-dot:hover,
 .elo-chart-dot:focus {
   r: 5;
   outline: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .elo-chart-dot:hover {
+    r: 5;
+    outline: none;
+  }
 }
 
 .elo-chart-tooltip {
@@ -3841,9 +3922,11 @@ select {
   transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
 }
 
-.filter-chip:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .filter-chip:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
 }
 
 .filter-chip.is-active {
@@ -3907,8 +3990,10 @@ select {
   transition: border-color 110ms ease, background 110ms ease;
 }
 
-.solo-entry-card:hover {
-  border-color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .solo-entry-card:hover {
+    border-color: var(--accent);
+  }
 }
 
 .solo-entry-head {
@@ -3957,10 +4042,12 @@ select {
   border-color: var(--border);
 }
 
-.solo-discard-btn:hover {
-  color: var(--danger);
-  border-color: var(--danger);
-  background: var(--danger-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .solo-discard-btn:hover {
+    color: var(--danger);
+    border-color: var(--danger);
+    background: var(--danger-subtle);
+  }
 }
 
 #solo-custom-fields.is-hidden,
@@ -4020,10 +4107,10 @@ select {
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  padding: 6px;
-  border: 1px solid var(--border);
+  padding: 0;
+  border: none;
   border-radius: var(--radius);
-  background: var(--bg);
+  background: transparent;
 }
 
 #settings-board-preview {
@@ -4146,10 +4233,12 @@ select {
   border-color: var(--border-strong);
 }
 
-.sound-preview-btn:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .sound-preview-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-subtle);
+  }
 }
 
 .sound-preview-btn:disabled {
@@ -4362,10 +4451,12 @@ select {
   transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
 }
 
-.clean-icon-btn:hover {
-  background: var(--surface);
-  color: var(--text);
-  border-color: var(--border);
+@media (hover: hover) and (pointer: fine) {
+  .clean-icon-btn:hover {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--border);
+  }
 }
 
 .clean-icon-btn.is-active {
@@ -4428,9 +4519,11 @@ select {
   transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
 }
 
-.clean-opp-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .clean-opp-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
 }
 
 .clean-opp-dot {
@@ -4634,9 +4727,11 @@ select {
   border-left: none;
 }
 
-.app-shell.in-match .mode-switch-btn:hover:not(.is-active) {
-  background: #3a3834;
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .app-shell.in-match .mode-switch-btn:hover:not(.is-active) {
+    background: #3a3834;
+    color: var(--text);
+  }
 }
 
 .app-shell.in-match .mode-switch-btn.is-active {

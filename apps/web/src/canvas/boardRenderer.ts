@@ -1,9 +1,12 @@
 import type { Point, PublicCellState } from '@minesweeper/protocol';
 import {
   loadBoardColors,
+  loadNumberColorMode,
+  loadTouchHoverHighlight,
   normalizeHexColor,
   type BoardColors,
   type BoardInputMode,
+  type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
 import { BoardAnimationController, sampleMineSweepCell } from './boardAnimations';
@@ -35,6 +38,8 @@ export const CLEAN_EDGE_TICK = '#4a4741';
 export const CLEAN_REVEALED_DIVIDER = '#363532';
 export const CLEAN_REVEALED_CONTOUR = CLEAN_ISLAND_FRAME;
 export const CLEAN_FLAGGED_CONTOUR = CLEAN_ISLAND_FRAME;
+export const TOUCH_HOVER_DELAY_MS = 65;
+export const TOUCH_HOVER_MOVE_THRESHOLD_PX = 8;
 
 export interface GridPoint {
   readonly x: number;
@@ -224,6 +229,34 @@ export function insetIslandLoop(
   return result;
 }
 
+/**
+ * Traces unified contour loops for unrevealed cells (`hidden` and `flagged` treated identically),
+ * padded by 1 clamped border cell on all four sides so outer board edges never receive an interior
+ * contour border or double-rounded cutout.
+ */
+export function tracePaddedUnrevealedLoops(
+  cells: readonly PublicCellState[],
+  width: number,
+  height: number,
+  diagonalMode: DiagonalKissMode = 'split',
+): GridPoint[][] {
+  if (width <= 0 || height <= 0) return [];
+  const pw = width + 2;
+  const ph = height + 2;
+  const padded = new Array<PublicCellState>(pw * ph);
+  for (let py = 0; py < ph; py++) {
+    const sy = Math.max(0, Math.min(height - 1, py - 1));
+    for (let px = 0; px < pw; px++) {
+      const sx = Math.max(0, Math.min(width - 1, px - 1));
+      const state = cells[sy * width + sx] ?? 'hidden';
+      padded[py * pw + px] = state === 'hidden' || state === 'flagged' ? 'hidden' : 'revealed';
+    }
+  }
+  return traceIslandLoops(padded, pw, ph, 'hidden', diagonalMode).map((loop) =>
+    loop.map((p) => ({ x: p.x - 1, y: p.y - 1 })),
+  );
+}
+
 export interface BoardRenderData {
   boardKey?: string;
   width: number;
@@ -252,6 +285,8 @@ export interface BoardRendererCallbacks {
   isAnimationsEnabled?: () => boolean;
   getUiTheme?: () => UiTheme;
   getBoardColors?: () => BoardColors;
+  getNumberColorMode?: () => NumberColorMode;
+  isTouchHoverEnabled?: () => boolean;
 }
 
 export class BoardRenderer {
@@ -266,6 +301,8 @@ export class BoardRenderer {
   private readonly anim: BoardAnimationController;
   private uiTheme: UiTheme = 'classic';
   private boardColors: BoardColors;
+  private numberColorMode: NumberColorMode = 'colored';
+  private touchHoverEnabled = true;
 
   private cellSize = 28;
   private baseBoardW = 0;
@@ -278,6 +315,11 @@ export class BoardRenderer {
   private lastData: BoardRenderData | null = null;
 
   private hoverCell: Point | null = null;
+  private touchHoverCell: Point | null = null;
+  private touchHoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private touchHoverSuppressed = false;
+  private touchPressStartX = 0;
+  private touchPressStartY = 0;
   private chordPreviewCenter: Point | null = null;
   private leftDown = false;
   private rightDown = false;
@@ -328,6 +370,8 @@ export class BoardRenderer {
           revealed: normalizeHexColor(this.callbacks.getBoardColors().revealed),
         }
       : loadBoardColors();
+    this.numberColorMode = this.callbacks.getNumberColorMode?.() ?? loadNumberColorMode();
+    this.touchHoverEnabled = this.callbacks.isTouchHoverEnabled?.() ?? loadTouchHoverHighlight();
 
     this.anim.setStyle(this.uiTheme);
     this.anim.setEnabled(this.callbacks.isAnimationsEnabled?.() ?? true);
@@ -352,6 +396,32 @@ export class BoardRenderer {
     };
     if (this.lastData) {
       this.render(this.lastData);
+    }
+  }
+
+  setNumberColorMode(mode: NumberColorMode): void {
+    this.numberColorMode = mode;
+    if (this.lastData) {
+      this.render(this.lastData);
+    }
+  }
+
+  setTouchHoverEnabled(enabled: boolean): void {
+    this.touchHoverEnabled = enabled;
+    if (!enabled) {
+      this.clearTouchHoverTimer();
+      let changed = false;
+      if (this.touchHoverCell !== null) {
+        this.touchHoverCell = null;
+        changed = true;
+      }
+      if (!this.leftDown && !this.rightDown && this.chordPreviewCenter !== null) {
+        this.chordPreviewCenter = null;
+        changed = true;
+      }
+      if (changed && this.lastData) {
+        this.render(this.lastData);
+      }
     }
   }
 
@@ -582,6 +652,13 @@ export class BoardRenderer {
     }
   }
 
+  private clearTouchHoverTimer(): void {
+    if (this.touchHoverTimer !== null) {
+      clearTimeout(this.touchHoverTimer);
+      this.touchHoverTimer = null;
+    }
+  }
+
   private bindEvents(): void {
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
@@ -628,6 +705,7 @@ export class BoardRenderer {
 
   destroy(): void {
     this.clearLongPressTimer();
+    this.clearTouchHoverTimer();
     this.clearWheelRenderTimer();
     this.cancelCameraAnimation();
     this.stopMiddlePan();
@@ -703,7 +781,10 @@ export class BoardRenderer {
 
   private clearPlayInputState(): void {
     this.clearLongPressTimer();
+    this.clearTouchHoverTimer();
     this.hoverCell = null;
+    this.touchHoverCell = null;
+    this.touchHoverSuppressed = false;
     this.chordPreviewCenter = null;
     this.leftDown = false;
     this.rightDown = false;
@@ -842,6 +923,8 @@ export class BoardRenderer {
   private onTouchStart = (ev: TouchEvent): void => {
     this.lastTouchAtMs = performance.now();
     this.cancelCameraAnimation();
+    this.hoverCell = null;
+    this.clearTouchHoverTimer();
     if (!this.lastData) {
       this.clearLongPressTimer();
       return;
@@ -858,36 +941,62 @@ export class BoardRenderer {
     if (res.cancelLongPress) this.clearLongPressTimer();
 
     if (!res.startLongPress || !res.tapCandidate || !this.isEnabled()) {
-      if (this.touch.isMultiTouchGesture()) {
+      if (this.touch.isMultiTouchGesture() || ev.touches.length >= 2) {
+        this.touchHoverSuppressed = true;
         this.touchStartCell = null;
       }
-      if (this.chordPreviewCenter !== null) {
+      if (this.touchHoverCell !== null || this.chordPreviewCenter !== null) {
+        this.touchHoverCell = null;
         this.chordPreviewCenter = null;
         this.render(this.lastData);
       }
       return;
     }
+
+    this.touchPressStartX = res.tapCandidate.clientX;
+    this.touchPressStartY = res.tapCandidate.clientY;
+    this.touchHoverSuppressed = false;
 
     const pt = this.pointFromClient(res.tapCandidate.clientX, res.tapCandidate.clientY);
     this.touchStartCell = pt;
+    if (this.touchHoverCell !== null || this.chordPreviewCenter !== null) {
+      this.touchHoverCell = null;
+      this.chordPreviewCenter = null;
+      this.render(this.lastData);
+    }
     if (!pt) {
-      if (this.chordPreviewCenter !== null) {
-        this.chordPreviewCenter = null;
-        this.render(this.lastData);
-      }
       return;
     }
 
-    const downIdx = pt.y * this.lastData.width + pt.x;
-    const downCell = this.lastData.cells[downIdx] ?? 'hidden';
-    const downVal = this.lastData.values[downIdx] ?? 0;
-    const leftChordDown = this.callbacks.isLeftClickChordEnabled?.() ?? true;
-    if (leftChordDown && downCell === 'revealed' && downVal > 0) {
-      this.chordPreviewCenter = pt;
-      this.render(this.lastData);
-    } else if (this.chordPreviewCenter !== null) {
-      this.chordPreviewCenter = null;
-      this.render(this.lastData);
+    if (this.touchHoverEnabled) {
+      this.touchHoverTimer = setTimeout(() => {
+        this.touchHoverTimer = null;
+        if (
+          !this.touchHoverEnabled ||
+          !this.isEnabled() ||
+          this.touchHoverSuppressed ||
+          this.touch.isMultiTouchGesture() ||
+          !this.touch.canFireLongPress() ||
+          !this.touchStartCell ||
+          !this.lastData
+        ) {
+          return;
+        }
+        const hoverPt = this.touchStartCell;
+        const hoverIdx = hoverPt.y * this.lastData.width + hoverPt.x;
+        const hoverState = this.lastData.cells[hoverIdx] ?? 'hidden';
+        const hoverVal = this.lastData.values[hoverIdx] ?? 0;
+        const leftChordHover = this.callbacks.isLeftClickChordEnabled?.() ?? true;
+        if (leftChordHover && hoverState === 'revealed' && hoverVal > 0) {
+          this.chordPreviewCenter = hoverPt;
+          this.touchHoverCell = null;
+          this.render(this.lastData);
+        } else if (hoverState === 'hidden') {
+          this.touchHoverCell = hoverPt;
+          this.chordPreviewCenter = null;
+          this.render(this.lastData);
+        }
+      }, TOUCH_HOVER_DELAY_MS);
     }
 
     this.longPressTimer = setTimeout(() => {
@@ -910,7 +1019,9 @@ export class BoardRenderer {
       this.touch.markLongPressFired();
 
       if (action !== 'none') {
+        this.clearTouchHoverTimer();
         this.chordPreviewCenter = null;
+        this.touchHoverCell = null;
         this.executeAction(action, cellPt.x, cellPt.y);
         try {
           navigator.vibrate?.(10);
@@ -934,11 +1045,30 @@ export class BoardRenderer {
     );
     if (res.preventDefault) ev.preventDefault();
     if (res.cancelLongPress) this.clearLongPressTimer();
-    const clearedChord =
-      this.chordPreviewCenter !== null &&
-      (res.cancelLongPress || res.cameraChanged || this.touch.isMultiTouchGesture());
-    if (clearedChord) {
-      this.chordPreviewCenter = null;
+
+    let movedPastHoverThreshold = ev.touches.length >= 2;
+    if (!movedPastHoverThreshold && ev.touches.length === 1) {
+      const t = ev.touches[0]!;
+      const dx = t.clientX - this.touchPressStartX;
+      const dy = t.clientY - this.touchPressStartY;
+      movedPastHoverThreshold =
+        dx * dx + dy * dy >= TOUCH_HOVER_MOVE_THRESHOLD_PX * TOUCH_HOVER_MOVE_THRESHOLD_PX;
+    }
+
+    const shouldSuppressHover =
+      movedPastHoverThreshold ||
+      res.cancelLongPress ||
+      res.cameraChanged ||
+      this.touch.isMultiTouchGesture();
+    let clearedHighlight = false;
+    if (shouldSuppressHover) {
+      this.touchHoverSuppressed = true;
+      this.clearTouchHoverTimer();
+      if (this.chordPreviewCenter !== null || this.touchHoverCell !== null) {
+        this.chordPreviewCenter = null;
+        this.touchHoverCell = null;
+        clearedHighlight = true;
+      }
     }
     if (res.cameraChanged) {
       this.cancelCameraAnimation();
@@ -948,16 +1078,21 @@ export class BoardRenderer {
     if (res.zoomChanged) {
       this.callbacks.onZoomChange?.(this.camera.zoom);
     }
-    if (clearedChord && this.lastData) {
+    if (clearedHighlight && this.lastData) {
       this.render(this.lastData);
     }
   };
 
   private handleTouchEndOrCancel(ev: TouchEvent, isCancel: boolean): void {
     this.lastTouchAtMs = performance.now();
+    this.clearTouchHoverTimer();
     const cellPt = this.touchStartCell;
-    const hadChordPreview = this.chordPreviewCenter !== null;
+    const hadTouchHighlight = this.chordPreviewCenter !== null || this.touchHoverCell !== null;
     this.chordPreviewCenter = null;
+    this.touchHoverCell = null;
+    if (ev.touches.length === 0 || isCancel) {
+      this.touchHoverSuppressed = false;
+    }
     const res = this.touch.onTouchEndOrCancel(
       this.toTouchSamples(ev.touches),
       this.toTouchSamples(ev.changedTouches),
@@ -980,7 +1115,7 @@ export class BoardRenderer {
       this.executeAction(action, cellPt.x, cellPt.y);
     }
 
-    if ((res.needsPostPinchRender || hadChordPreview) && this.lastData) {
+    if ((res.needsPostPinchRender || hadTouchHighlight) && this.lastData) {
       this.render(this.lastData);
     }
   }
@@ -1032,7 +1167,7 @@ export class BoardRenderer {
     this.canvas.style.cursor = this.middlePanning ? 'grabbing' : enabled ? 'pointer' : 'default';
 
     const isClean = this.uiTheme === 'clean';
-    const palette = resolveBoardPalette(this.uiTheme, this.boardColors);
+    const palette = resolveBoardPalette(this.uiTheme, this.boardColors, this.numberColorMode);
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
     const availW = isNarrow
       ? this.viewportEl.clientWidth || Math.max(240, window.innerWidth - 18)
@@ -1098,10 +1233,6 @@ export class BoardRenderer {
     const ctx = this.ctx;
     ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
-    if (isClean) {
-      ctx.fillStyle = palette.cleanBoardBg;
-      ctx.fillRect(0, 0, cssW, cssH);
-    }
 
     // Apply damped micro screen-shake without shifting layout or input hit-testing.
     if (effect.shakeX !== 0 || effect.shakeY !== 0) {
@@ -1111,7 +1242,7 @@ export class BoardRenderer {
 
     const mineSet = data.minesOverlay ? new Set(data.minesOverlay) : null;
     const s = baseSize;
-    const fontSize = isClean ? Math.max(11, Math.round(s * 0.58)) : Math.max(10, Math.round(s * 0.54));
+    const fontSize = Math.max(10, Math.round(s * 0.48));
     const bodyFont =
       typeof document !== 'undefined' && typeof getComputedStyle === 'function' && document.body
         ? getComputedStyle(document.body).fontFamily
@@ -1121,7 +1252,7 @@ export class BoardRenderer {
     ctx.textBaseline = 'middle';
 
     const cp = this.chordPreviewCenter;
-    const edgeW = Math.max(1.6, Math.min(2.4, s * 0.085));
+    const activeHover = this.hoverCell ?? this.touchHoverCell;
 
     if (isClean) {
       this.renderCleanBoard({
@@ -1131,10 +1262,10 @@ export class BoardRenderer {
         s,
         cssW,
         cssH,
-        edgeW,
         enabled,
         nowMs,
         cp,
+        activeHover,
         mineSet,
         finish,
       });
@@ -1149,7 +1280,7 @@ export class BoardRenderer {
 
           const inChordPreview =
             cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1 && state === 'hidden';
-          const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
+          const isHovered = enabled && activeHover?.x === x && activeHover?.y === y;
 
         if (state === 'revealed') {
           if (cellAnim && cellAnim.type === 'reveal' && cellAnim.waiting) {
@@ -1518,59 +1649,6 @@ export class BoardRenderer {
     }
   }
 
-  private drawCleanIsland(args: {
-    ctx: CanvasRenderingContext2D;
-    data: BoardRenderData;
-    targetState: PublicCellState;
-    fillColor: string;
-    frameColor: string;
-    s: number;
-    frameW: number;
-    rOuter: number;
-    rConcaveOuter: number;
-  }): void {
-    const {
-      ctx,
-      data,
-      targetState,
-      fillColor,
-      frameColor,
-      s,
-      frameW,
-      rOuter,
-      rConcaveOuter,
-    } = args;
-
-    const outerLoops = traceIslandLoops(data.cells, data.width, data.height, targetState, 'merge');
-    if (outerLoops.length === 0) return;
-    const outerPixelLoops = outerLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
-
-    // Step A: Solid outer frame fill so the outer AA perimeter is pure frame color.
-    this.traceRoundedPolygonPath(ctx, outerPixelLoops, rOuter, rConcaveOuter);
-    ctx.fillStyle = frameColor;
-    ctx.fill('evenodd');
-
-    // Step B: Slightly overlapping inner island fill (underlaps the frame stroke with zero corner gaps).
-    const innerInset = Math.max(0.75, frameW - 0.65);
-    const rInnerConvex = Math.max(0.5, rOuter - innerInset);
-    const rInnerConcave = rConcaveOuter + innerInset;
-    const innerLoops = traceIslandLoops(data.cells, data.width, data.height, targetState, 'split');
-    const innerPixelLoops = innerLoops.map((loop) => insetIslandLoop(loop, s, innerInset));
-    this.traceRoundedPolygonPath(ctx, innerPixelLoops, rInnerConvex, rInnerConcave);
-    ctx.fillStyle = fillColor;
-    ctx.fill('evenodd');
-
-    // Step C: Clipped inner frame stroke over the seam eliminates any curved-corner gap or bleed.
-    ctx.save();
-    this.traceRoundedPolygonPath(ctx, outerPixelLoops, rOuter, rConcaveOuter);
-    ctx.clip('evenodd');
-    ctx.strokeStyle = frameColor;
-    ctx.lineWidth = frameW * 2;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
-    ctx.restore();
-  }
-
   private renderCleanBoard(args: {
     ctx: CanvasRenderingContext2D;
     data: BoardRenderData;
@@ -1578,14 +1656,14 @@ export class BoardRenderer {
     s: number;
     cssW: number;
     cssH: number;
-    edgeW: number;
     enabled: boolean;
     nowMs: number;
     cp: Point | null;
+    activeHover: Point | null;
     mineSet: Set<number> | null;
     finish: ReturnType<BoardAnimationController['getRoundFinish']>;
   }): void {
-    const { ctx, data, palette, s, cssW, cssH, enabled, nowMs, cp, mineSet, finish } = args;
+    const { ctx, data, palette, s, cssW, cssH, enabled, nowMs, cp, activeHover, mineSet, finish } = args;
     const radius = Math.max(3, Math.min(6, s * 0.22));
     const frameW = Math.max(1.5, Math.min(2.6, s * 0.085));
     const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
@@ -1596,89 +1674,9 @@ export class BoardRenderer {
     this.drawRoundedRectPath(ctx, 0, 0, cssW, cssH, rOuter);
     ctx.clip();
 
-    // Layer 1: Inset unrevealed backing slab prevents any hidden-color bleed around revealed/flagged outer corners.
-    ctx.fillStyle = palette.cleanHiddenBg;
-    this.drawRoundedRectPath(
-      ctx,
-      0.75,
-      0.75,
-      Math.max(0, cssW - 1.5),
-      Math.max(0, cssH - 1.5),
-      Math.max(0, rOuter - 0.75),
-    );
-    ctx.fill();
-
-    // Full-edge fills for hidden cells plus hover / chord preview highlights and unflag/mine overlays.
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
-        const idx = y * data.width + x;
-        const state = data.cells[idx] ?? 'hidden';
-        if (state !== 'hidden') continue;
-        const px = x * s;
-        const py = y * s;
-        ctx.fillStyle = palette.cleanHiddenBg;
-        ctx.fillRect(px, py, s, s);
-        const inChordPreview = cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1;
-        const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
-
-        if (inChordPreview) {
-          ctx.fillStyle = palette.cleanChordBg;
-          this.drawRoundedRectPath(ctx, px + 1, py + 1, s - 2, s - 2, Math.max(2, radius * 0.7));
-          ctx.fill();
-        } else if (isHovered) {
-          ctx.fillStyle = palette.cleanHiddenHover;
-          this.drawRoundedRectPath(ctx, px + 0.5, py + 0.5, s - 1, s - 1, Math.max(2, radius * 0.7));
-          ctx.fill();
-        }
-
-        const cellAnim = this.anim.getCellAnim(idx, nowMs);
-        if (cellAnim && cellAnim.type === 'flag_remove') {
-          const tileScale = 1 - 0.44 * cellAnim.progress;
-          const alpha = 0.9 * (1 - cellAnim.progress);
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          ctx.translate(px + s / 2, py + s / 2);
-          ctx.scale(tileScale, tileScale);
-          ctx.fillStyle = palette.cleanFlaggedBg;
-          this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
-          ctx.fill();
-          this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
-          ctx.restore();
-        }
-
-        if (mineSet && mineSet.has(idx)) {
-          const overlayAlpha = finish
-            ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
-            : 1;
-          if (overlayAlpha > 0.01) {
-            if (overlayAlpha < 0.999) {
-              const scale = 0.86 + 0.14 * overlayAlpha;
-              ctx.save();
-              ctx.globalAlpha = overlayAlpha;
-              ctx.translate(px + s / 2, py + s / 2);
-              ctx.scale(scale, scale);
-              this.drawMine(ctx, -s / 2, -s / 2, s, palette.unrevealedMineColor);
-              ctx.restore();
-            } else {
-              this.drawMine(ctx, px, py, s, palette.unrevealedMineColor);
-            }
-          }
-        }
-      }
-    }
-
-    // Layer 2: Merged revealed islands with gap-free overlapping frame and concave/convex fillets.
-    this.drawCleanIsland({
-      ctx,
-      data,
-      targetState: 'revealed',
-      fillColor: palette.cleanRevealedBg,
-      frameColor: palette.cleanIslandFrame,
-      s,
-      frameW,
-      rOuter,
-      rConcaveOuter,
-    });
+    // Layer 1: Revealed base surface (blends seamlessly to edges with zero dark outer frame).
+    ctx.fillStyle = palette.cleanRevealedBg;
+    ctx.fillRect(0, 0, cssW, cssH);
 
     // Subtle, short, low-contrast centered tick marks strictly between adjacent revealed cells.
     const tickInset = s * 0.36;
@@ -1771,97 +1769,126 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 3: Completely flat, borderless, tickless flagged islands.
-    const flagLoops = traceIslandLoops(data.cells, data.width, data.height, 'flagged', 'merge');
-    if (flagLoops.length > 0) {
-      const flagPixelLoops = flagLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
-      this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
-      ctx.fillStyle = palette.cleanFlaggedBg;
+    // Layer 2: Unified unrevealed region (treats hidden and flagged identically so contour & fills flow without gaps).
+    const unrevLoops = tracePaddedUnrevealedLoops(data.cells, data.width, data.height, 'split');
+    if (unrevLoops.length > 0) {
+      const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
+      ctx.fillStyle = palette.cleanHiddenBg;
       ctx.fill('evenodd');
-    }
 
-    // Single-color flat flag silhouettes, pop-in transitions, and post-round wrong-flag markers.
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
-        const idx = y * data.width + x;
-        if ((data.cells[idx] ?? 'hidden') !== 'flagged') continue;
-        const px = x * s;
-        const py = y * s;
-        const cellAnim = this.anim.getCellAnim(idx, nowMs);
+      ctx.save();
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
+      ctx.clip('evenodd');
 
-        if (cellAnim && cellAnim.type === 'flag_place') {
-          const p = cellAnim.raw;
-          const maskAlpha = Math.max(0, 1 - p / 0.55);
-          if (maskAlpha > 0.01) {
-            ctx.save();
-            ctx.globalAlpha = maskAlpha;
-            ctx.fillStyle = palette.cleanHiddenBg;
-            ctx.fillRect(px, py, s, s);
-            ctx.restore();
-          }
+      for (let y = 0; y < data.height; y++) {
+        for (let x = 0; x < data.width; x++) {
+          const idx = y * data.width + x;
+          const state = data.cells[idx] ?? 'hidden';
+          if (state !== 'hidden' && state !== 'flagged') continue;
+          const px = x * s;
+          const py = y * s;
+          const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
-          const tileScale =
-            p < 0.6
-              ? 0.62 + this.easeOutCubicLocal(p / 0.6) * 0.44
-              : 1.06 - ((p - 0.6) / 0.4) * 0.06;
-          const flagScale =
-            p < 0.55
-              ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
-              : 1.1 - ((p - 0.55) / 0.45) * 0.1;
-          const tileOverlayAlpha = p <= 0.55 ? 1 : Math.max(0, 1 - (p - 0.55) / 0.45);
+          if (state === 'hidden') {
+            const inChordPreview = cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1;
+            const isHovered = enabled && activeHover?.x === x && activeHover?.y === y;
+            if (inChordPreview) {
+              ctx.fillStyle = palette.cleanChordBg;
+              ctx.fillRect(px, py, s, s);
+            } else if (isHovered) {
+              ctx.fillStyle = palette.cleanHiddenHover;
+              ctx.fillRect(px, py, s, s);
+            }
 
-          if (tileOverlayAlpha > 0.01) {
-            ctx.save();
-            ctx.globalAlpha = tileOverlayAlpha;
-            ctx.translate(px + s / 2, py + s / 2);
-            ctx.scale(tileScale, tileScale);
-            ctx.fillStyle = palette.cleanFlaggedBg;
-            this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
-            ctx.fill();
-            ctx.restore();
-          }
-
-          ctx.save();
-          ctx.translate(px + s / 2, py + s / 2);
-          ctx.scale(flagScale, flagScale);
-          this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
-          ctx.restore();
-        } else {
-          this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
-        }
-
-        if (mineSet && !mineSet.has(idx)) {
-          const overlayAlpha = finish
-            ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
-            : 1;
-          if (overlayAlpha > 0.01) {
-            const drawWrongFlag = (ox: number, oy: number) => {
-              ctx.strokeStyle = '#ca3431';
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              ctx.moveTo(ox + 4, oy + 4);
-              ctx.lineTo(ox + s - 4, oy + s - 4);
-              ctx.moveTo(ox + s - 4, oy + 4);
-              ctx.lineTo(ox + 4, oy + s - 4);
-              ctx.stroke();
-            };
-            if (overlayAlpha < 0.999) {
-              const scale = 0.86 + 0.14 * overlayAlpha;
+            if (cellAnim && cellAnim.type === 'flag_remove') {
+              const iconScale = 1 - 0.44 * cellAnim.progress;
+              const alpha = 0.9 * (1 - cellAnim.progress);
               ctx.save();
-              ctx.globalAlpha = overlayAlpha;
+              ctx.globalAlpha = alpha;
               ctx.translate(px + s / 2, py + s / 2);
-              ctx.scale(scale, scale);
-              drawWrongFlag(-s / 2, -s / 2);
+              ctx.scale(iconScale, iconScale);
+              this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
+              ctx.restore();
+            }
+
+            if (mineSet && mineSet.has(idx)) {
+              const overlayAlpha = finish
+                ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+                : 1;
+              if (overlayAlpha > 0.01) {
+                if (overlayAlpha < 0.999) {
+                  const scale = 0.86 + 0.14 * overlayAlpha;
+                  ctx.save();
+                  ctx.globalAlpha = overlayAlpha;
+                  ctx.translate(px + s / 2, py + s / 2);
+                  ctx.scale(scale, scale);
+                  this.drawMine(ctx, -s / 2, -s / 2, s, palette.unrevealedMineColor);
+                  ctx.restore();
+                } else {
+                  this.drawMine(ctx, px, py, s, palette.unrevealedMineColor);
+                }
+              }
+            }
+          } else {
+            // Flagged cell shares the unified unrevealed surface with zero isolated box or border.
+            if (cellAnim && cellAnim.type === 'flag_place') {
+              const p = cellAnim.raw;
+              const flagScale =
+                p < 0.55
+                  ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
+                  : 1.1 - ((p - 0.55) / 0.45) * 0.1;
+              ctx.save();
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(flagScale, flagScale);
+              this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
               ctx.restore();
             } else {
-              drawWrongFlag(px, py);
+              this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
+            }
+
+            if (mineSet && !mineSet.has(idx)) {
+              const overlayAlpha = finish
+                ? sampleMineSweepCell(finish.mineSweepProgress, x, y, data.width, data.height)
+                : 1;
+              if (overlayAlpha > 0.01) {
+                const drawWrongFlag = (ox: number, oy: number) => {
+                  ctx.strokeStyle = '#ca3431';
+                  ctx.lineWidth = 2;
+                  ctx.beginPath();
+                  ctx.moveTo(ox + 4, oy + 4);
+                  ctx.lineTo(ox + s - 4, oy + s - 4);
+                  ctx.moveTo(ox + s - 4, oy + 4);
+                  ctx.lineTo(ox + 4, oy + s - 4);
+                  ctx.stroke();
+                };
+                if (overlayAlpha < 0.999) {
+                  const scale = 0.86 + 0.14 * overlayAlpha;
+                  ctx.save();
+                  ctx.globalAlpha = overlayAlpha;
+                  ctx.translate(px + s / 2, py + s / 2);
+                  ctx.scale(scale, scale);
+                  drawWrongFlag(-s / 2, -s / 2);
+                  ctx.restore();
+                } else {
+                  drawWrongFlag(px, py);
+                }
+              }
             }
           }
         }
       }
+
+      // Interior contour border strictly between unrevealed (hidden|flagged) and revealed cells.
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
+      ctx.strokeStyle = palette.cleanIslandFrame;
+      ctx.lineWidth = frameW * 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
     }
 
-    // Layer 4: Detonated mine_hit cells.
+    // Layer 3: Detonated mine_hit cells.
     for (let y = 0; y < data.height; y++) {
       for (let x = 0; x < data.width; x++) {
         const idx = y * data.width + x;

@@ -10,26 +10,33 @@ import {
 } from '../../apps/web/src/canvas/boardColors';
 import {
   BoardRenderer,
-  CLEAN_BOARD_BG,
-  CLEAN_FLAGGED_BG,
   CLEAN_FLAGGED_CONTOUR,
   CLEAN_HIDDEN_BG,
   CLEAN_ISLAND_FRAME,
   CLEAN_REVEALED_BG,
   CLEAN_REVEALED_CONTOUR,
   CLEAN_REVEALED_DIVIDER,
+  TOUCH_HOVER_DELAY_MS,
   computeCellContourEdges,
   insetIslandLoop,
   traceIslandLoops,
+  tracePaddedUnrevealedLoops,
 } from '../../apps/web/src/canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
+  DEFAULT_NUMBER_COLOR_MODE,
+  DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   DEFAULT_UI_THEME,
+  isNumberColorMode,
   isUiTheme,
   loadBoardColors,
+  loadNumberColorMode,
+  loadTouchHoverHighlight,
   loadUiTheme,
   normalizeHexColor,
   saveBoardColors,
+  saveNumberColorMode,
+  saveTouchHoverHighlight,
   saveUiTheme,
 } from '../../apps/web/src/settings/preferences';
 import { SoloRunStore } from '../../apps/web/src/solo/soloStorage';
@@ -58,7 +65,7 @@ function createMockCanvas() {
   const fills: Array<{ style: string; x: number; y: number; w: number; h: number }> = [];
   const pathFills: Array<{ style: string; rule?: string; arcTos: ArcToCall[]; closeCount: number }> = [];
   const pathStrokes: Array<{ style: string; lineWidth: number; lineCap: string; moveCount: number }> = [];
-  const texts: Array<{ text: string; x: number; y: number; style: string }> = [];
+  const texts: Array<{ text: string; x: number; y: number; style: string; font: string }> = [];
   const arcTos: ArcToCall[] = [];
   let currentArcTos: ArcToCall[] = [];
   let currentCloseCount = 0;
@@ -93,7 +100,7 @@ function createMockCanvas() {
     }),
     strokeRect: vi.fn(),
     fillText: vi.fn((text: string, x: number, y: number) => {
-      texts.push({ text, x, y, style: fillStyle });
+      texts.push({ text, x, y, style: fillStyle, font: ctx.font });
     }),
     save: vi.fn(),
     restore: vi.fn(),
@@ -431,7 +438,46 @@ describe('Clean UI & board theme', () => {
     expect(holeInset).toContainEqual({ x: s - inset, y: s * 2 + inset });
   });
 
-  it('renders seamless no-grid slab, gap-free revealed islands, revealed-only dividers, flat borderless flags, and single-color flag icon in Clean mode', () => {
+  it('traces padded unified unrevealed loops merging hidden and flagged seamlessly with no outer frame edges', () => {
+    // 3x3 board with revealed corner (0,0), flagged (0,1), and hidden cells everywhere else.
+    const cells: PublicCellState[] = [
+      'revealed', 'hidden', 'hidden',
+      'flagged', 'hidden', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const loops = tracePaddedUnrevealedLoops(cells, 3, 3, 'split');
+    expect(loops).toHaveLength(1);
+    const loop = loops[0]!;
+    // All board outer edges are padded out to -1 / 4 (strictly outside [0..3, 0..3]).
+    expect(loop.some((p) => p.x === -1)).toBe(true);
+    expect(loop.some((p) => p.x === 4)).toBe(true);
+    expect(loop.some((p) => p.y === -1)).toBe(true);
+    expect(loop.some((p) => p.y === 4)).toBe(true);
+    // Flagged cell (0,1) merges seamlessly with hidden cells: only the revealed (0,0) pocket corner (1,1) cuts in.
+    expect(loop).toContainEqual({ x: 1, y: 1 });
+    expect(loop).toContainEqual({ x: 1, y: -1 });
+    expect(loop).toContainEqual({ x: -1, y: 1 });
+
+    // All-unrevealed/flagged board produces a single outer padded rectangle with zero interior cuts.
+    const allHiddenOrFlagged: PublicCellState[] = [
+      'hidden', 'flagged',
+      'flagged', 'hidden',
+    ];
+    const fullLoops = tracePaddedUnrevealedLoops(allHiddenOrFlagged, 2, 2, 'split');
+    expect(fullLoops).toHaveLength(1);
+    expect(fullLoops[0]).toEqual([
+      { x: -1, y: -1 },
+      { x: 3, y: -1 },
+      { x: 3, y: 3 },
+      { x: -1, y: 3 },
+    ]);
+
+    // All-revealed board produces zero unrevealed loops.
+    const allRevealed: PublicCellState[] = ['revealed', 'revealed', 'revealed', 'revealed'];
+    expect(tracePaddedUnrevealedLoops(allRevealed, 2, 2, 'split')).toHaveLength(0);
+  });
+
+  it('renders transparent outer corners, unified hidden+flagged contour, revealed-only dividers, reduced digits, and single-color flag icon in Clean mode', () => {
     const { canvas, fills, pathFills, pathStrokes, texts } = createMockCanvas();
     const renderer = new BoardRenderer(canvas, {
       interactive: false,
@@ -448,7 +494,7 @@ describe('Clean UI & board theme', () => {
     ];
     const values = new Int8Array([1, 2, -1, -1, -1, -1, -1, -1, -1]);
 
-    // Initial render: seamless #262522 backdrop + single flat #35332f slab, zero grid lines.
+    // Initial render: transparent outer corners (no opaque CLEAN_BOARD_BG slab), unified CLEAN_HIDDEN_BG fill, zero grid lines.
     renderer.render({
       boardKey: 'clean-island-test',
       width: 3,
@@ -457,11 +503,11 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 1000,
     });
-    expect(fills[0]?.style).toBe(CLEAN_BOARD_BG);
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(true);
+    expect(fills[0]?.style).toBe(CLEAN_REVEALED_BG);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toBe(true);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // zero unrevealed grid lines
 
-    // Reveal two adjacent cells + flag one cell => animations active, revealed frame + clipped stroke + interior divider, flat borderless flag with single-color silhouette (no red).
+    // Reveal two adjacent cells + flag one cell => animations active, single unified unrevealed+flagged contour & stroke, interior revealed divider, single-color flag icon (no isolated flag box or red).
     fills.length = 0;
     pathFills.length = 0;
     pathStrokes.length = 0;
@@ -483,11 +529,10 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1060)).toBe(true);
     expect(CLEAN_REVEALED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
     expect(CLEAN_FLAGGED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
-    // Only the revealed island gets a frame fill & clipped frame stroke; flagged island is completely borderless.
-    expect(pathFills.filter((f) => f.style === CLEAN_ISLAND_FRAME && f.rule === 'evenodd')).toHaveLength(1);
+    // Unified hidden+flagged region gets one fill and one clipped interior contour stroke (zero isolated #54514b flag island).
+    expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(1);
-    expect(pathFills.some((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toBe(true);
-    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
+    expect(pathFills.some((f) => f.style === '#54514b')).toBe(false);
     // Single-color flat flag icon (zero red #ca3431 in Clean mode).
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
     // Exactly 1 subtle interior divider tick between the 2 adjacent revealed cells (zero ticks on outer/flagged edges).
@@ -497,7 +542,7 @@ describe('Clean UI & board theme', () => {
     expect(dividerStrokes[0]?.moveCount).toBe(1);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // still zero hidden grid lines
 
-    // After animations settle, digits render crisp & centered with no active animations.
+    // After animations settle, digits render crisp, centered, and at reduced font size (0.48 * cellSize).
     texts.length = 0;
     renderer.render({
       boardKey: 'clean-island-test',
@@ -507,10 +552,13 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 1400,
     });
+    const s = canvas.width / 3;
+    const expectedFontPx = Math.max(10, Math.round(s * 0.48));
     expect(renderer.hasActiveAnimations(1400)).toBe(false);
     expect(texts.map((t) => t.text)).toEqual(['1', '2']);
+    expect(texts[0]?.font).toContain(`${expectedFontPx}px`);
 
-    // Diagonal flagged cells (TL+BR) => single 8-corner flat borderless fill, ZERO frame fills, ZERO ticks.
+    // Flagged cells (even diagonal TL+BR) merge into the unified hidden+flagged contour with ZERO separate flag box or dividers.
     pathFills.length = 0;
     pathStrokes.length = 0;
     const diagBoard: PublicCellState[] = [
@@ -526,17 +574,12 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 2000,
     });
-    const s = canvas.width / 3;
-    expect(pathFills.filter((f) => f.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
-    const diagFlagFill = pathFills.find((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
-    expect(diagFlagFill).toBeDefined();
-    expect(diagFlagFill!.closeCount).toBe(1);
-    expect(diagFlagFill!.arcTos).toHaveLength(8);
-    expect(diagFlagFill!.arcTos.filter((a) => a.x1 === s && a.y1 === s)).toHaveLength(2);
+    expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
+    expect(pathFills.some((f) => f.style === '#54514b')).toBe(false);
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
 
-    // L-shape of 3 revealed cells => gap-free frame+fill with convex and concave radii and 2 interior dividers.
+    // L-shape of 3 revealed cells => unified unrevealed contour cuts cleanly around the L with 2 interior revealed dividers.
     pathFills.length = 0;
     pathStrokes.length = 0;
     const lBoard: PublicCellState[] = [
@@ -552,40 +595,11 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 2000,
     });
-    const lFrame = pathFills.find((f) => f.style === CLEAN_ISLAND_FRAME && f.rule === 'evenodd');
-    const lInner = pathFills.find((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd');
-    expect(lFrame?.arcTos).toHaveLength(6);
-    expect(lInner?.arcTos).toHaveLength(6);
-    const lFrameRadii = [...new Set(lFrame!.arcTos.map((a) => a.r))];
-    const lInnerRadii = [...new Set(lInner!.arcTos.map((a) => a.r))];
-    expect(lFrameRadii).toHaveLength(2);
-    expect(lInnerRadii).toHaveLength(2);
-    expect(Math.max(...lInnerRadii)).toBeGreaterThan(Math.min(...lInnerRadii));
+    expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(1);
     const lDividers = pathStrokes.find((st) => st.style === CLEAN_REVEALED_DIVIDER);
     expect(lDividers?.lineCap).toBe('round');
     expect(lDividers?.moveCount).toBe(2);
-
-    // 2x2 flag block => 1 flat borderless loop (4 corners), zero frame, zero dividers.
-    pathFills.length = 0;
-    pathStrokes.length = 0;
-    const blockBoard: PublicCellState[] = [
-      'flagged', 'flagged', 'hidden',
-      'flagged', 'flagged', 'hidden',
-      'hidden', 'hidden', 'hidden',
-    ];
-    renderer.render({
-      boardKey: 'clean-block-test',
-      width: 3,
-      height: 3,
-      cells: blockBoard,
-      values,
-      nowMs: 2000,
-    });
-    expect(pathFills.filter((f) => f.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
-    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
-    const blockInner = pathFills.find((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
-    expect(blockInner?.closeCount).toBe(1);
-    expect(blockInner?.arcTos).toHaveLength(4);
 
     // Classic mode preserves original tiled cell rendering and two-tone red flag.
     fills.length = 0;
@@ -609,8 +623,7 @@ describe('Clean UI & board theme', () => {
     });
 
     expect(fills[0]?.style).toBe('#22211e');
-    expect(pathFills.some((f) => f.style === CLEAN_REVEALED_BG)).toBe(false);
-    expect(pathFills.some((f) => f.style === CLEAN_ISLAND_FRAME)).toBe(false);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toBe(false);
     expect(pathStrokes.some((st) => st.style === CLEAN_REVEALED_DIVIDER)).toBe(false);
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(true); // classic keeps red flag
     expect(texts.map((t) => t.text)).toEqual(['1', '2']);
@@ -619,8 +632,8 @@ describe('Clean UI & board theme', () => {
     fills.length = 0;
     pathFills.length = 0;
     classicRenderer.setUiTheme('clean');
-    expect(fills[0]?.style).toBe(CLEAN_BOARD_BG);
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(true);
+    expect(fills[0]?.style).toBe(CLEAN_REVEALED_BG);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toBe(true);
   });
 
   it('renders shared minimal play headers and live quick theme toggle state in Match and Solo views', () => {
@@ -693,7 +706,7 @@ describe('Clean UI & board theme', () => {
     expect(soloHtml).toContain('data-postgame-preset="intermediate"');
   });
 
-  it('triggers and clears mobile touch chord-preview highlight in both classic and clean modes', () => {
+  it('triggers pan-aware delayed mobile touch hover and chord-preview highlight in both classic and clean modes', () => {
     vi.useFakeTimers();
     try {
       const makeEventTarget = () => {
@@ -724,7 +737,7 @@ describe('Clean UI & board theme', () => {
       });
 
       for (const theme of ['classic', 'clean'] as const) {
-        const { canvas, fills, pathFills } = createMockCanvas();
+        const { canvas, fills } = createMockCanvas();
         const viewport = makeEventTarget();
         const canvasTarget = makeEventTarget();
         Object.assign(viewport, {
@@ -746,6 +759,7 @@ describe('Clean UI & board theme', () => {
             isInputEnabled: () => true,
             isLeftClickChordEnabled: () => true,
             getUiTheme: () => theme,
+            isTouchHoverEnabled: () => true,
           },
         });
         const cells: PublicCellState[] = [
@@ -757,65 +771,164 @@ describe('Clean UI & board theme', () => {
         renderer.render({ boardKey: `touch-chord-${theme}`, width: 3, height: 3, cells, values, nowMs: 0 });
 
         const chordColor = theme === 'clean' ? '#2c2a26' : '#292724';
-        const hasChordFill = () =>
-          theme === 'clean'
-            ? pathFills.some((f) => f.style === chordColor)
-            : fills.some((f) => f.style === chordColor);
+        const hoverColor = theme === 'clean' ? '#3e3c37' : '#413e3a';
+        const hasChordFill = () => fills.some((f) => f.style === chordColor);
+        const hasHoverFill = () => fills.some((f) => f.style === hoverColor);
 
-        // Press revealed number (1,1) => chord preview activates immediately.
+        // Press revealed number (1,1): NEVER activates synchronously on touchstart.
         fills.length = 0;
-        pathFills.length = 0;
         viewport.dispatch('touchstart', {
           touches: [{ identifier: 1, clientX: 51, clientY: 51 }],
           preventDefault: vi.fn(),
         });
+        expect(hasChordFill()).toBe(false);
+
+        // After TOUCH_HOVER_DELAY_MS while stationary (< 8px), chord preview activates.
+        fills.length = 0;
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
+        expect(hasChordFill()).toBe(true);
+
+        // Holding steady past long-press threshold (210ms) keeps chord preview active without flickering.
+        fills.length = 0;
+        vi.advanceTimersByTime(250);
+        // No clearing occurred; trigger a render to inspect active state.
+        renderer.render({ boardKey: `touch-chord-${theme}`, width: 3, height: 3, cells, values, nowMs: 320 });
         expect(hasChordFill()).toBe(true);
 
         // Release clears chord preview.
         fills.length = 0;
-        pathFills.length = 0;
         viewport.dispatch('touchend', {
           touches: [],
           changedTouches: [{ identifier: 1, clientX: 51, clientY: 51 }],
         });
         expect(hasChordFill()).toBe(false);
 
-        // Press again, then drag/pan clears chord preview.
+        // Press hidden cell (0,0) and stay stationary => hover highlight activates after delay.
         viewport.dispatch('touchstart', {
-          touches: [{ identifier: 2, clientX: 51, clientY: 51 }],
+          touches: [{ identifier: 2, clientX: 15, clientY: 15 }],
           preventDefault: vi.fn(),
         });
         fills.length = 0;
-        pathFills.length = 0;
+        expect(hasHoverFill()).toBe(false);
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
+        expect(hasHoverFill()).toBe(true);
+
+        // Move >= 8px => cancels hover immediately and suppresses it until touchend.
+        fills.length = 0;
         viewport.dispatch('touchmove', {
-          touches: [{ identifier: 2, clientX: 81, clientY: 51 }],
+          touches: [{ identifier: 2, clientX: 25, clientY: 15 }],
           preventDefault: vi.fn(),
         });
-        expect(hasChordFill()).toBe(false);
+        expect(hasHoverFill()).toBe(false);
+        viewport.dispatch('touchend', {
+          touches: [],
+          changedTouches: [{ identifier: 2, clientX: 25, clientY: 15 }],
+        });
 
-        // Press again, then 2-finger pinch clears chord preview.
+        // Moving >= 8px BEFORE delay cancels pending timer so highlight never appears.
         viewport.dispatch('touchstart', {
           touches: [{ identifier: 3, clientX: 51, clientY: 51 }],
           preventDefault: vi.fn(),
         });
+        viewport.dispatch('touchmove', {
+          touches: [{ identifier: 3, clientX: 60, clientY: 51 }],
+          preventDefault: vi.fn(),
+        });
         fills.length = 0;
-        pathFills.length = 0;
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS + 50);
+        expect(hasChordFill()).toBe(false);
+        viewport.dispatch('touchend', {
+          touches: [],
+          changedTouches: [{ identifier: 3, clientX: 60, clientY: 51 }],
+        });
+
+        // Multi-finger pinch suppresses chord preview immediately.
+        viewport.dispatch('touchstart', {
+          touches: [{ identifier: 4, clientX: 51, clientY: 51 }],
+          preventDefault: vi.fn(),
+        });
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS);
+        fills.length = 0;
         viewport.dispatch('touchstart', {
           touches: [
-            { identifier: 3, clientX: 51, clientY: 51 },
-            { identifier: 4, clientX: 90, clientY: 90 },
+            { identifier: 4, clientX: 51, clientY: 51 },
+            { identifier: 5, clientX: 90, clientY: 90 },
           ],
           preventDefault: vi.fn(),
         });
         expect(hasChordFill()).toBe(false);
-
-        // Touch cancel clears chord preview cleanly.
         viewport.dispatch('touchcancel', { touches: [], changedTouches: [] });
+
+        // Disabling touch hover prevents highlights entirely.
+        renderer.setTouchHoverEnabled(false);
+        viewport.dispatch('touchstart', {
+          touches: [{ identifier: 6, clientX: 51, clientY: 51 }],
+          preventDefault: vi.fn(),
+        });
+        fills.length = 0;
+        vi.advanceTimersByTime(TOUCH_HOVER_DELAY_MS + 50);
+        expect(hasChordFill()).toBe(false);
+        viewport.dispatch('touchend', {
+          touches: [],
+          changedTouches: [{ identifier: 6, clientX: 51, clientY: 51 }],
+        });
         renderer.destroy();
       }
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('persists numberColorMode and touchHoverHighlight and applies monochrome digits immediately', () => {
+    const fakeWin = createMemoryWindow();
+    vi.stubGlobal('window', fakeWin);
+
+    expect(DEFAULT_NUMBER_COLOR_MODE).toBe('colored');
+    expect(isNumberColorMode('colored')).toBe(true);
+    expect(isNumberColorMode('monochrome')).toBe(true);
+    expect(isNumberColorMode('rainbow')).toBe(false);
+    expect(loadNumberColorMode()).toBe('colored');
+    saveNumberColorMode('monochrome');
+    expect(loadNumberColorMode()).toBe('monochrome');
+    fakeWin.localStorage.setItem('ms_comp_number_color_mode', 'bogus');
+    expect(loadNumberColorMode()).toBe('colored');
+
+    expect(DEFAULT_TOUCH_HOVER_HIGHLIGHT).toBe(true);
+    expect(loadTouchHoverHighlight()).toBe(true);
+    saveTouchHoverHighlight(false);
+    expect(loadTouchHoverHighlight()).toBe(false);
+    saveTouchHoverHighlight(true);
+    expect(loadTouchHoverHighlight()).toBe(true);
+
+    const monoDark = resolveBoardPalette('clean', DEFAULT_BOARD_COLORS, 'monochrome');
+    const monoLight = resolveBoardPalette(
+      'clean',
+      { unrevealed: '#e2e8f0', revealed: '#f4f1ea' },
+      'monochrome',
+    );
+    expect(monoDark.cleanFlaggedBg).toBe(monoDark.cleanHiddenBg);
+    for (let d = 1; d <= 8; d++) {
+      expect(monoDark.digitColors[d]).toBe('#f0f0ed');
+      expect(monoLight.digitColors[d]).toBe('#141413');
+    }
+
+    const { canvas, texts } = createMockCanvas();
+    const renderer = new BoardRenderer(canvas, {
+      interactive: false,
+      callbacks: {
+        isAnimationsEnabled: () => false,
+        getUiTheme: () => 'clean',
+        getNumberColorMode: () => 'colored',
+      },
+    });
+    const cells: PublicCellState[] = ['revealed', 'revealed', 'revealed', 'hidden'];
+    const values = new Int8Array([1, 2, 3, -1]);
+    renderer.render({ boardKey: 'mono-test', width: 2, height: 2, cells, values, nowMs: 1000 });
+    expect(new Set(texts.map((t) => t.style)).size).toBe(3);
+
+    texts.length = 0;
+    renderer.setNumberColorMode('monochrome');
+    expect(texts.map((t) => t.style)).toEqual(['#f0f0ed', '#f0f0ed', '#f0f0ed']);
   });
 
   it('persists custom board colors, normalizes hex values, and removes cleared keys', () => {
@@ -895,8 +1008,8 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 1000,
     });
-    expect(pathFills.some((f) => f.style === '#455a64')).toBe(true);
-    expect(pathFills.some((f) => f.style === '#f4f1ea' && f.rule === 'evenodd')).toBe(true);
+    expect(pathFills.some((f) => f.style === '#455a64' && f.rule === 'evenodd')).toBe(true);
+    expect(fills.some((f) => f.style === '#f4f1ea')).toBe(true);
     expect(texts.find((t) => t.text === '1')?.style).toBe(LIGHT_BG_DIGIT_COLORS[1]);
 
     // Switching to classic preserves custom colors and updates immediately.

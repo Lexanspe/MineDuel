@@ -5,9 +5,12 @@ import type { GameplaySoundEvent, SoundPresetId, SoundRecipeKey } from '../audio
 import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
+  DEFAULT_NUMBER_COLOR_MODE,
+  DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   getDefaultBoardColors,
   normalizeHexColor,
   type BoardColors,
+  type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
@@ -81,10 +84,14 @@ export interface SettingsViewOptions {
   readonly getLeftClickChord: () => boolean;
   readonly getUiTheme?: () => UiTheme;
   readonly getBoardColors?: () => BoardColors;
+  readonly getNumberColorMode?: () => NumberColorMode;
+  readonly isTouchHoverEnabled?: () => boolean;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
   readonly onChangeSoundVolume: (volume: number, commit: boolean) => void;
   readonly onChangeUiTheme?: (theme: UiTheme) => void;
   readonly onChangeBoardColors?: (colors: BoardColors) => void;
+  readonly onChangeNumberColorMode?: (mode: NumberColorMode) => void;
+  readonly onToggleTouchHover?: () => void;
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
@@ -117,6 +124,8 @@ export class SettingsViewController {
     if (!canvas || typeof canvas.getContext !== 'function') return;
     const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
     const colors = this.getBoardColors();
+    const numberColorMode: NumberColorMode =
+      this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
     if (this.previewCanvas !== canvas || !this.previewRenderer) {
       this.previewRenderer?.destroy();
       this.previewCanvas = canvas;
@@ -129,6 +138,7 @@ export class SettingsViewController {
             isAnimationsEnabled: () => false,
             getUiTheme: () => this.opts.getUiTheme?.() ?? 'classic',
             getBoardColors: () => this.getBoardColors(),
+            getNumberColorMode: () => this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
           },
         });
       } catch {
@@ -139,6 +149,7 @@ export class SettingsViewController {
     }
     this.previewRenderer.setUiTheme(uiTheme);
     this.previewRenderer.setBoardColors(colors);
+    this.previewRenderer.setNumberColorMode(numberColorMode);
     this.previewRenderer.render(SETTINGS_PREVIEW_BOARD);
   }
 
@@ -232,6 +243,9 @@ export class SettingsViewController {
     const animOn = this.opts.isAnimationsEnabled();
     const chordOn = this.opts.getLeftClickChord();
     const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
+    const numberColorMode: NumberColorMode =
+      this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
+    const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const effectiveUnrevealed = normalizeHexColor(boardColors.unrevealed) ?? defaultColors.unrevealed;
@@ -383,6 +397,27 @@ export class SettingsViewController {
               <p class="muted settings-preset-desc">Number contrast adjusts automatically for light or dark revealed cells. Saved locally on this device.</p>
             </div>
 
+            <div class="profile-filter-group">
+              <div class="profile-filter-label mono">Number Colors</div>
+              <div class="settings-preset-row" role="group" aria-label="Number colors">
+                <button
+                  type="button"
+                  class="filter-chip settings-number-color-btn${numberColorMode === 'colored' ? ' is-active' : ''}"
+                  id="btn-settings-number-colored"
+                  data-settings-number-color="colored"
+                  aria-pressed="${numberColorMode === 'colored' ? 'true' : 'false'}"
+                >Colored</button>
+                <button
+                  type="button"
+                  class="filter-chip settings-number-color-btn${numberColorMode === 'monochrome' ? ' is-active' : ''}"
+                  id="btn-settings-number-monochrome"
+                  data-settings-number-color="monochrome"
+                  aria-pressed="${numberColorMode === 'monochrome' ? 'true' : 'false'}"
+                >Monochrome</button>
+              </div>
+              <p class="muted settings-preset-desc">Color each digit by value or render all numbers in a single high-contrast color.</p>
+            </div>
+
             <div class="settings-toggle-list">
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
@@ -408,6 +443,19 @@ export class SettingsViewController {
                   id="btn-settings-chord"
                   aria-pressed="${chordOn ? 'true' : 'false'}"
                 >${chordOn ? 'ON' : 'OFF'}</button>
+              </div>
+
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Touch Hover Highlight <span class="mono muted" style="font-size:10.5px;margin-left:4px">Mobile</span></div>
+                  <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (automatically cancelled while panning).</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm settings-toggle-btn mono${touchHoverOn ? ' is-active' : ''}"
+                  id="btn-settings-touch-hover"
+                  aria-pressed="${touchHoverOn ? 'true' : 'false'}"
+                >${touchHoverOn ? 'ON' : 'OFF'}</button>
               </div>
 
               <div class="settings-toggle-row">
@@ -447,6 +495,9 @@ export class SettingsViewController {
     const animOn = this.opts.isAnimationsEnabled();
     const chordOn = this.opts.getLeftClickChord();
     const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
+    const numberColorMode: NumberColorMode =
+      this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
+    const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const customUnrevealed = normalizeHexColor(boardColors.unrevealed);
@@ -481,6 +532,12 @@ export class SettingsViewController {
     });
     const themeDescEl = root.querySelector('#settings-theme-desc');
     if (themeDescEl) themeDescEl.textContent = this.getThemeDescription(uiTheme);
+
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-number-color]').forEach((btn) => {
+      const active = btn.dataset.settingsNumberColor === numberColorMode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
 
     const unrevInput = root.querySelector('#settings-color-unrevealed') as HTMLInputElement | null;
     if (unrevInput && (customUnrevealed === null || typeof document === 'undefined' || document.activeElement !== unrevInput)) {
@@ -536,6 +593,13 @@ export class SettingsViewController {
       chordBtn.setAttribute('aria-pressed', chordOn ? 'true' : 'false');
     }
 
+    const touchHoverBtn = root.querySelector('#btn-settings-touch-hover');
+    if (touchHoverBtn) {
+      touchHoverBtn.textContent = touchHoverOn ? 'ON' : 'OFF';
+      touchHoverBtn.classList.toggle('is-active', touchHoverOn);
+      touchHoverBtn.setAttribute('aria-pressed', touchHoverOn ? 'true' : 'false');
+    }
+
     const visSlot = root.querySelector('#settings-visibility-slot');
     if (visSlot) {
       visSlot.innerHTML = this.renderVisibilityControl(snap);
@@ -571,6 +635,14 @@ export class SettingsViewController {
         const next = btn.dataset.settingsTheme as UiTheme | undefined;
         if (next !== 'classic' && next !== 'clean') return;
         this.opts.onChangeUiTheme?.(next);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-number-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.settingsNumberColor as NumberColorMode | undefined;
+        if (next !== 'colored' && next !== 'monochrome') return;
+        this.opts.onChangeNumberColorMode?.(next);
       });
     });
 
@@ -638,6 +710,10 @@ export class SettingsViewController {
 
     root.querySelector('#btn-settings-chord')?.addEventListener('click', () => {
       this.opts.onToggleLeftClickChord();
+    });
+
+    root.querySelector('#btn-settings-touch-hover')?.addEventListener('click', () => {
+      this.opts.onToggleTouchHover?.();
     });
 
     root.querySelector('#btn-settings-visibility')?.addEventListener('click', () => {

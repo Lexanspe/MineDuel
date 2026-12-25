@@ -10,9 +10,12 @@ const LEFT_CHORD_STORAGE_KEY = 'ms_comp_left_chord';
 const UI_THEME_STORAGE_KEY = 'ms_comp_ui_theme';
 const BOARD_COLOR_UNREVEALED_STORAGE_KEY = 'ms_comp_board_color_unrevealed';
 const BOARD_COLOR_REVEALED_STORAGE_KEY = 'ms_comp_board_color_revealed';
+const NUMBER_COLOR_MODE_STORAGE_KEY = 'ms_comp_number_color_mode';
+const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
 
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
+export type NumberColorMode = 'colored' | 'monochrome';
 
 export interface BoardColors {
   readonly unrevealed: string | null;
@@ -20,6 +23,8 @@ export interface BoardColors {
 }
 
 export const DEFAULT_UI_THEME: UiTheme = 'classic';
+export const DEFAULT_NUMBER_COLOR_MODE: NumberColorMode = 'colored';
+export const DEFAULT_TOUCH_HOVER_HIGHLIGHT = true;
 export const DEFAULT_BOARD_COLORS: BoardColors = {
   unrevealed: null,
   revealed: null,
@@ -204,6 +209,47 @@ export function loadLeftClickChord(): boolean {
 export function saveLeftClickChord(enabled: boolean): void {
   try {
     window.localStorage.setItem(LEFT_CHORD_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function isNumberColorMode(value: unknown): value is NumberColorMode {
+  return value === 'colored' || value === 'monochrome';
+}
+
+export function loadNumberColorMode(): NumberColorMode {
+  try {
+    const stored = window.localStorage.getItem(NUMBER_COLOR_MODE_STORAGE_KEY);
+    if (isNumberColorMode(stored)) return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_NUMBER_COLOR_MODE;
+}
+
+export function saveNumberColorMode(mode: NumberColorMode): void {
+  try {
+    window.localStorage.setItem(NUMBER_COLOR_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadTouchHoverHighlight(): boolean {
+  try {
+    const stored = window.localStorage.getItem(TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_TOUCH_HOVER_HIGHLIGHT;
+}
+
+export function saveTouchHoverHighlight(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY, enabled ? '1' : '0');
   } catch {
     // ignore storage access errors
   }

@@ -14,11 +14,14 @@ import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
+  DEFAULT_NUMBER_COLOR_MODE,
+  DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   loadInputMode,
   loadLeftClickChord,
   saveInputMode,
   type BoardColors,
   type BoardInputMode,
+  type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
 import {
@@ -103,6 +106,8 @@ export class SoloViewController {
     private readonly onToggleUiTheme?: () => void,
     private readonly getBoardColors?: () => BoardColors,
     private readonly onOpenFeedback?: () => void,
+    private readonly getNumberColorMode?: () => NumberColorMode,
+    private readonly isTouchHoverEnabled?: () => boolean,
   ) {
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
   }
@@ -132,6 +137,15 @@ export class SoloViewController {
   setBoardColors(colors: BoardColors, root: HTMLElement): void {
     this.renderer?.setBoardColors(colors);
     this.paintFrame(root);
+  }
+
+  setNumberColorMode(mode: NumberColorMode, root: HTMLElement): void {
+    this.renderer?.setNumberColorMode(mode);
+    this.paintFrame(root);
+  }
+
+  setTouchHoverEnabled(enabled: boolean): void {
+    this.renderer?.setTouchHoverEnabled(enabled);
   }
 
   setLeftClickChord(enabled: boolean): void {
@@ -543,6 +557,8 @@ export class SoloViewController {
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
         getUiTheme: () => this.getUiTheme?.() ?? 'classic',
         getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
+        getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
+        isTouchHoverEnabled: () => this.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT,
       },
     });
   }

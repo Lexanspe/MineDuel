@@ -6,16 +6,21 @@ import {
   loadAnimationsEnabled,
   loadBoardColors,
   loadLeftClickChord,
+  loadNumberColorMode,
   loadSoundPreset,
   loadSoundVolume,
+  loadTouchHoverHighlight,
   loadUiTheme,
   saveAnimationsEnabled,
   saveBoardColors,
   saveLeftClickChord,
+  saveNumberColorMode,
   saveSoundPreset,
   saveSoundVolume,
+  saveTouchHoverHighlight,
   saveUiTheme,
   type BoardColors,
+  type NumberColorMode,
   type UiTheme,
 } from './settings/preferences';
 import './styles.css';
@@ -106,6 +111,8 @@ let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
 let uiTheme: UiTheme = loadUiTheme();
 let boardColors: BoardColors = loadBoardColors();
+let numberColorMode: NumberColorMode = loadNumberColorMode();
+let touchHoverEnabled = loadTouchHoverHighlight();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -258,6 +265,32 @@ const setBoardColors = (nextColors: BoardColors): void => {
   } else if (lastRenderedView === 'solo') {
     soloView.setBoardColors(boardColors, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  }
+};
+
+const setNumberColorMode = (nextMode: NumberColorMode): void => {
+  if (numberColorMode === nextMode) return;
+  numberColorMode = nextMode;
+  saveNumberColorMode(nextMode);
+
+  if (lastRenderedView === 'match') {
+    matchView.setNumberColorMode(nextMode, mainSlot);
+  } else if (lastRenderedView === 'replay') {
+    replayView.setNumberColorMode(nextMode, mainSlot);
+  } else if (lastRenderedView === 'solo') {
+    soloView.setNumberColorMode(nextMode, mainSlot);
+  } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  }
+};
+
+const toggleTouchHover = (): void => {
+  touchHoverEnabled = !touchHoverEnabled;
+  saveTouchHoverHighlight(touchHoverEnabled);
+  matchView.setTouchHoverEnabled(touchHoverEnabled);
+  soloView.setTouchHoverEnabled(touchHoverEnabled);
+  if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
     settingsView.patch(mainSlot, client.getSnapshot());
   }
 };
@@ -798,6 +831,8 @@ const settingsView = new SettingsViewController({
   getLeftClickChord: () => leftClickChord,
   getUiTheme: () => uiTheme,
   getBoardColors: () => boardColors,
+  getNumberColorMode: () => numberColorMode,
+  isTouchHoverEnabled: () => touchHoverEnabled,
   onChangeSoundPreset: (preset) => {
     saveSoundPreset(preset);
     soundEngine.setPreset(preset);
@@ -820,6 +855,8 @@ const settingsView = new SettingsViewController({
   },
   onChangeUiTheme: (theme) => setUiTheme(theme),
   onChangeBoardColors: (colors) => setBoardColors(colors),
+  onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
+  onToggleTouchHover: toggleTouchHover,
   onToggleAnimations: toggleAnimations,
   onToggleLeftClickChord: () => applyLocalLeftClickChord(!leftClickChord, true),
   onToggleProfileVisibility: () => {
@@ -915,6 +952,8 @@ const matchView = new MatchViewController(
   () => openSettings(),
   toggleUiTheme,
   goHome,
+  () => numberColorMode,
+  () => touchHoverEnabled,
 );
 const profileView = new ProfileViewController(
   client,
@@ -941,6 +980,8 @@ const soloView = new SoloViewController(
   toggleUiTheme,
   () => boardColors,
   () => feedbackModal.open(),
+  () => numberColorMode,
+  () => touchHoverEnabled,
 );
 const replayView = new ReplayViewController(
   client,
@@ -964,6 +1005,7 @@ const replayView = new ReplayViewController(
   },
   () => uiTheme,
   () => boardColors,
+  () => numberColorMode,
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {

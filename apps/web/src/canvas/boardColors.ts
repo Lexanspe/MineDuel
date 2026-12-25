@@ -2,6 +2,7 @@ import {
   getDefaultBoardColors,
   normalizeHexColor,
   type BoardColors,
+  type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
 
@@ -110,7 +111,11 @@ export function mixHex(hexA: string, hexB: string, t: number): string {
   return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(bl)}`;
 }
 
-export function resolveBoardPalette(theme: UiTheme, colors: BoardColors): ResolvedBoardPalette {
+export function resolveBoardPalette(
+  theme: UiTheme,
+  colors: BoardColors,
+  numberColorMode: NumberColorMode = 'colored',
+): ResolvedBoardPalette {
   const defaults = getDefaultBoardColors(theme);
   const unrev = normalizeHexColor(colors.unrevealed);
   const rev = normalizeHexColor(colors.revealed);
@@ -122,7 +127,11 @@ export function resolveBoardPalette(theme: UiTheme, colors: BoardColors): Resolv
   const contrastText = isLightRevealed ? '#141413' : '#f0f0ed';
 
   const digitColors: Record<number, string> = {};
-  if (rev === null) {
+  if (numberColorMode === 'monochrome') {
+    for (let i = 1; i <= 8; i++) {
+      digitColors[i] = contrastText;
+    }
+  } else if (rev === null) {
     for (let i = 1; i <= 8; i++) {
       digitColors[i] = DARK_BG_DIGIT_COLORS[i]!;
     }
@@ -163,10 +172,8 @@ export function resolveBoardPalette(theme: UiTheme, colors: BoardColors): Resolv
     : '#3e3c37';
   const cleanChordBg = unrev ? mixHex(unrev, '#000000', 0.16) : '#2c2a26';
   const cleanRevealedBg = rev ?? '#22211e';
-  const cleanFlaggedBg = unrev
-    ? mixHex(unrev, isLightUnrevealed ? '#000000' : '#ffffff', 0.16)
-    : '#54514b';
-  const cleanFlagPole = isLightColor(cleanFlaggedBg) ? '#1c1b19' : '#f0f0ed';
+  const cleanFlaggedBg = cleanHiddenBg;
+  const cleanFlagPole = isLightUnrevealed ? '#1c1b19' : '#f0f0ed';
   const cleanFlagIcon = cleanFlagPole;
   const cleanIslandFrame =
     unrev || rev

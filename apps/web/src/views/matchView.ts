@@ -12,10 +12,13 @@ import {
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
+  DEFAULT_NUMBER_COLOR_MODE,
+  DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   loadInputMode,
   loadLeftClickChord,
   saveInputMode,
   type BoardInputMode,
+  type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
 import { flashTextIfChanged, triggerAnimClass } from './animUtils';
@@ -307,6 +310,8 @@ export class MatchViewController {
     private readonly onOpenSettings?: () => void,
     private readonly onToggleUiTheme?: () => void,
     private readonly onRequestExit?: () => void,
+    private readonly getNumberColorMode?: () => NumberColorMode,
+    private readonly isTouchHoverEnabled?: () => boolean,
   ) {}
 
   private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
@@ -329,6 +334,15 @@ export class MatchViewController {
     this.syncThemeToggleButton(root, theme);
     this.renderer?.setUiTheme(theme);
     this.paintFrame(root);
+  }
+
+  setNumberColorMode(mode: NumberColorMode, root: HTMLElement): void {
+    this.renderer?.setNumberColorMode(mode);
+    this.paintFrame(root);
+  }
+
+  setTouchHoverEnabled(enabled: boolean): void {
+    this.renderer?.setTouchHoverEnabled(enabled);
   }
 
   setLeftClickChord(enabled: boolean): void {
@@ -527,6 +541,8 @@ export class MatchViewController {
         },
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
         getUiTheme: () => this.getUiTheme?.() ?? 'classic',
+        getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
+        isTouchHoverEnabled: () => this.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT,
       },
     });
   }

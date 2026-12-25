@@ -51,7 +51,14 @@ function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']
 
 function makeController(
   sound: SoundEngine,
-  opts?: { anim?: boolean; chord?: boolean; uiTheme?: 'classic' | 'clean'; boardColors?: BoardColors },
+  opts?: {
+    anim?: boolean;
+    chord?: boolean;
+    uiTheme?: 'classic' | 'clean';
+    boardColors?: BoardColors;
+    numberColorMode?: 'colored' | 'monochrome';
+    touchHover?: boolean;
+  },
 ) {
   return new SettingsViewController({
     sound,
@@ -59,6 +66,8 @@ function makeController(
     getLeftClickChord: () => opts?.chord ?? true,
     ...(opts?.uiTheme ? { getUiTheme: () => opts.uiTheme! } : {}),
     ...(opts?.boardColors ? { getBoardColors: () => opts.boardColors! } : {}),
+    ...(opts?.numberColorMode ? { getNumberColorMode: () => opts.numberColorMode! } : {}),
+    ...(opts?.touchHover !== undefined ? { isTouchHoverEnabled: () => opts.touchHover! } : {}),
     onChangeSoundPreset: () => {},
     onChangeSoundVolume: () => {},
     onToggleAnimations: () => {},
@@ -131,6 +140,20 @@ describe('SettingsViewController', () => {
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('id="btn-settings-chord"');
     expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('id="btn-settings-number-colored"');
+    expect(html).toContain('id="btn-settings-number-monochrome"');
+    expect(html).toMatch(/id="btn-settings-number-colored"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/id="btn-settings-number-monochrome"[^>]*aria-pressed="false"/);
+    expect(html).toContain('id="btn-settings-touch-hover"');
+    expect(html).toMatch(/id="btn-settings-touch-hover"[^>]*aria-pressed="true"/);
+
+    const monoAndNoHoverHtml = makeController(sound, {
+      numberColorMode: 'monochrome',
+      touchHover: false,
+    }).render(makeSnapshot());
+    expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-number-colored"[^>]*aria-pressed="false"/);
+    expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-number-monochrome"[^>]*aria-pressed="true"/);
+    expect(monoAndNoHoverHtml).toMatch(/id="btn-settings-touch-hover"[^>]*aria-pressed="false"/);
     expect(html).toContain('id="btn-settings-visibility"');
     expect(html).toContain('>Public</button>');
     expect(html).toContain('id="settings-account-heading"');

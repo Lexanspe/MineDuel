@@ -20,7 +20,8 @@ const config = {
   android: {
     backgroundColor: '#262522',
     allowMixedContent: false,
-    captureInput: true,
+    // captureInput: true uses Capacitor's BaseInputConnection wrapper, which breaks Android IME Backspace/composition.
+    captureInput: false,
     // MainActivity handles edge-to-edge system bar, display cutout, and IME insets natively.
     adjustMarginsForEdgeToEdge: 'disable',
   },
