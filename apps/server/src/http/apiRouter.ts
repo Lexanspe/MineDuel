@@ -86,6 +86,7 @@ export interface ApiDeps {
   readonly matchManager: MatchManager;
   readonly roomManager: RoomManager;
   readonly isUserOnline?: (userId: string) => boolean;
+  readonly getOnlineCount?: () => number;
 }
 
 export function createApiHandler(deps: ApiDeps) {
@@ -121,6 +122,7 @@ export function createApiHandler(deps: ApiDeps) {
           serverNowMs: deps.config.clockNowMs(),
           activeMatches: deps.matchManager.activeCount,
           activeRooms: deps.roomManager.activeCount,
+          onlinePlayers: deps.getOnlineCount?.() ?? 0,
         });
         return;
       }

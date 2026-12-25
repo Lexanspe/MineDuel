@@ -147,6 +147,7 @@ function makeSnap(match: ActiveMatchView | null): ClientSnapshot {
     match,
     lastError: null,
     serverClockOffsetMs: 0,
+    onlineCount: null,
   };
 }
 

@@ -1,6 +1,11 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import { escapeHtml } from './format';
 
+function formatOnlineAriaLabel(count: number | null): string {
+  if (count === null) return '';
+  return count === 1 ? '1 player online' : `${count} players online`;
+}
+
 export class AuthBarController {
   private modalMode: 'login' | 'register' | null = null;
   private modalError = '';
@@ -45,6 +50,24 @@ export class AuthBarController {
     ].join('|');
   }
 
+  patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
+    const indicator = root.querySelector('#online-players-indicator') as HTMLElement | null;
+    if (!indicator) return;
+    const countEl = root.querySelector('#online-players-count');
+    if (snap.onlineCount === null) {
+      indicator.hidden = true;
+      indicator.setAttribute('aria-label', '');
+      indicator.setAttribute('title', '');
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+    const label = formatOnlineAriaLabel(snap.onlineCount);
+    indicator.hidden = false;
+    indicator.setAttribute('aria-label', label);
+    indicator.setAttribute('title', label);
+    if (countEl) countEl.textContent = String(snap.onlineCount);
+  }
+
   render(snap: ClientSnapshot): string {
     const connClass =
       snap.connectionStatus === 'CONNECTED'
@@ -60,6 +83,9 @@ export class AuthBarController {
           : snap.connectionStatus === 'CONNECTING'
             ? 'Connecting'
             : 'Offline';
+
+    const hasOnline = snap.onlineCount !== null;
+    const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
 
     const userHtml = snap.user
       ? snap.user.isGuest
@@ -116,13 +142,22 @@ export class AuthBarController {
 
     return `
       <header class="topbar">
-        <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
-          <span class="brand-mark" aria-hidden="true">M</span>
-          <span class="brand-text">
-            <span class="brand-title">MINEDUEL</span>
-            <span class="brand-sub">1v1 Minesweeper</span>
-          </span>
-        </button>
+        <div class="topbar-left">
+          <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
+            <span class="brand-mark" aria-hidden="true">M</span>
+            <span class="brand-text">
+              <span class="brand-title">MINEDUEL</span>
+              <span class="brand-sub">1v1 Minesweeper</span>
+            </span>
+          </button>
+          <span
+            class="online-indicator"
+            id="online-players-indicator"
+            aria-label="${escapeHtml(onlineAria)}"
+            title="${escapeHtml(onlineAria)}"
+            ${hasOnline ? '' : 'hidden'}
+          ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
+        </div>
         <div class="topbar-right">
           ${snap.user ? `<span class="pill ${connClass}"><span class="dot"></span>${connLabel}</span>` : ''}
           ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm" id="btn-reconnect" type="button">Reconnect</button>` : ''}

@@ -29,6 +29,7 @@ function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
     match: null,
     lastError: null,
     serverClockOffsetMs: 0,
+    onlineCount: null,
     ...overrides,
   };
 }
@@ -263,5 +264,101 @@ describe('AuthBarController brand button', () => {
     expect(regHtml).toContain('id="btn-open-settings"');
     expect(regHtml).toContain('Live');
     expect(regHtml).not.toContain('>Profile</button>');
+  });
+});
+
+describe('AuthBarController online players indicator', () => {
+  const makeAuthBar = () =>
+    new AuthBarController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+      () => {},
+      () => false,
+    );
+
+  it('hides indicator when onlineCount is null and shows dot + count for signed-out, guest, and registered snapshots', () => {
+    const authBar = makeAuthBar();
+
+    const hiddenHtml = authBar.render(makeSnapshot({ onlineCount: null }));
+    expect(hiddenHtml).toMatch(/id="online-players-indicator"[^>]*hidden/);
+
+    const signedOutHtml = authBar.render(
+      makeSnapshot({ user: null, token: null, connectionStatus: 'DISCONNECTED', onlineCount: 1 }),
+    );
+    expect(signedOutHtml).toContain('class="online-indicator-dot"');
+    expect(signedOutHtml).toContain('id="online-players-count">1</span> online');
+    expect(signedOutHtml).toContain('aria-label="1 player online"');
+    expect(signedOutHtml).not.toMatch(/id="online-players-indicator"[^>]*hidden/);
+
+    const guestHtml = authBar.render(
+      makeSnapshot({
+        user: { userId: 'u_g', username: 'Guest-1', isGuest: true, createdAtMs: 0 },
+        onlineCount: 4,
+      }),
+    );
+    expect(guestHtml).toContain('id="online-players-count">4</span> online');
+    expect(guestHtml).toContain('aria-label="4 players online"');
+    expect(guestHtml).toContain('title="4 players online"');
+
+    const regHtml = authBar.render(
+      makeSnapshot({
+        user: { userId: 'u_r', username: 'ProPlayer', isGuest: false, createdAtMs: 0 },
+        onlineCount: 12,
+      }),
+    );
+    expect(regHtml).toContain('id="online-players-count">12</span> online');
+    expect(regHtml).toContain('aria-label="12 players online"');
+  });
+
+  it('keeps getRenderKey stable when only onlineCount changes', () => {
+    const authBar = makeAuthBar();
+    const kNull = authBar.getRenderKey(makeSnapshot({ onlineCount: null }));
+    const k1 = authBar.getRenderKey(makeSnapshot({ onlineCount: 1 }));
+    const k5 = authBar.getRenderKey(makeSnapshot({ onlineCount: 5 }));
+    expect(k1).toBe(kNull);
+    expect(k5).toBe(kNull);
+  });
+
+  it('patches hidden state, count text, and aria-label/title surgically via patchOnlineCount', () => {
+    const authBar = makeAuthBar();
+    const indicatorAttrs = new Map<string, string>();
+    const indicator = {
+      hidden: true,
+      setAttribute: (name: string, value: string) => {
+        indicatorAttrs.set(name, value);
+      },
+    };
+    const countEl = { textContent: '' };
+    const root = {
+      querySelector: (selector: string) => {
+        if (selector === '#online-players-indicator') return indicator;
+        if (selector === '#online-players-count') return countEl;
+        return null;
+      },
+    } as unknown as HTMLElement;
+
+    authBar.patchOnlineCount(root, makeSnapshot({ onlineCount: 1 }));
+    expect(indicator.hidden).toBe(false);
+    expect(countEl.textContent).toBe('1');
+    expect(indicatorAttrs.get('aria-label')).toBe('1 player online');
+    expect(indicatorAttrs.get('title')).toBe('1 player online');
+
+    authBar.patchOnlineCount(root, makeSnapshot({ onlineCount: 7 }));
+    expect(indicator.hidden).toBe(false);
+    expect(countEl.textContent).toBe('7');
+    expect(indicatorAttrs.get('aria-label')).toBe('7 players online');
+    expect(indicatorAttrs.get('title')).toBe('7 players online');
+
+    authBar.patchOnlineCount(root, makeSnapshot({ onlineCount: null }));
+    expect(indicator.hidden).toBe(true);
+    expect(countEl.textContent).toBe('');
+    expect(indicatorAttrs.get('aria-label')).toBe('');
+    expect(indicatorAttrs.get('title')).toBe('');
   });
 });

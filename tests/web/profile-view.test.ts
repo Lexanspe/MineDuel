@@ -17,6 +17,7 @@ function makeSnap(): ClientSnapshot {
     match: null,
     lastError: null,
     serverClockOffsetMs: 0,
+    onlineCount: null,
   };
 }
 

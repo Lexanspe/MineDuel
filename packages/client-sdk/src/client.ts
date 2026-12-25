@@ -87,6 +87,7 @@ export interface ClientSnapshot {
   match: ActiveMatchView | null;
   lastError: { code: string; message: string; atMs: number } | null;
   serverClockOffsetMs: number;
+  onlineCount: number | null;
 }
 
 export interface GameClientOptions {
@@ -124,6 +125,8 @@ export class GameClient {
 
   private socket: ClientSocket | null = null;
   private socketGeneration = 0;
+  private allowAnonymousSocket = false;
+  private socketIsAnonymous = false;
   private listeners = new Set<(snap: ClientSnapshot) => void>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
@@ -146,6 +149,7 @@ export class GameClient {
     match: null,
     lastError: null,
     serverClockOffsetMs: 0,
+    onlineCount: null,
   };
 
   constructor(options: GameClientOptions) {
@@ -321,6 +325,7 @@ export class GameClient {
       room: null,
       match: null,
       connectionStatus: 'DISCONNECTED',
+      onlineCount: null,
     };
     this.emit();
   }
@@ -508,32 +513,64 @@ export class GameClient {
 
   // ---- Socket Lifecycle ----
 
+  connectPresence(): void {
+    this.allowAnonymousSocket = true;
+    if (this.socket || this.reconnectTimer) return;
+    this.connectSocket();
+  }
+
   connectSocket(): void {
-    if (!this.state.token) return;
+    const hasToken = Boolean(this.state.token);
+    if (!hasToken && !this.allowAnonymousSocket) return;
     this.manualDisconnect = false;
     this.clearReconnectTimer();
     this.clearStableTimer();
     this.stopPingLoop();
+
+    if (hasToken && this.socket?.isOpen && this.socketIsAnonymous) {
+      this.socketIsAnonymous = false;
+      this.state = {
+        ...this.state,
+        connectionStatus: this.reconnectAttempts > 0 ? 'RECONNECTING' : 'CONNECTING',
+      };
+      this.emit();
+      this.send(C2S_EVENTS.AUTH_HELLO, {
+        token: this.state.token!,
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      this.send(C2S_EVENTS.PING, { clientTimeMs: Date.now() });
+      this.startPingLoop();
+      return;
+    }
 
     const gen = ++this.socketGeneration;
     const prev = this.socket;
     this.socket = null;
     prev?.close(1000, 'Superseded by new connection');
 
-    this.state = {
-      ...this.state,
-      connectionStatus: this.reconnectAttempts > 0 ? 'RECONNECTING' : 'CONNECTING',
-    };
-    this.emit();
+    this.socketIsAnonymous = !hasToken;
+    if (hasToken) {
+      this.state = {
+        ...this.state,
+        connectionStatus: this.reconnectAttempts > 0 ? 'RECONNECTING' : 'CONNECTING',
+      };
+      this.emit();
+    }
 
     const socket = this.socketFactory(this.wsBaseUrl, {
       onOpen: () => {
         if (gen !== this.socketGeneration) return;
         this.socket = socket;
-        this.send(C2S_EVENTS.AUTH_HELLO, {
-          token: this.state.token!,
-          protocolVersion: PROTOCOL_VERSION,
-        });
+        if (this.state.token) {
+          this.socketIsAnonymous = false;
+          this.send(C2S_EVENTS.AUTH_HELLO, {
+            token: this.state.token,
+            protocolVersion: PROTOCOL_VERSION,
+          });
+        } else {
+          this.socketIsAnonymous = true;
+          this.scheduleStableReset(gen);
+        }
         this.send(C2S_EVENTS.PING, { clientTimeMs: Date.now() });
         this.startPingLoop();
       },
@@ -544,19 +581,22 @@ export class GameClient {
       onClose: (code) => {
         if (gen !== this.socketGeneration) return;
         this.socket = null;
+        this.socketIsAnonymous = false;
         this.stopPingLoop();
         this.clearStableTimer();
-        if (this.manualDisconnect || !this.state.token) {
-          this.state = { ...this.state, connectionStatus: 'DISCONNECTED' };
+        if (this.manualDisconnect || (!this.state.token && !this.allowAnonymousSocket)) {
+          this.state = { ...this.state, connectionStatus: 'DISCONNECTED', onlineCount: null };
           this.emit();
           return;
         }
         if (code === 4001) {
           this.clearReconnectTimer();
           this.reconnectAttempts = 0;
+          this.allowAnonymousSocket = false;
           this.state = {
             ...this.state,
             connectionStatus: 'DISCONNECTED',
+            onlineCount: null,
             lastError: {
               code: 'SESSION_REPLACED',
               message:
@@ -581,6 +621,8 @@ export class GameClient {
 
   disconnect(): void {
     this.manualDisconnect = true;
+    this.allowAnonymousSocket = false;
+    this.socketIsAnonymous = false;
     this.socketGeneration++;
     this.clearReconnectTimer();
     this.clearStableTimer();
@@ -588,7 +630,7 @@ export class GameClient {
     const prev = this.socket;
     this.socket = null;
     prev?.close(1000, 'Client disconnect');
-    this.state = { ...this.state, connectionStatus: 'DISCONNECTED' };
+    this.state = { ...this.state, connectionStatus: 'DISCONNECTED', onlineCount: null };
     this.emit();
   }
 
@@ -599,8 +641,13 @@ export class GameClient {
       Math.round(this.reconnectBaseDelayMs * Math.pow(1.7, this.reconnectAttempts)),
     );
     this.reconnectAttempts++;
-    this.state = { ...this.state, connectionStatus: 'RECONNECTING' };
-    this.emit();
+    if (this.state.token) {
+      this.state = { ...this.state, connectionStatus: 'RECONNECTING', onlineCount: null };
+      this.emit();
+    } else if (this.state.onlineCount !== null) {
+      this.state = { ...this.state, onlineCount: null };
+      this.emit();
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connectSocket();
@@ -618,7 +665,10 @@ export class GameClient {
     this.clearStableTimer();
     this.stableTimer = setTimeout(() => {
       this.stableTimer = null;
-      if (gen === this.socketGeneration && this.state.connectionStatus === 'CONNECTED') {
+      if (
+        gen === this.socketGeneration &&
+        (this.state.connectionStatus === 'CONNECTED' || (this.socketIsAnonymous && this.socket?.isOpen))
+      ) {
         this.reconnectAttempts = 0;
       }
     }, this.stableConnectionMs);
@@ -793,6 +843,10 @@ export class GameClient {
         this.clearReconnectTimer();
         this.scheduleStableReset(this.socketGeneration);
         const clearReplaced = this.state.lastError?.code === 'SESSION_REPLACED';
+        const nextOnlineCount =
+          typeof p.onlineCount === 'number' && Number.isFinite(p.onlineCount)
+            ? Math.max(0, Math.floor(p.onlineCount))
+            : this.state.onlineCount;
         this.state = {
           ...this.state,
           connectionStatus: 'CONNECTED',
@@ -800,8 +854,19 @@ export class GameClient {
           queueMode: p.queueMode,
           queueRanked: p.queueRanked ?? null,
           serverClockOffsetMs: p.serverNowMs - Date.now(),
+          onlineCount: nextOnlineCount,
           ...(clearReplaced ? { lastError: null } : {}),
         };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.PRESENCE_COUNT: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.PRESENCE_COUNT>['payload'];
+        if (typeof p.onlineCount !== 'number' || !Number.isFinite(p.onlineCount)) return;
+        const nextOnlineCount = Math.max(0, Math.floor(p.onlineCount));
+        if (nextOnlineCount === this.state.onlineCount) return;
+        this.state = { ...this.state, onlineCount: nextOnlineCount };
         this.emit();
         return;
       }

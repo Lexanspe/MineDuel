@@ -38,6 +38,7 @@ function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']
     match: null,
     lastError: null,
     serverClockOffsetMs: 0,
+    onlineCount: null,
   };
 }
 

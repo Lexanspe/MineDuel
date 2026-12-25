@@ -180,11 +180,62 @@ select {
   outline-offset: 3px;
 }
 
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
 .topbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.online-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.online-indicator[hidden] {
+  display: none;
+}
+
+.online-indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.online-indicator-count {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.app-shell.in-match .online-indicator {
+  padding: 2px 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.app-shell.in-match .online-indicator-count {
+  color: var(--text-muted);
 }
 
 /* ---- Sharp Tags / Badges (formerly pills) ---- */
@@ -2962,6 +3013,11 @@ select {
   .topbar {
     gap: 10px;
     margin-bottom: 14px;
+  }
+  .topbar-left {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
   }
   .topbar-right {
     width: 100%;

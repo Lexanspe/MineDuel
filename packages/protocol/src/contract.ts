@@ -106,6 +106,7 @@ export const S2C_EVENTS = Object.freeze({
   AUTH_OK: 'auth.ok',
   PONG: 'pong',
   ERROR: 'error',
+  PRESENCE_COUNT: 'presence.count',
   QUEUE_STATUS: 'queue.status',
   ROOM_STATE: 'room.state',
   ROOM_CLOSED: 'room.closed',
@@ -452,6 +453,11 @@ export interface AuthOkPayload {
   readonly activeMatchId: string | null;
   readonly queueMode: GameMode | null;
   readonly queueRanked: boolean | null;
+  readonly onlineCount?: number;
+}
+
+export interface PresenceCountPayload {
+  readonly onlineCount: number;
 }
 
 export interface PongPayload {
@@ -635,6 +641,7 @@ export interface S2CPayloadMap {
   [S2C_EVENTS.AUTH_OK]: AuthOkPayload;
   [S2C_EVENTS.PONG]: PongPayload;
   [S2C_EVENTS.ERROR]: ErrorPayload;
+  [S2C_EVENTS.PRESENCE_COUNT]: PresenceCountPayload;
   [S2C_EVENTS.QUEUE_STATUS]: QueueStatusPayload;
   [S2C_EVENTS.ROOM_STATE]: RoomStatePayload;
   [S2C_EVENTS.ROOM_CLOSED]: RoomClosedPayload;
@@ -715,6 +722,7 @@ export interface HealthResponse {
   readonly serverNowMs: number;
   readonly activeMatches: number;
   readonly activeRooms: number;
+  readonly onlinePlayers?: number;
 }
 
 export interface EloHistoryPoint {

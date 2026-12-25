@@ -22,10 +22,13 @@ interface SocketState {
   ws: WebSocket;
   userId: string | null;
   username: string | null;
+  replaced: boolean;
 }
 
 export class WsHub {
   private readonly userSockets = new Map<string, SocketState>();
+  private readonly allSockets = new Set<SocketState>();
+  private lastBroadcastCount = -1;
 
   constructor(
     private readonly wss: WebSocketServer,
@@ -53,13 +56,49 @@ export class WsHub {
     return Boolean(st && st.ws.readyState === WebSocket.OPEN);
   };
 
+  getOnlineCount = (): number => {
+    const uniqueUsers = new Set<string>();
+    let anonymousCount = 0;
+    for (const st of this.allSockets) {
+      if (st.replaced || st.ws.readyState !== WebSocket.OPEN) continue;
+      if (st.userId) {
+        uniqueUsers.add(st.userId);
+      } else {
+        anonymousCount += 1;
+      }
+    }
+    return uniqueUsers.size + anonymousCount;
+  };
+
+  private broadcastOnlineCount(forceTarget?: WebSocket): void {
+    const onlineCount = this.getOnlineCount();
+    if (onlineCount !== this.lastBroadcastCount) {
+      this.lastBroadcastCount = onlineCount;
+      const serialized = JSON.stringify({
+        event: S2C_EVENTS.PRESENCE_COUNT,
+        payload: { onlineCount },
+      });
+      for (const st of this.allSockets) {
+        if (!st.replaced && st.ws.readyState === WebSocket.OPEN) {
+          st.ws.send(serialized);
+        }
+      }
+      return;
+    }
+    if (forceTarget && forceTarget.readyState === WebSocket.OPEN) {
+      this.sendRaw(forceTarget, S2C_EVENTS.PRESENCE_COUNT, { onlineCount });
+    }
+  }
+
   private sendRaw<E extends S2CEventName>(ws: WebSocket, event: E, payload: S2CPayloadMap[E]): void {
     if (ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ event, payload }));
   }
 
   private onConnection(ws: WebSocket): void {
-    const state: SocketState = { ws, userId: null, username: null };
+    const state: SocketState = { ws, userId: null, username: null, replaced: false };
+    this.allSockets.add(state);
+    this.broadcastOnlineCount(ws);
 
     ws.on('message', (data) => {
       const raw = typeof data === 'string' ? data : data.toString('utf8');
@@ -67,15 +106,19 @@ export class WsHub {
     });
 
     ws.on('close', () => {
-      if (!state.userId) return;
-      const current = this.userSockets.get(state.userId);
-      if (current !== state) return;
-      this.userSockets.delete(state.userId);
+      this.allSockets.delete(state);
+      if (state.userId) {
+        const current = this.userSockets.get(state.userId);
+        if (current === state) {
+          this.userSockets.delete(state.userId);
 
-      const { matchManager, queueManager, roomManager } = this.getManagers();
-      queueManager.dequeue(state.userId, false);
-      roomManager.setConnected(state.userId, false);
-      matchManager.handleDisconnect(state.userId);
+          const { matchManager, queueManager, roomManager } = this.getManagers();
+          queueManager.dequeue(state.userId, false);
+          roomManager.setConnected(state.userId, false);
+          matchManager.handleDisconnect(state.userId);
+        }
+      }
+      this.broadcastOnlineCount();
     });
 
     ws.on('error', () => {
@@ -126,18 +169,26 @@ export class WsHub {
         });
         return;
       }
+      if (state.ws.readyState !== WebSocket.OPEN || !this.allSockets.has(state)) {
+        return;
+      }
+
+      if (state.userId && state.userId !== user.userId && this.userSockets.get(state.userId) === state) {
+        this.userSockets.delete(state.userId);
+      }
 
       const existing = this.userSockets.get(user.userId);
       state.userId = user.userId;
       state.username = user.username;
+      state.replaced = false;
       this.userSockets.set(user.userId, state);
-      if (
-        existing &&
-        existing !== state &&
-        (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING)
-      ) {
-        existing.ws.close(4001, 'Replaced by new connection');
+      if (existing && existing !== state) {
+        existing.replaced = true;
+        if (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING) {
+          existing.ws.close(4001, 'Replaced by new connection');
+        }
       }
+      this.broadcastOnlineCount();
 
       const { matchManager, queueManager, roomManager } = this.getManagers();
       const activeMatch = matchManager.getMatchForUser(user.userId);
@@ -152,6 +203,7 @@ export class WsHub {
         activeMatchId: activeMatch?.matchId ?? null,
         queueMode: queueState?.mode ?? null,
         queueRanked: queueState?.isRanked ?? null,
+        onlineCount: this.getOnlineCount(),
       });
 
       if (activeRoomCode) {
@@ -358,9 +410,14 @@ export class WsHub {
   }
 
   closeAll(): void {
+    for (const st of this.allSockets) {
+      st.ws.terminate();
+    }
     for (const st of this.userSockets.values()) {
       st.ws.terminate();
     }
+    this.allSockets.clear();
     this.userSockets.clear();
+    this.lastBroadcastCount = -1;
   }
 }

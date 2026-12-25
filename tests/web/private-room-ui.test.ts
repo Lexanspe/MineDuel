@@ -58,6 +58,7 @@ function makeSnapshot(userId: string, room: RoomSnapshot | null = null): ClientS
     match: null,
     lastError: null,
     serverClockOffsetMs: 0,
+    onlineCount: null,
   };
 }
 

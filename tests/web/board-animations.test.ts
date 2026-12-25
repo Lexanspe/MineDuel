@@ -221,6 +221,7 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
       match: null,
       lastError: null,
       serverClockOffsetMs: 0,
+      onlineCount: null,
     };
     const html = authBar.render(snap);
     expect(html).not.toContain('id="topbar-elo-ng"');

@@ -236,6 +236,8 @@ const render = (): void => {
     lastTopbarKey = topbarKey;
     topbarSlot.innerHTML = authBar.render(snap);
     authBar.bind(topbarSlot);
+  } else {
+    authBar.patchOnlineCount(topbarSlot, snap);
   }
 
   // 2. Update error banner only when error changes (smooth exit when cleared).
@@ -647,6 +649,7 @@ const handleLogout = (): void => {
   viewingSettings = false;
   confirmModal = null;
   clearRoomQueryParam();
+  client.connectPresence();
   render();
 };
 
@@ -841,9 +844,30 @@ const tryJoinPendingRoom = (snap: ClientSnapshot): void => {
   }
 };
 
+let prevSnap: ClientSnapshot | null = null;
 let prevConnectionStatus = client.getSnapshot().connectionStatus;
 let prevSubMatchId: string | null = client.getSnapshot().match?.matchId ?? null;
+const isPresenceOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): boolean =>
+  prev.onlineCount !== next.onlineCount &&
+  prev.connectionStatus === next.connectionStatus &&
+  prev.user === next.user &&
+  prev.token === next.token &&
+  prev.queueMode === next.queueMode &&
+  prev.queueRanked === next.queueRanked &&
+  prev.queueJoinedAtMs === next.queueJoinedAtMs &&
+  prev.queueSize === next.queueSize &&
+  prev.room === next.room &&
+  prev.match === next.match &&
+  prev.lastError === next.lastError &&
+  prev.serverClockOffsetMs === next.serverClockOffsetMs;
+
 client.subscribe((snap) => {
+  const prev = prevSnap;
+  prevSnap = snap;
+  if (prev !== null && isPresenceOnlyChange(prev, snap)) {
+    authBar.patchOnlineCount(topbarSlot, snap);
+    return;
+  }
   const nextMatchId = snap.match?.matchId ?? null;
   if (snap.match || snap.room) {
     viewingProfile = false;
@@ -886,6 +910,9 @@ async function bootstrap(): Promise<void> {
     } catch {
       // Leave on landing screen if guest creation fails
     }
+  }
+  if (!client.getSnapshot().token) {
+    client.connectPresence();
   }
   if (viewingSolo) {
     soloView.openMenu();

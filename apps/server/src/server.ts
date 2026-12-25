@@ -69,6 +69,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     matchManager,
     roomManager,
     isUserOnline: wsHub.isUserOnline,
+    getOnlineCount: wsHub.getOnlineCount,
   });
   const httpServer = createServer((req, res) => {
     void apiHandler(req, res);
