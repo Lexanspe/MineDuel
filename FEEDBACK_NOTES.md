@@ -1,6 +1,6 @@
 # Feedback Notes
 
-> **Note:** Personal feedback backlog. Do not implement or modify any code for these items unless explicitly requested.
+> **Note:** Personal feedback backlog. Do not implement or modify any code for these items unless explicitly requested. Whenever an item in `## Queued / Next` is completed, move it to [`DONE.md`](./DONE.md) as a concise 1-line entry rather than simply deleting it.
 
 ## Queued / Next
 

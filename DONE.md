@@ -1,0 +1,11 @@
+# Done
+
+Concise archive of completed feedback items and polish passes (closed-issues style). Move finished entries from [`FEEDBACK_NOTES.md`](./FEEDBACK_NOTES.md) here as short 1-line bullets.
+
+## Completed
+
+- [x] **Clean board rendering polish** — Fixed outer/inner corner bleed, switched Clean flags to single-color flat silhouettes, added minimal centered dividers strictly between adjacent revealed cells, and kept flagged cells borderless/tickless. (`db42b34`)
+- [x] **Mobile number-press / chord preview highlight** — Reused desktop chord-preview highlight on touch input, clearing on release, cancel, pan, or pinch in both `classic` and `clean` themes. (`db42b34`)
+- [x] **SFX loudness boost & soft limiter** — Added `SFX_OUTPUT_BOOST` pre-gain into a `DynamicsCompressorNode` soft limiter with smooth `0%–100%` master volume scaling. (`db42b34`)
+- [x] **UI transitions & animations** — Added Solo circular expand/exit, Settings fade/slide, opening/first-tap radial reveal waves, end-of-game board center settle with compact dismissible result card, and post-game `Start new game` bar (`animationsEnabled` respected). (`db42b34`)
+- [x] **Solo PC camera controls & custom board colors** — Added Solo-only mouse-wheel cursor zoom and middle-click drag pan, plus unrevealed/revealed color pickers with automatic high-contrast numbers and a live 4×4 preview in Settings. (`464f318`)
