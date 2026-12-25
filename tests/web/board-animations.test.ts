@@ -4,6 +4,7 @@ import type { PublicCellState } from '@minesweeper/protocol';
 import {
   BoardAnimationController,
   CHASE_URGENCY_MS,
+  WIN_AUTO_FLAG_TOTAL_MS,
   computeChaseDrainRatio,
   createConfettiSpecs,
   getChaseUrgency,
@@ -381,10 +382,21 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     solo.syncBoard('solo_classic', ['mine_hit', 'hidden'], 6010, 2);
     expect(solo.hasActive(6360)).toBe(false);
 
-    // Multiplayer (default pacing) remains completely untouched (~340–450ms).
+    // Multiplayer (default pacing) keeps fast loss/explosion timing (~340–450ms) untouched.
     mp.syncBoard('mp_loss', ['hidden', 'hidden'], 7000, 2);
     mp.syncBoard('mp_loss', ['mine_hit', 'hidden'], 7010, 2);
     mp.triggerRoundFinish('loss', 7010);
     expect(mp.hasActive(7500)).toBe(false);
+
+    // Multiplayer win ALSO staggers auto-flags smoothly over ~1.0–1.5s (even when triggerRoundFinish precedes syncBoard).
+    const mpBefore = new Array<PublicCellState>(16).fill('hidden');
+    const mpAfter: PublicCellState[] = mpBefore.map((_, idx) => (idx % 3 === 0 ? 'flagged' : 'revealed'));
+    mp.syncBoard('mp_win', mpBefore, 8000, 4);
+    mp.triggerRoundFinish('win', 8010);
+    mp.syncBoard('mp_win', mpAfter, 8010, 4);
+    expect(mp.getCellAnim(0, 8040)?.waiting).toBeUndefined();
+    expect(mp.getCellAnim(15, 8040)?.waiting).toBe(true);
+    expect(mp.hasActive(8010 + WIN_AUTO_FLAG_TOTAL_MS - 150)).toBe(true);
+    expect(mp.hasActive(8010 + WIN_AUTO_FLAG_TOTAL_MS + 100)).toBe(false);
   });
 });

@@ -67,12 +67,16 @@ const MINE_OVERLAY_SWEEP_MS = 340;
 const MINE_OVERLAY_LOSS_DELAY_MS = 110;
 const LONG_PRESS_CUE_MS = 220;
 
-// Solo-only extended end-of-game animation timings (~1.5–1.85s total; MP stays on defaults above).
+// Shared smooth win auto-flag wave (~1.3s total across both Solo and Multiplayer).
+export const WIN_AUTO_FLAG_TOTAL_MS = 1300;
+const WIN_AUTO_FLAG_MIN_DURATION_MS = 260;
+const WIN_AUTO_FLAG_MAX_DURATION_MS = 440;
+const WIN_AUTO_FLAG_SINGLE_DELAY_MS = 80;
+
+// Solo-only extended end-of-game animation timings (~1.5–1.85s total; MP loss stays on defaults above).
 const SOLO_FINISH_WIN_FRAME_MS = 1750;
 const SOLO_FINISH_LOSS_FRAME_MS = 1800;
 const SOLO_FINISH_DRAW_FRAME_MS = 1500;
-const SOLO_WIN_FLAG_DURATION_MS = 420;
-const SOLO_WIN_FLAG_MAX_DELAY_MS = 1150;
 const SOLO_WIN_REVEAL_DURATION_MS = 420;
 const SOLO_WIN_REVEAL_MAX_DELAY_MS = 950;
 const SOLO_LOSS_MINE_CELL_MS = 950;
@@ -293,16 +297,50 @@ export class BoardAnimationController {
     };
   }
 
+  private applyWinFlagStagger(flagIndices: readonly number[], nowMs: number): void {
+    const count = flagIndices.length;
+    if (count === 0) return;
+    if (count === 1) {
+      this.cellAnims.set(flagIndices[0]!, {
+        type: 'flag_place',
+        startedAtMs: nowMs,
+        durationMs: WIN_AUTO_FLAG_MAX_DURATION_MS,
+        delayMs: WIN_AUTO_FLAG_SINGLE_DELAY_MS,
+      });
+      return;
+    }
+
+    const width = this.lastBoardWidth;
+    const sorted = [...flagIndices];
+    if (width > 0) {
+      sorted.sort((a, b) => {
+        const da = (a % width) + Math.floor(a / width);
+        const db = (b % width) + Math.floor(b / width);
+        if (da !== db) return da - db;
+        return (a % width) - (b % width);
+      });
+    }
+
+    const flagDurationMs = Math.max(
+      WIN_AUTO_FLAG_MIN_DURATION_MS,
+      Math.min(WIN_AUTO_FLAG_MAX_DURATION_MS, Math.round(480 - count * 3)),
+    );
+    const maxDelayMs = Math.max(400, WIN_AUTO_FLAG_TOTAL_MS - flagDurationMs);
+    for (let i = 0; i < count; i++) {
+      const idx = sorted[i]!;
+      const delayMs = Math.round((i / (count - 1)) * maxDelayMs);
+      this.cellAnims.set(idx, {
+        type: 'flag_place',
+        startedAtMs: nowMs,
+        durationMs: flagDurationMs,
+        delayMs,
+      });
+    }
+  }
+
   triggerRoundFinish(outcome: BoardFinishOutcome, nowMs: number): void {
     if (!this.enabled) return;
     this.roundFinish = { outcome, startedAtMs: nowMs };
-
-    if (this.pacing !== 'solo') return;
-
-    const totalCells = this.prevCells?.length ?? 0;
-    const width = this.lastBoardWidth;
-    const height = width > 0 ? Math.ceil(totalCells / width) : 0;
-    const maxDiag = width > 0 && height > 0 ? Math.max(1, width + height - 2) : 1;
 
     if (outcome === 'win') {
       const flagIndices: number[] = [];
@@ -312,26 +350,12 @@ export class BoardAnimationController {
         else if (anim.type === 'reveal') revealIndices.push(idx);
       }
 
+      // Smooth ~1.3s staggered auto-flag wave applies to BOTH Solo and Multiplayer wins.
       if (flagIndices.length > 0) {
-        const count = flagIndices.length;
-        for (let i = 0; i < count; i++) {
-          const idx = flagIndices[i]!;
-          const delayMs =
-            width > 0 && height > 0
-              ? Math.round((((idx % width) + Math.floor(idx / width)) / maxDiag) * SOLO_WIN_FLAG_MAX_DELAY_MS)
-              : count <= 1
-                ? 0
-                : Math.round((i / (count - 1)) * SOLO_WIN_FLAG_MAX_DELAY_MS);
-          this.cellAnims.set(idx, {
-            type: 'flag_place',
-            startedAtMs: nowMs,
-            durationMs: SOLO_WIN_FLAG_DURATION_MS,
-            delayMs,
-          });
-        }
+        this.applyWinFlagStagger(flagIndices, nowMs);
       }
 
-      if (revealIndices.length > 0) {
+      if (this.pacing === 'solo' && revealIndices.length > 0) {
         const count = revealIndices.length;
         for (let i = 0; i < count; i++) {
           const idx = revealIndices[i]!;
@@ -353,7 +377,12 @@ export class BoardAnimationController {
           });
         }
       }
-    } else if (outcome === 'loss') {
+      return;
+    }
+
+    if (this.pacing !== 'solo') return;
+
+    if (outcome === 'loss') {
       for (const [idx, anim] of this.cellAnims.entries()) {
         if (anim.type === 'mine_hit') {
           this.cellAnims.set(idx, {
@@ -462,6 +491,7 @@ export class BoardAnimationController {
       const flagPlaceDuration = isClean ? CLEAN_FLAG_PLACE_DURATION_MS : FLAG_PLACE_DURATION_MS;
       const flagRemoveDuration = isClean ? CLEAN_FLAG_REMOVE_DURATION_MS : FLAG_REMOVE_DURATION_MS;
       const newlyRevealed: number[] = [];
+      const newlyFlagged: number[] = [];
       let triggeredMine = false;
 
       for (let i = 0; i < cells.length; i++) {
@@ -488,6 +518,7 @@ export class BoardAnimationController {
             delayMs: 0,
           });
         } else if (next === 'flagged' && prev === 'hidden') {
+          newlyFlagged.push(i);
           this.cellAnims.set(i, {
             type: 'flag_place',
             startedAtMs: nowMs,
@@ -556,6 +587,10 @@ export class BoardAnimationController {
         }
       } else if (newlyRevealed.length > 0) {
         this.pendingRevealOrigin = null;
+      }
+
+      if (newlyFlagged.length > 0 && this.roundFinish?.outcome === 'win') {
+        this.applyWinFlagStagger(newlyFlagged, nowMs);
       }
 
       if (triggeredMine) {

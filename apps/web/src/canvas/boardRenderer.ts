@@ -1453,6 +1453,7 @@ export class BoardRenderer {
                 const p = cellAnim.raw;
                 const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
                 ctx.save();
+                ctx.globalAlpha = Math.min(1, p * 1.8);
                 ctx.translate(px + s / 2, py + s / 2);
                 ctx.scale(scale, scale);
                 this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
@@ -1818,8 +1819,21 @@ export class BoardRenderer {
       }
     }
 
+    // While a staggered win auto-flag is still waiting its turn, render it visually as unrevealed
+    // so both its background tile and flag icon appear smoothly in wave order instead of snapping.
+    let visualCells: readonly PublicCellState[] = data.cells;
+    for (let i = 0; i < data.cells.length; i++) {
+      if (data.cells[i] === 'flagged') {
+        const ca = this.anim.getCellAnim(i, nowMs);
+        if (ca && ca.type === 'flag_place' && ca.waiting) {
+          if (visualCells === data.cells) visualCells = data.cells.slice();
+          (visualCells as PublicCellState[])[i] = 'hidden';
+        }
+      }
+    }
+
     // Layer 2: Unrevealed (`hidden`) regions only (flagged cells are outside so borders stay straight under flags).
-    const unrevLoops = tracePaddedUnrevealedLoops(data.cells, data.width, data.height, 'split');
+    const unrevLoops = tracePaddedUnrevealedLoops(visualCells, data.width, data.height, 'split');
     if (unrevLoops.length > 0) {
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
       this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
@@ -1834,7 +1848,7 @@ export class BoardRenderer {
       for (let y = 0; y < data.height; y++) {
         for (let x = 0; x < data.width; x++) {
           const idx = y * data.width + x;
-          if ((data.cells[idx] ?? 'hidden') !== 'hidden') continue;
+          if ((visualCells[idx] ?? 'hidden') !== 'hidden') continue;
           const px = x * s;
           const py = y * s;
           const cellAnim = this.anim.getCellAnim(idx, nowMs);
@@ -1886,7 +1900,7 @@ export class BoardRenderer {
 
     // Layer 2b: Flagged tiles rendered independently with distinct bg and clipped revealed-bg border.
     const flagLoops = tracePaddedPredicateLoops(
-      data.cells,
+      visualCells,
       data.width,
       data.height,
       (state) => state === 'flagged',
@@ -1912,7 +1926,7 @@ export class BoardRenderer {
     for (let y = 0; y < data.height; y++) {
       for (let x = 0; x < data.width; x++) {
         const idx = y * data.width + x;
-        if ((data.cells[idx] ?? 'hidden') !== 'flagged') continue;
+        if ((visualCells[idx] ?? 'hidden') !== 'flagged') continue;
         const px = x * s;
         const py = y * s;
         const cellAnim = this.anim.getCellAnim(idx, nowMs);
@@ -1925,6 +1939,7 @@ export class BoardRenderer {
                 ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
                 : 1.1 - ((p - 0.55) / 0.45) * 0.1;
             ctx.save();
+            ctx.globalAlpha = Math.min(1, p * 1.8);
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(flagScale, flagScale);
             this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);

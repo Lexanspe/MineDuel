@@ -274,6 +274,8 @@ export class MatchViewController {
   private chaseExitTimer: ReturnType<typeof setTimeout> | null = null;
   private penaltyToastTimer: ReturnType<typeof setTimeout> | null = null;
   private confettiTimer: ReturnType<typeof setTimeout> | null = null;
+  private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
+  private delayedResultRoundKey: string | null = null;
   private resultStatsOpen = false;
   private outcomeDismissedKey: string | null = null;
   private winConfettiRoundKey: string | null = null;
@@ -454,10 +456,19 @@ export class MatchViewController {
     }
   }
 
+  private clearResultRevealTimer(): void {
+    if (this.resultRevealTimer) {
+      clearTimeout(this.resultRevealTimer);
+      this.resultRevealTimer = null;
+    }
+    this.delayedResultRoundKey = null;
+  }
+
   destroy(): void {
     this.stopLoop();
     this.clearChaseExitTimer();
     this.clearPenaltyToastTimer();
+    this.clearResultRevealTimer();
     this.clearConfetti();
     this.boardAnim.reset();
     if (this.renderer) {
@@ -682,8 +693,12 @@ export class MatchViewController {
     if (!m) return;
     const myId = snap.user?.userId ?? '';
     const r = m.lastRoundEnded;
-    root.closest('.app-shell')?.classList.toggle('has-result', Boolean(r));
-    if (!r) {
+    const roundFinKey = r ? `${m.matchId}:${r.roundNumber}` : null;
+    const deferringForAutoFlags = Boolean(
+      roundFinKey && this.delayedResultRoundKey === roundFinKey && this.resultRevealTimer !== null,
+    );
+    root.closest('.app-shell')?.classList.toggle('has-result', Boolean(r) && !deferringForAutoFlags);
+    if (!r || deferringForAutoFlags) {
       if (this.lastResultKey !== '') {
         this.lastResultKey = '';
         this.lastEloKey = '';
@@ -1016,12 +1031,29 @@ export class MatchViewController {
             this.winConfettiRoundKey = finKey;
             this.spawnWinConfetti(root);
           }
+          // Let the ~1.3s win auto-flag wave play out unobstructed before showing the result card.
+          if (anim && m.status === 'FINISHED') {
+            this.clearResultRevealTimer();
+            this.delayedResultRoundKey = finKey;
+            this.resultRevealTimer = setTimeout(() => {
+              this.resultRevealTimer = null;
+              this.delayedResultRoundKey = null;
+              const latest = this.client.getSnapshot();
+              if (latest.match) {
+                this.patchResultSlot(root, latest);
+              }
+            }, 1150);
+          }
         } else if (outcome === 'loss' || m.status === 'LOST_MINE') {
+          this.clearResultRevealTimer();
           this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-blast-loss');
+        } else {
+          this.clearResultRevealTimer();
         }
       }
     } else {
       this.finishedRoundKey = null;
+      this.clearResultRevealTimer();
     }
 
     this.patchOutcomeBanner(root, m, myId, anim);
