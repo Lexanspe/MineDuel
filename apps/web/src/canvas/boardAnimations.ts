@@ -338,6 +338,30 @@ export class BoardAnimationController {
     }
   }
 
+  private applySoloWinRevealStagger(revealIndices: readonly number[], nowMs: number): void {
+    const count = revealIndices.length;
+    if (this.pacing !== 'solo' || count === 0) return;
+    for (let i = 0; i < count; i++) {
+      const idx = revealIndices[i]!;
+      const existing = this.cellAnims.get(idx);
+      const scaledDelay =
+        count <= 1
+          ? 0
+          : Math.min(
+              SOLO_WIN_REVEAL_MAX_DELAY_MS,
+              existing?.delayMs
+                ? Math.round(existing.delayMs * 3.5)
+                : Math.round((i / (count - 1)) * Math.min(SOLO_WIN_REVEAL_MAX_DELAY_MS, count * 28)),
+            );
+      this.cellAnims.set(idx, {
+        type: 'reveal',
+        startedAtMs: nowMs,
+        durationMs: Math.max(existing?.durationMs ?? 0, SOLO_WIN_REVEAL_DURATION_MS),
+        delayMs: scaledDelay,
+      });
+    }
+  }
+
   triggerRoundFinish(outcome: BoardFinishOutcome, nowMs: number): void {
     if (!this.enabled) return;
     this.roundFinish = { outcome, startedAtMs: nowMs };
@@ -356,26 +380,7 @@ export class BoardAnimationController {
       }
 
       if (this.pacing === 'solo' && revealIndices.length > 0) {
-        const count = revealIndices.length;
-        for (let i = 0; i < count; i++) {
-          const idx = revealIndices[i]!;
-          const existing = this.cellAnims.get(idx);
-          const scaledDelay =
-            count <= 1
-              ? 0
-              : Math.min(
-                  SOLO_WIN_REVEAL_MAX_DELAY_MS,
-                  existing?.delayMs
-                    ? Math.round(existing.delayMs * 3.5)
-                    : Math.round((i / (count - 1)) * Math.min(SOLO_WIN_REVEAL_MAX_DELAY_MS, count * 28)),
-                );
-          this.cellAnims.set(idx, {
-            type: 'reveal',
-            startedAtMs: nowMs,
-            durationMs: Math.max(existing?.durationMs ?? 0, SOLO_WIN_REVEAL_DURATION_MS),
-            delayMs: scaledDelay,
-          });
-        }
+        this.applySoloWinRevealStagger(revealIndices, nowMs);
       }
       return;
     }
@@ -500,14 +505,19 @@ export class BoardAnimationController {
         if (prev === next) continue;
 
         if (next === 'mine_hit') {
+          const isSoloLoss = this.pacing === 'solo' && this.roundFinish?.outcome === 'loss';
           this.cellAnims.set(i, {
             type: 'mine_hit',
             startedAtMs: nowMs,
-            durationMs: MINE_CELL_DURATION_MS,
+            durationMs: isSoloLoss ? SOLO_LOSS_MINE_CELL_MS : MINE_CELL_DURATION_MS,
           });
-          this.mineBlast = { cellIndex: i, startedAtMs: nowMs, durationMs: MINE_BLAST_DURATION_MS };
-          this.mineShakeDurationMs = MINE_SHAKE_DURATION_MS;
-          this.mineFlashDurationMs = MINE_FLASH_DURATION_MS;
+          this.mineBlast = {
+            cellIndex: i,
+            startedAtMs: nowMs,
+            durationMs: isSoloLoss ? SOLO_LOSS_MINE_BLAST_MS : MINE_BLAST_DURATION_MS,
+          };
+          this.mineShakeDurationMs = isSoloLoss ? SOLO_LOSS_MINE_SHAKE_MS : MINE_SHAKE_DURATION_MS;
+          this.mineFlashDurationMs = isSoloLoss ? SOLO_LOSS_MINE_FLASH_MS : MINE_FLASH_DURATION_MS;
           triggeredMine = true;
         } else if (next === 'revealed' && (prev === 'hidden' || prev === 'flagged')) {
           newlyRevealed.push(i);
@@ -589,6 +599,10 @@ export class BoardAnimationController {
         this.pendingRevealOrigin = null;
       }
 
+      if (newlyRevealed.length > 0 && this.pacing === 'solo' && this.roundFinish?.outcome === 'win') {
+        this.applySoloWinRevealStagger(newlyRevealed, nowMs);
+      }
+
       if (newlyFlagged.length > 0 && this.roundFinish?.outcome === 'win') {
         this.applyWinFlagStagger(newlyFlagged, nowMs);
       }
@@ -644,7 +658,15 @@ export class BoardAnimationController {
     if (!anim) return null;
     const delay = anim.delayMs ?? 0;
     const elapsed = nowMs - anim.startedAtMs;
-    if (elapsed < 0 || elapsed >= delay + anim.durationMs) {
+    if (elapsed < 0) {
+      return {
+        type: anim.type,
+        raw: 0,
+        progress: 0,
+        waiting: true,
+      };
+    }
+    if (elapsed >= delay + anim.durationMs) {
       this.cellAnims.delete(idx);
       return null;
     }

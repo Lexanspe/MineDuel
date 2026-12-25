@@ -572,10 +572,10 @@ export class SoloViewController {
   }
 
   private afterAction(root: HTMLElement): void {
-    this.paintFrame(root);
     if (this.session?.isFinished()) {
       this.handleRunFinished(root);
     }
+    this.paintFrame(root);
     this.startLoop(root);
   }
 

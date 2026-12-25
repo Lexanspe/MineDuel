@@ -403,12 +403,15 @@ export class BoardRenderer {
     }
   }
 
+  private rerenderLast(): void {
+    if (!this.lastData) return;
+    this.render({ ...this.lastData, nowMs: performance.now() });
+  }
+
   setUiTheme(theme: UiTheme): void {
     this.uiTheme = theme;
     this.anim.setStyle(theme);
-    if (this.lastData) {
-      this.render(this.lastData);
-    }
+    this.rerenderLast();
   }
 
   setBoardColors(colors: BoardColors): void {
@@ -416,16 +419,12 @@ export class BoardRenderer {
       unrevealed: normalizeHexColor(colors.unrevealed),
       revealed: normalizeHexColor(colors.revealed),
     };
-    if (this.lastData) {
-      this.render(this.lastData);
-    }
+    this.rerenderLast();
   }
 
   setNumberColorMode(mode: NumberColorMode): void {
     this.numberColorMode = mode;
-    if (this.lastData) {
-      this.render(this.lastData);
-    }
+    this.rerenderLast();
   }
 
   setTouchHoverEnabled(enabled: boolean): void {
@@ -441,8 +440,8 @@ export class BoardRenderer {
         this.chordPreviewCenter = null;
         changed = true;
       }
-      if (changed && this.lastData) {
-        this.render(this.lastData);
+      if (changed) {
+        this.rerenderLast();
       }
     }
   }
@@ -510,7 +509,7 @@ export class BoardRenderer {
     if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
       this.callbacks.onZoomChange?.(this.camera.zoom);
       if (this.lastData && !this.touch.isMultiTouchGesture()) {
-        this.render(this.lastData);
+        this.rerenderLast();
       }
     }
   }
@@ -542,7 +541,7 @@ export class BoardRenderer {
       this.camera = target;
       this.applyCameraTransform();
       this.callbacks.onZoomChange?.(this.camera.zoom);
-      if (this.lastData) this.render(this.lastData);
+      this.rerenderLast();
       return;
     }
 
@@ -563,7 +562,7 @@ export class BoardRenderer {
         this.applyCameraTransform();
         this.callbacks.onZoomChange?.(this.camera.zoom);
         if (this.lastData && !this.touch.isMultiTouchGesture()) {
-          this.render(this.lastData);
+          this.rerenderLast();
         }
         return;
       }
@@ -610,7 +609,7 @@ export class BoardRenderer {
         this.wheelRenderTimer = setTimeout(() => {
           this.wheelRenderTimer = null;
           if (this.lastData && !this.touch.isMultiTouchGesture()) {
-            this.render(this.lastData);
+            this.rerenderLast();
           }
         }, 120);
       }
@@ -660,15 +659,13 @@ export class BoardRenderer {
     const hadHighlight =
       this.hoverCell !== null || this.touchHoverCell !== null || this.chordPreviewCenter !== null;
     this.clearPointerState();
-    if (hadHighlight && this.lastData) {
-      this.render(this.lastData);
+    if (hadHighlight) {
+      this.rerenderLast();
     }
   };
 
   private onWindowResize = (): void => {
-    if (this.lastData) {
-      this.render(this.lastData);
-    }
+    this.rerenderLast();
   };
 
   private clearLongPressTimer(): void {
@@ -723,7 +720,7 @@ export class BoardRenderer {
           if (prevW > 0 && prevH > 0 && !this.touch.isMultiTouchGesture()) {
             this.camera = adjustCameraForViewportResize(this.camera, prevW, prevH, this.getBounds());
           }
-          this.render(this.lastData);
+          this.rerenderLast();
         }
       });
       this.resizeObserver.observe(this.viewportEl);
@@ -851,7 +848,7 @@ export class BoardRenderer {
       if (this.leftDown) {
         this.chordPreviewCenter = pt;
         this.chordExecutedInPress = true;
-        this.render(this.lastData);
+        this.rerenderLast();
         return;
       }
       // Instant secondary action (Flag in Reveal mode, Reveal/Chord in Flag mode).
@@ -865,13 +862,13 @@ export class BoardRenderer {
     if (this.leftDown && this.rightDown) {
       this.chordPreviewCenter = pt;
       this.chordExecutedInPress = true;
-      this.render(this.lastData);
+      this.rerenderLast();
       return;
     }
 
     if (this.leftDown && leftChord && cell === 'revealed' && val > 0) {
       this.chordPreviewCenter = pt;
-      this.render(this.lastData);
+      this.rerenderLast();
     }
   };
 
@@ -881,7 +878,7 @@ export class BoardRenderer {
     if (!this.isEnabled()) {
       if (this.hoverCell || this.chordPreviewCenter) {
         this.clearPlayInputState();
-        if (this.lastData) this.render(this.lastData);
+        this.rerenderLast();
       }
       return;
     }
@@ -892,17 +889,16 @@ export class BoardRenderer {
       this.chordPreviewCenter = pt;
     }
     if (
-      this.lastData &&
-      (prevHover?.x !== pt?.x || prevHover?.y !== pt?.y || this.chordPreviewCenter !== null)
+      prevHover?.x !== pt?.x || prevHover?.y !== pt?.y || this.chordPreviewCenter !== null
     ) {
-      this.render(this.lastData);
+      this.rerenderLast();
     }
   };
 
   private onMouseLeave = (): void => {
     if (this.activeTouchId !== null || performance.now() - this.lastTouchAtMs < 600) return;
     this.hoverCell = null;
-    if (this.lastData) this.render(this.lastData);
+    this.rerenderLast();
   };
 
   private onWindowMouseUp = (ev: MouseEvent): void => {
@@ -935,7 +931,7 @@ export class BoardRenderer {
         }
       }
       if (!this.rightDown) this.chordExecutedInPress = false;
-      this.render(this.lastData);
+      this.rerenderLast();
       return;
     }
 
@@ -946,7 +942,7 @@ export class BoardRenderer {
       }
       this.chordPreviewCenter = null;
       if (!this.leftDown) this.chordExecutedInPress = false;
-      this.render(this.lastData);
+      this.rerenderLast();
     }
   };
 
@@ -979,7 +975,7 @@ export class BoardRenderer {
       if (this.touchHoverCell !== null || this.chordPreviewCenter !== null) {
         this.touchHoverCell = null;
         this.chordPreviewCenter = null;
-        this.render(this.lastData);
+        this.rerenderLast();
       }
       return;
     }
@@ -994,7 +990,7 @@ export class BoardRenderer {
     if (this.touchHoverCell !== null || this.chordPreviewCenter !== null) {
       this.touchHoverCell = null;
       this.chordPreviewCenter = null;
-      this.render(this.lastData);
+      this.rerenderLast();
     }
     if (!pt) {
       return;
@@ -1022,11 +1018,11 @@ export class BoardRenderer {
         if (leftChordHover && hoverState === 'revealed' && hoverVal > 0) {
           this.chordPreviewCenter = hoverPt;
           this.touchHoverCell = null;
-          this.render(this.lastData);
+          this.rerenderLast();
         } else if (hoverState === 'hidden') {
           this.touchHoverCell = hoverPt;
           this.chordPreviewCenter = null;
-          this.render(this.lastData);
+          this.rerenderLast();
         }
       }, TOUCH_HOVER_DELAY_MS);
     }
@@ -1066,7 +1062,7 @@ export class BoardRenderer {
           // ignore unsupported vibrate errors
         }
         this.anim.triggerLongPressCue(idx, action, performance.now());
-        if (this.lastData) this.render(this.lastData);
+        this.rerenderLast();
       }
     }, TOUCH_LONG_PRESS_MS);
   };
@@ -1124,8 +1120,8 @@ export class BoardRenderer {
     if (res.zoomChanged) {
       this.callbacks.onZoomChange?.(this.camera.zoom);
     }
-    if (clearedHighlight && this.lastData) {
-      this.render(this.lastData);
+    if (clearedHighlight) {
+      this.rerenderLast();
     }
   };
 
@@ -1162,8 +1158,8 @@ export class BoardRenderer {
       this.executeAction(action, cellPt.x, cellPt.y);
     }
 
-    if ((res.needsPostPinchRender || hadTouchHighlight) && this.lastData) {
-      this.render(this.lastData);
+    if (res.needsPostPinchRender || hadTouchHighlight) {
+      this.rerenderLast();
     }
   }
 

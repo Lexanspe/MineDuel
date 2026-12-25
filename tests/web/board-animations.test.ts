@@ -399,4 +399,69 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(mp.hasActive(8010 + WIN_AUTO_FLAG_TOTAL_MS - 150)).toBe(true);
     expect(mp.hasActive(8010 + WIN_AUTO_FLAG_TOTAL_MS + 100)).toBe(false);
   });
+
+  it('keeps cell animations waiting instead of deleting them when sampled with an earlier timestamp', () => {
+    const ctrl = new BoardAnimationController({ pacing: 'solo' });
+    const before = new Array<PublicCellState>(9).fill('hidden');
+    const after: PublicCellState[] = before.map((_, idx) => (idx % 2 === 0 ? 'flagged' : 'revealed'));
+    ctrl.syncBoard('neg_elapsed', before, 1000, 3);
+    ctrl.triggerRoundFinish('win', 1010);
+    ctrl.syncBoard('neg_elapsed', after, 1010, 3);
+
+    // Sampling with a slightly stale timestamp (1005 < 1010) must not delete the animation.
+    expect(ctrl.getCellAnim(0, 1005)).toEqual({
+      type: 'flag_place',
+      raw: 0,
+      progress: 0,
+      waiting: true,
+    });
+    expect(ctrl.getCellAnim(8, 1005)).toEqual({
+      type: 'flag_place',
+      raw: 0,
+      progress: 0,
+      waiting: true,
+    });
+
+    // Subsequent frames still play the full staggered wave cleanly.
+    expect(ctrl.getCellAnim(0, 1040)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(8, 1040)?.waiting).toBe(true);
+    expect(ctrl.getCellAnim(8, 1010 + WIN_AUTO_FLAG_TOTAL_MS - 50)?.type).toBe('flag_place');
+  });
+
+  it('applies solo win stagger and solo loss durations when triggerRoundFinish precedes syncBoard', () => {
+    const solo = new BoardAnimationController({ pacing: 'solo' });
+
+    // Solo win: triggerRoundFinish('win', t0) before syncBoard(..., t1).
+    const beforeWin = new Array<PublicCellState>(9).fill('hidden');
+    const afterWin: PublicCellState[] = [
+      'flagged', 'revealed', 'revealed',
+      'revealed', 'flagged', 'revealed',
+      'revealed', 'revealed', 'flagged',
+    ];
+    solo.syncBoard('solo_win_pre', beforeWin, 1000, 3);
+    solo.triggerRoundFinish('win', 1005);
+    solo.syncBoard('solo_win_pre', afterWin, 1010, 3);
+
+    // Auto-flags receive staggered delays spanning ~WIN_AUTO_FLAG_TOTAL_MS (1300ms).
+    expect(solo.getCellAnim(0, 1040)?.waiting).toBeUndefined();
+    expect(solo.getCellAnim(8, 1040)?.waiting).toBe(true);
+    expect(solo.getCellAnim(8, 1010 + WIN_AUTO_FLAG_TOTAL_MS - 50)?.type).toBe('flag_place');
+    expect(solo.getCellAnim(8, 1010 + WIN_AUTO_FLAG_TOTAL_MS + 10)).toBeNull();
+
+    // Newly revealed cells receive extended SOLO_WIN_REVEAL_DURATION_MS (420ms).
+    expect(solo.getCellAnim(1, 1380)?.type).toBe('reveal');
+
+    // Solo loss: triggerRoundFinish('loss', t0) before syncBoard(..., t1).
+    const beforeLoss: PublicCellState[] = ['hidden', 'hidden', 'hidden', 'hidden'];
+    const afterLoss: PublicCellState[] = ['mine_hit', 'hidden', 'hidden', 'hidden'];
+    solo.syncBoard('solo_loss_pre', beforeLoss, 3000, 2);
+    solo.triggerRoundFinish('loss', 3005);
+    solo.syncBoard('solo_loss_pre', afterLoss, 3010, 2);
+
+    // mine_hit lasts 950ms and mineBlast lasts 1150ms (far past default 260ms / 340ms).
+    expect(solo.getCellAnim(0, 3900)?.type).toBe('mine_hit');
+    expect(solo.getCellAnim(0, 3965)).toBeNull();
+    expect(solo.getMineBlast(4100)).not.toBeNull();
+    expect(solo.getMineBlast(4165)).toBeNull();
+  });
 });
