@@ -29,6 +29,7 @@ import {
   type BoardAction,
 } from './boardInput';
 import { BoardTouchController, type TouchSample } from './boardTouch';
+import { easeOutResultCurve } from '../views/resultTransition';
 
 export const CLEAN_BOARD_BG = '#262522';
 export const CLEAN_HIDDEN_BG = '#35332f';
@@ -328,6 +329,8 @@ export class BoardRenderer {
   private cellSize = 28;
   private baseBoardW = 0;
   private baseBoardH = 0;
+  private fitScale = 1;
+  private layoutAnimActive = false;
   private rasterDpr = 1;
   private camera: CameraState = { zoom: 1, panX: 0, panY: 0 };
   private initializedCameraBoardKey: string | null = null;
@@ -462,12 +465,16 @@ export class BoardRenderer {
     return this.camera.zoom;
   }
 
+  getBaseBoardSize(): { readonly width: number; readonly height: number } {
+    return { width: this.baseBoardW, height: this.baseBoardH };
+  }
+
   private getBounds(): ViewportBounds {
     return {
       viewportWidth: this.viewportEl.clientWidth || this.baseBoardW,
       viewportHeight: this.viewportEl.clientHeight || this.baseBoardH,
-      boardWidth: this.baseBoardW,
-      boardHeight: this.baseBoardH,
+      boardWidth: this.baseBoardW * this.fitScale,
+      boardHeight: this.baseBoardH * this.fitScale,
     };
   }
 
@@ -487,7 +494,7 @@ export class BoardRenderer {
   private applyCameraTransform(): void {
     if (!this.interactive) return;
     this.canvas.style.transformOrigin = '0 0';
-    this.canvas.style.transform = `translate3d(${this.camera.panX.toFixed(2)}px, ${this.camera.panY.toFixed(2)}px, 0) scale(${this.camera.zoom.toFixed(4)})`;
+    this.canvas.style.transform = `translate3d(${this.camera.panX.toFixed(2)}px, ${this.camera.panY.toFixed(2)}px, 0) scale(${(this.camera.zoom * this.fitScale).toFixed(4)})`;
   }
 
   setZoom(nextZoom: number, options?: { center?: boolean }): void {
@@ -519,6 +526,100 @@ export class BoardRenderer {
       cancelAnimationFrame(this.cameraAnimRafId);
       this.cameraAnimRafId = null;
     }
+    this.layoutAnimActive = false;
+  }
+
+  syncViewportLayout(options?: {
+    animateMs?: number;
+    fitScale?: number;
+    targetZoom?: number;
+    prevViewportTop?: number;
+  }): void {
+    if (!this.interactive || !this.lastData) return;
+    this.cancelCameraAnimation();
+
+    const nextFit = Math.max(0.5, Math.min(1, options?.fitScale ?? 1));
+    const targetZoom = options?.targetZoom ?? this.camera.zoom;
+    const rect = this.viewportEl.getBoundingClientRect();
+    const vpW = this.viewportEl.clientWidth || rect.width || this.baseBoardW;
+    const vpH = this.viewportEl.clientHeight || rect.height || this.baseBoardH;
+    this.lastObservedVpW = vpW;
+    this.lastObservedVpH = vpH;
+
+    const panYOffset =
+      options?.prevViewportTop !== undefined ? options.prevViewportTop - rect.top : 0;
+
+    const startFit = this.fitScale;
+    const startCam: CameraState = {
+      zoom: this.camera.zoom,
+      panX: this.camera.panX,
+      panY: this.camera.panY + panYOffset,
+    };
+    const nextBounds: ViewportBounds = {
+      viewportWidth: vpW,
+      viewportHeight: vpH,
+      boardWidth: this.baseBoardW * nextFit,
+      boardHeight: this.baseBoardH * nextFit,
+    };
+    const targetCam = centerCamera(targetZoom, nextBounds);
+
+    const unchanged =
+      Math.abs(startFit - nextFit) < 0.001 &&
+      Math.abs(startCam.zoom - targetCam.zoom) < 0.001 &&
+      Math.abs(startCam.panX - targetCam.panX) < 0.5 &&
+      Math.abs(startCam.panY - targetCam.panY) < 0.5;
+
+    const animateMs = options?.animateMs ?? 0;
+    const prevZoom = this.camera.zoom;
+    if (
+      unchanged ||
+      animateMs <= 0 ||
+      !this.anim.isEnabled() ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      this.fitScale = nextFit;
+      this.camera = targetCam;
+      this.applyCameraTransform();
+      if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
+        this.callbacks.onZoomChange?.(this.camera.zoom);
+      }
+      this.rerenderLast();
+      return;
+    }
+
+    this.fitScale = startFit;
+    this.camera = startCam;
+    this.applyCameraTransform();
+    this.layoutAnimActive = true;
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - startTime) / animateMs));
+      const eased = easeOutResultCurve(t);
+      this.fitScale = startFit + (nextFit - startFit) * eased;
+      this.camera = {
+        zoom: startCam.zoom + (targetCam.zoom - startCam.zoom) * eased,
+        panX: startCam.panX + (targetCam.panX - startCam.panX) * eased,
+        panY: startCam.panY + (targetCam.panY - startCam.panY) * eased,
+      };
+      this.applyCameraTransform();
+      if (t >= 1) {
+        this.cameraAnimRafId = null;
+        this.layoutAnimActive = false;
+        this.fitScale = nextFit;
+        this.camera = targetCam;
+        this.applyCameraTransform();
+        if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
+          this.callbacks.onZoomChange?.(this.camera.zoom);
+        }
+        if (!this.touch.isMultiTouchGesture()) {
+          this.rerenderLast();
+        }
+        return;
+      }
+      this.cameraAnimRafId = requestAnimationFrame(step);
+    };
+    this.cameraAnimRafId = requestAnimationFrame(step);
   }
 
   animateToCenter(targetZoom = 1, durationMs = 280): void {
@@ -1235,12 +1336,14 @@ export class BoardRenderer {
       this.viewportEl.style.height = '';
       if (this.initializedCameraBoardKey !== boardKey) {
         this.initializedCameraBoardKey = boardKey;
+        this.fitScale = 1;
+        this.layoutAnimActive = false;
         const prevZoom = this.camera.zoom;
         this.camera = centerCamera(1, this.getBounds());
         if (Math.abs(prevZoom - 1) > 0.0001) {
           this.callbacks.onZoomChange?.(1);
         }
-      } else {
+      } else if (!this.layoutAnimActive) {
         this.camera = clampCamera(this.camera, this.getBounds());
       }
     }

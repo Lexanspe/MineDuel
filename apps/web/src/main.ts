@@ -323,7 +323,7 @@ const render = (): void => {
   appShell.classList.toggle('in-match', activeView === 'match' || (activeView === 'solo' && soloView.isPlaying()));
   if (activeView !== 'match') appShell.classList.remove('focus-mode');
   if (activeView !== 'match' && !(activeView === 'solo' && soloView.isPlaying())) {
-    appShell.classList.remove('has-result');
+    appShell.classList.remove('has-result', 'result-transitioning');
   }
 
   // 1. Update topbar only when its state changes (never disturbs active board or queue dock).

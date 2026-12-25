@@ -24,6 +24,12 @@ import {
 import { flashTextIfChanged, triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
 import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
+import {
+  captureResultTransitionBefore,
+  playResultTransition,
+  prefersReducedMotion,
+  shouldAnimateResultTransition,
+} from './resultTransition';
 
 const CLEAN_ICON_BACK =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
@@ -276,6 +282,7 @@ export class MatchViewController {
   private confettiTimer: ReturnType<typeof setTimeout> | null = null;
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private delayedResultRoundKey: string | null = null;
+  private cleanupResultTransition: (() => void) | null = null;
   private resultStatsOpen = false;
   private outcomeDismissedKey: string | null = null;
   private winConfettiRoundKey: string | null = null;
@@ -389,13 +396,8 @@ export class MatchViewController {
     }
   }
 
-  private prefersReducedMotion(): boolean {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  }
-
   private spawnWinConfetti(root: HTMLElement): void {
-    if (!this.isAnimationsEnabled() || this.prefersReducedMotion()) return;
+    if (!this.isAnimationsEnabled() || prefersReducedMotion()) return;
     const layer = root.querySelector('#match-confetti-layer');
     if (!layer) return;
     this.clearConfetti(root);
@@ -469,6 +471,8 @@ export class MatchViewController {
     this.clearChaseExitTimer();
     this.clearPenaltyToastTimer();
     this.clearResultRevealTimer();
+    this.cleanupResultTransition?.();
+    this.cleanupResultTransition = null;
     this.clearConfetti();
     this.boardAnim.reset();
     if (this.renderer) {
@@ -480,7 +484,7 @@ export class MatchViewController {
     this.mobileDetailsOpen = false;
     this.mobileFocusMode = false;
     if (typeof document !== 'undefined') {
-      document.querySelector('.app-shell')?.classList.remove('focus-mode', 'has-result');
+      document.querySelector('.app-shell')?.classList.remove('focus-mode', 'has-result', 'result-transitioning');
     }
     this.introEndsAtMs = null;
     this.prevRoundNumber = 0;
@@ -697,13 +701,29 @@ export class MatchViewController {
     const deferringForAutoFlags = Boolean(
       roundFinKey && this.delayedResultRoundKey === roundFinKey && this.resultRevealTimer !== null,
     );
-    root.closest('.app-shell')?.classList.toggle('has-result', Boolean(r) && !deferringForAutoFlags);
-    if (!r || deferringForAutoFlags) {
+    const appShell = root.closest('.app-shell') as HTMLElement | null;
+    const wasHasResult = Boolean(appShell?.classList.contains('has-result'));
+    const before = captureResultTransitionBefore(root);
+    const showResult = Boolean(r) && !deferringForAutoFlags;
+    appShell?.classList.toggle('has-result', showResult);
+    if (!showResult || !r) {
       if (this.lastResultKey !== '') {
         this.lastResultKey = '';
         this.lastEloKey = '';
         const slot = root.querySelector('#match-result-slot');
         if (slot) slot.innerHTML = '';
+      }
+      if (wasHasResult) {
+        this.cleanupResultTransition?.();
+        this.cleanupResultTransition = playResultTransition({
+          appShell,
+          root,
+          before,
+          renderer: this.renderer,
+          animate: false,
+          fitBoard: false,
+          targetZoom: 1,
+        });
       }
       return;
     }
@@ -720,7 +740,9 @@ export class MatchViewController {
     const slot = root.querySelector('#match-result-slot');
     if (!slot) return;
 
-    const animatePanel = this.isAnimationsEnabled() && this.animatedResultReplayId !== r.replayId;
+    const animatePanel =
+      shouldAnimateResultTransition(this.isAnimationsEnabled()) &&
+      this.animatedResultReplayId !== r.replayId;
     this.animatedResultReplayId = r.replayId;
 
     const isDraw = r.winnerUserId === null;
@@ -844,6 +866,19 @@ export class MatchViewController {
       const id = cur?.lastRoundEnded?.replayId ?? seriesIds?.[0];
       if (id) this.onOpenReplay(id, seriesIds);
     });
+
+    if (!wasHasResult) {
+      this.cleanupResultTransition?.();
+      this.cleanupResultTransition = playResultTransition({
+        appShell,
+        root,
+        before,
+        renderer: this.renderer,
+        animate: animatePanel,
+        fitBoard: true,
+        targetZoom: 1,
+      });
+    }
     slot.querySelector('#btn-new-game')?.addEventListener('click', () => {
       const cur = this.client.getSnapshot().match;
       if (!cur) return;
@@ -1032,7 +1067,7 @@ export class MatchViewController {
             this.spawnWinConfetti(root);
           }
           // Let the ~1.3s win auto-flag wave play out unobstructed before showing the result card.
-          if (anim && m.status === 'FINISHED') {
+          if (shouldAnimateResultTransition(anim) && m.status === 'FINISHED') {
             this.clearResultRevealTimer();
             this.delayedResultRoundKey = finKey;
             this.resultRevealTimer = setTimeout(() => {

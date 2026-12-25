@@ -32,6 +32,11 @@ import {
 } from '../solo/soloEngine';
 import { filterPersonalLeaderboard, SoloRunStore } from '../solo/soloStorage';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import {
+  captureResultTransitionBefore,
+  playResultTransition,
+  shouldAnimateResultTransition,
+} from './resultTransition';
 
 const CLEAN_ICON_BACK =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
@@ -92,6 +97,7 @@ export class SoloViewController {
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private resultDismissTimer: ReturnType<typeof setTimeout> | null = null;
+  private cleanupResultTransition: (() => void) | null = null;
   private boundRoot: HTMLElement | null = null;
   private lifecycleBound = false;
 
@@ -335,6 +341,8 @@ export class SoloViewController {
     }
 
     this.clearTimers();
+    this.cleanupResultTransition?.();
+    this.cleanupResultTransition = null;
     this.ensureScopeSynced();
     this.boardAnim.reset();
     this.boardZoom = 1;
@@ -395,6 +403,8 @@ export class SoloViewController {
   destroy(): void {
     this.stopLoop();
     this.clearTimers();
+    this.cleanupResultTransition?.();
+    this.cleanupResultTransition = null;
     this.unbindLifecycleListeners();
     this.boundRoot = null;
     this.boardAnim.reset();
@@ -404,7 +414,7 @@ export class SoloViewController {
     }
     this.boundCanvas = null;
     if (typeof document !== 'undefined') {
-      document.querySelector('.app-shell')?.classList.remove('has-result');
+      document.querySelector('.app-shell')?.classList.remove('has-result', 'result-transitioning');
     }
   }
 
@@ -430,7 +440,7 @@ export class SoloViewController {
         this.lastRunSaved = false;
       }
 
-      const animate = this.isAnimationsEnabled();
+      const animate = shouldAnimateResultTransition(this.isAnimationsEnabled());
       this.renderer?.animateToCenter(1, animate ? SOLO_SETTLE_CAMERA_MS : 0);
       if (animate) {
         this.resultCardReady = false;
@@ -676,15 +686,31 @@ export class SoloViewController {
   }
 
   private patchResultSlot(root: HTMLElement): void {
+    const appShell = root.closest('.app-shell') as HTMLElement | null;
+    const wasHasResult = Boolean(appShell?.classList.contains('has-result'));
+    const before = captureResultTransitionBefore(root);
     const slot = root.querySelector('#solo-result-slot');
     const showCard = Boolean(this.lastRunRecord && this.resultCardReady && !this.resultDismissed);
-    root.closest('.app-shell')?.classList.toggle('has-result', showCard);
+    appShell?.classList.toggle('has-result', showCard);
     this.syncPostGameBar(root);
     if (!slot) return;
     if (!showCard || !this.lastRunRecord) {
       if (this.lastResultKey !== '') {
         this.lastResultKey = '';
         slot.innerHTML = '';
+      }
+      if (wasHasResult) {
+        this.cleanupResultTransition?.();
+        this.cleanupResultTransition = playResultTransition({
+          appShell,
+          root,
+          before,
+          renderer: this.renderer,
+          animate: shouldAnimateResultTransition(this.isAnimationsEnabled()),
+          fitBoard: false,
+          targetZoom: 1,
+          durationMs: 360,
+        });
       }
       return;
     }
@@ -701,9 +727,10 @@ export class SoloViewController {
         ? `<span class="muted mono" style="font-size:11px">Discarded</span>`
         : `<span class="muted mono" style="font-size:11px">Saved</span>`
       : `<span class="muted mono" style="font-size:11px">Not ranked</span>`;
+    const animateCard = !wasHasResult && shouldAnimateResultTransition(this.isAnimationsEnabled());
 
     slot.innerHTML = `
-      <div class="card result-panel solo-result-card${this.isAnimationsEnabled() ? ' result-animate' : ''}">
+      <div class="card result-panel solo-result-card${animateCard ? ' result-animate' : ''}">
         <div class="solo-result-head">
           <div class="result-banner-main">
             <span class="result-outcome-tag mono ${tagCls}">${tagText}</span>
@@ -777,6 +804,19 @@ export class SoloViewController {
     slot.querySelector('#btn-solo-feedback')?.addEventListener('click', () => {
       this.onOpenFeedback?.();
     });
+
+    if (!wasHasResult && showCard) {
+      this.cleanupResultTransition?.();
+      this.cleanupResultTransition = playResultTransition({
+        appShell,
+        root,
+        before,
+        renderer: this.renderer,
+        animate: animateCard,
+        fitBoard: true,
+        targetZoom: 1,
+      });
+    }
   }
 
   private buildLeaderboardMetaAndRows(): { presetMeta: string; rowsHtml: string } {
