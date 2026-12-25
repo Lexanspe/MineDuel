@@ -50,17 +50,27 @@ export class AuthBarController {
     private readonly onOpenFeedback?: () => void,
     private readonly getActiveTab?: () => PrimaryTab | null,
     private readonly onSelectTab?: (tab: PrimaryTab) => void,
+    private readonly onModalOpen?: () => void,
+    private readonly onModalClose?: () => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
+    const wasOpen = this.modalMode !== null;
     this.modalMode = mode;
     this.modalError = '';
+    if (!wasOpen) {
+      this.onModalOpen?.();
+    }
     this.onRerender();
   }
 
-  closeModal(): void {
+  closeModal(fromHistory = false): void {
+    if (this.modalMode === null) return;
     this.modalMode = null;
     this.modalError = '';
+    if (!fromHistory) {
+      this.onModalClose?.();
+    }
     this.onRerender();
   }
 
@@ -290,6 +300,7 @@ export class AuthBarController {
           await this.client.register(username, password);
         }
         this.modalMode = null;
+        this.onModalClose?.();
       } catch (err) {
         this.modalError = err instanceof Error ? err.message : 'Authentication failed';
       } finally {

@@ -142,7 +142,14 @@ export class ReplayViewController {
     private readonly getUiTheme?: () => UiTheme,
     private readonly getBoardColors?: () => BoardColors,
     private readonly getNumberColorMode?: () => NumberColorMode,
+    private readonly onInspectOpen?: () => void,
+    private readonly onInspectClose?: () => void,
+    private readonly onSeriesRoundChange?: (replayId: string, seriesReplayIds: readonly string[]) => void,
   ) {}
+
+  hasReplay(): boolean {
+    return this.replay !== null;
+  }
 
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
     for (const r of this.renderers) {
@@ -197,10 +204,18 @@ export class ReplayViewController {
     }
   }
 
-  private closeInspect(root: HTMLElement): void {
+  private closeInspect(root: HTMLElement, fromHistory = false): void {
+    const wasOpen = this.inspectPlayerIdx !== null;
     this.closeInspectState();
     const overlay = root.querySelector('#replay-inspect-overlay') as HTMLElement | null;
     if (overlay) overlay.hidden = true;
+    if (wasOpen && !fromHistory) {
+      this.onInspectClose?.();
+    }
+  }
+
+  closeInspectFromHistory(root: HTMLElement): void {
+    this.closeInspect(root, true);
   }
 
   private syncInspectZoomLabel(root: HTMLElement): void {
@@ -215,8 +230,12 @@ export class ReplayViewController {
     const player = this.replay.players[playerIdx];
     if (!player) return;
 
+    const wasOpen = this.inspectPlayerIdx !== null;
     this.closeInspectState();
     this.inspectPlayerIdx = playerIdx;
+    if (!wasOpen) {
+      this.onInspectOpen?.();
+    }
 
     const overlay = root.querySelector('#replay-inspect-overlay') as HTMLElement | null;
     const canvas = root.querySelector('#replay-inspect-canvas') as HTMLCanvasElement | null;
@@ -901,6 +920,7 @@ export class ReplayViewController {
         if (nextIdx < 0 || nextIdx >= this.seriesReplayIds.length || nextIdx === this.activeSeriesIndex) return;
         const targetId = this.seriesReplayIds[nextIdx];
         if (targetId) {
+          this.onSeriesRoundChange?.(targetId, this.seriesReplayIds);
           void this.load(targetId, this.seriesReplayIds);
         }
       };

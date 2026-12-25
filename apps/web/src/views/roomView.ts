@@ -59,6 +59,7 @@ export class RoomViewController {
     private readonly client: GameClient,
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
+    private readonly onLeaveRoom?: () => void,
   ) {}
 
   setCustomModeOpen(open: boolean): void {
@@ -319,6 +320,10 @@ export class RoomViewController {
     });
 
     root.querySelector('#btn-room-leave')?.addEventListener('click', () => {
+      if (this.onLeaveRoom) {
+        this.onLeaveRoom();
+        return;
+      }
       this.client.leaveRoom();
       window.history.replaceState({}, '', '/');
     });

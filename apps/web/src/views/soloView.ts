@@ -123,6 +123,8 @@ export class SoloViewController {
     private readonly onOpenFeedback?: () => void,
     private readonly getNumberColorMode?: () => NumberColorMode,
     private readonly isTouchHoverEnabled?: () => boolean,
+    private readonly onEnterPlay?: () => void,
+    private readonly onExitToMenu?: () => void,
   ) {
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
   }
@@ -217,7 +219,7 @@ export class SoloViewController {
     return this.store.loadActiveRun();
   }
 
-  resumeSavedRun(): boolean {
+  resumeSavedRun(notify = true): boolean {
     if (this.session && !this.session.isFinished() && !this.session.isAwaitingFirstClick()) {
       this.session.pauseTimer(performance.now());
     } else {
@@ -250,6 +252,9 @@ export class SoloViewController {
     this.pendingPlayEnterAnim = this.isAnimationsEnabled();
     this.subView = 'play';
     this.setupError = '';
+    if (notify) {
+      this.onEnterPlay?.();
+    }
     this.onRerender();
     return true;
   }
@@ -324,7 +329,7 @@ export class SoloViewController {
     }
   }
 
-  openMenu(): void {
+  openMenu(notify = true): void {
     this.pauseActiveTimer();
     this.stopLoop();
     this.clearTimers();
@@ -340,6 +345,10 @@ export class SoloViewController {
       document.querySelector('.app-shell')?.classList.remove('has-result');
     }
     this.ensureScopeSynced();
+    if (notify && this.onExitToMenu) {
+      this.onExitToMenu();
+      return;
+    }
     this.onRerender();
     void this.syncCloud();
   }
@@ -348,7 +357,7 @@ export class SoloViewController {
     if (this.exitTimer !== null) return;
     const playLayout = root.querySelector('.solo-play-layout');
     if (!this.isAnimationsEnabled() || !playLayout) {
-      this.openMenu();
+      this.openMenu(true);
       return;
     }
     playLayout.classList.remove('solo-board-enter');
@@ -357,7 +366,7 @@ export class SoloViewController {
     root.querySelector('.board-controls-bar')?.classList.add('solo-chrome-exit');
     this.exitTimer = setTimeout(() => {
       this.exitTimer = null;
-      this.openMenu();
+      this.openMenu(true);
     }, 190);
   }
 
@@ -435,6 +444,7 @@ export class SoloViewController {
       isSeedReplay: opts?.isSeedReplay,
     });
     this.subView = 'play';
+    this.onEnterPlay?.();
     this.onRerender();
   }
 

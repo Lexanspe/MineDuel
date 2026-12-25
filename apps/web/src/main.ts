@@ -24,6 +24,12 @@ import {
   type UiTheme,
 } from './settings/preferences';
 import './styles.css';
+import {
+  HistoryRouter,
+  parseUrlToRoute,
+  type AppRoute,
+  type OverlayKind,
+} from './navigation/historyRouter';
 import { AuthBarController } from './views/authBar';
 import { decideBrandNavigation, type PrimaryTab } from './views/brandNav';
 import { FeedbackModalController } from './views/feedbackModal';
@@ -71,38 +77,23 @@ const client = new GameClient({
   storage: createBrowserStorage(),
 });
 
-const parseProfileRoute = (pathname: string): { isProfile: boolean; username: string | null } => {
-  if (pathname === '/profile' || pathname === '/profile/') {
-    return { isProfile: true, username: null };
-  }
-  if (pathname.startsWith('/profile/')) {
-    const raw = pathname.slice('/profile/'.length).replace(/\/+$/, '');
-    if (!raw) return { isProfile: true, username: null };
-    try {
-      return { isProfile: true, username: decodeURIComponent(raw) };
-    } catch {
-      return { isProfile: true, username: raw };
-    }
-  }
-  return { isProfile: false, username: null };
-};
-
-const urlParams = new URLSearchParams(window.location.search);
-let pendingRoomCode = urlParams.get('room')?.trim().toUpperCase() || null;
-const initialProfileRoute = parseProfileRoute(window.location.pathname);
-const initialIsSolo = window.location.pathname === '/solo' || window.location.pathname === '/solo/';
-const initialIsSettings =
-  window.location.pathname === '/settings' || window.location.pathname === '/settings/';
-let viewingReplay = false;
-let viewingProfile = initialProfileRoute.isProfile;
-let viewingSolo = initialIsSolo;
-let viewingSettings = initialIsSettings;
-let initialProfileUsername: string | null = initialProfileRoute.username;
+const router = new HistoryRouter();
+const initialRoute = parseUrlToRoute(window.location.pathname, window.location.search);
+let pendingRoomCode = initialRoute.view === 'room' ? initialRoute.roomCode : null;
+let viewingReplay = initialRoute.view === 'replay';
+let viewingProfile = initialRoute.view === 'profile';
+let viewingSolo = initialRoute.view === 'solo';
+let viewingSettings = initialRoute.view === 'settings';
+let initialProfileUsername: string | null =
+  initialRoute.view === 'profile' ? initialRoute.username : null;
+let initialReplayId: string | null =
+  initialRoute.view === 'replay' ? initialRoute.replayId : null;
 let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | null = null;
 let lastMatchId: string | null = null;
 let lastSoloMountKey = '';
-let activeTab: PrimaryTab = 'play';
-let currentNavTab: PrimaryTab | null = 'play';
+let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'play';
+let currentNavTab: PrimaryTab | null = activeTab;
+router.init(initialRoute);
 let lastTopbarKey = '';
 let lastBottomNavKey = '';
 let lastErrorKey = '';
@@ -488,22 +479,64 @@ const render = (): void => {
 
 const clearRoomQueryParam = (): void => {
   pendingRoomCode = null;
-  if (window.location.search || window.location.pathname !== '/') {
-    window.history.replaceState({}, '', '/');
+};
+
+const overlayKindForConfirm = (kind: 'leave_match' | 'leave_queue'): OverlayKind =>
+  kind === 'leave_match' ? 'confirm_leave_match' : 'confirm_leave_queue';
+
+const openConfirmModal = (kind: 'leave_match' | 'leave_queue'): void => {
+  if (confirmModal === kind) {
+    renderConfirmModal(client.getSnapshot());
+    return;
+  }
+  confirmModal = kind;
+  router.pushOverlay(overlayKindForConfirm(kind));
+  renderConfirmModal(client.getSnapshot());
+};
+
+const closeConfirmModal = (fromHistory = false): void => {
+  if (!confirmModal) return;
+  const kind = overlayKindForConfirm(confirmModal);
+  confirmModal = null;
+  if (!fromHistory) {
+    router.dismissOverlay(kind);
+  }
+  renderConfirmModal(client.getSnapshot());
+};
+
+const closeOverlaySilently = (overlay: OverlayKind): void => {
+  switch (overlay) {
+    case 'feedback':
+      feedbackModal.close(true);
+      break;
+    case 'replay_inspect':
+      replayView.closeInspectFromHistory(mainSlot);
+      break;
+    case 'auth':
+      authBar.closeModal(true);
+      break;
+    case 'confirm_leave_match':
+    case 'confirm_leave_queue':
+      confirmModal = null;
+      renderConfirmModal(client.getSnapshot());
+      break;
   }
 };
 
-const closeConfirmModal = (): void => {
-  if (!confirmModal) return;
+const closeAllOverlaysSilently = (): void => {
+  feedbackModal.close(true);
+  replayView.closeInspectFromHistory(mainSlot);
+  authBar.closeModal(true);
   confirmModal = null;
-  renderConfirmModal(client.getSnapshot());
 };
 
 const renderConfirmModal = (snap: ClientSnapshot): void => {
   if (confirmModal === 'leave_match' && (!snap.match || snap.match.matchEnded !== null)) {
     confirmModal = null;
+    router.dismissOverlay('confirm_leave_match');
   } else if (confirmModal === 'leave_queue' && snap.queueMode === null) {
     confirmModal = null;
+    router.dismissOverlay('confirm_leave_queue');
   }
 
   const modalKey =
@@ -582,6 +615,7 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
       activeTab = 'play';
       lobbyView.setActiveTab('play');
       clearRoomQueryParam();
+      router.push({ view: 'lobby', tab: 'play' });
       void lobbyView.refreshData();
       render();
       setTimeout(() => {
@@ -593,8 +627,7 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
 
     if (confirmModal === 'leave_queue') {
       client.leaveQueue();
-      confirmModal = null;
-      renderConfirmModal(client.getSnapshot());
+      closeConfirmModal(false);
     }
   });
 };
@@ -613,8 +646,132 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
+const applyRoute = (route: AppRoute): void => {
+  cancelSettingsExit();
+  closeAllOverlaysSilently();
+  const snap = client.getSnapshot();
+
+  const leavingEndedMatch = Boolean(
+    snap.match &&
+      snap.match.matchEnded !== null &&
+      route.view !== 'match' &&
+      route.view !== 'replay' &&
+      route.view !== 'settings',
+  );
+  const leavingRoom = Boolean(
+    snap.room &&
+      route.view !== 'room' &&
+      route.view !== 'match' &&
+      route.view !== 'settings',
+  );
+  if (leavingRoom && snap.room) {
+    client.leaveRoom();
+  }
+  if (leavingEndedMatch) {
+    client.clearMatchView();
+  }
+
+  switch (route.view) {
+    case 'lobby':
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      activeTab = route.tab;
+      lobbyView.setActiveTab(route.tab);
+      clearRoomQueryParam();
+      if (route.tab === 'leaderboard' || route.tab === 'history') {
+        void lobbyView.refreshData();
+      }
+      render();
+      return;
+    case 'settings':
+      viewingSettings = true;
+      settingsView.setVisibilityBusy(false, '');
+      render();
+      return;
+    case 'profile':
+      viewingReplay = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      viewingProfile = true;
+      if (route.username) {
+        profileView.open(route.username);
+      } else if (snap.user && !snap.user.isGuest) {
+        profileView.open(snap.user.username);
+      } else {
+        profileView.openGuestGuard();
+      }
+      return;
+    case 'solo':
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSettings = false;
+      viewingSolo = true;
+      if (route.subView === 'play') {
+        if (soloView.isPlaying()) {
+          render();
+        } else if (!soloView.resumeSavedRun(false)) {
+          router.replace({ view: 'solo', subView: 'menu' });
+          soloView.openMenu(false);
+        }
+      } else {
+        soloView.openMenu(false);
+      }
+      return;
+    case 'replay':
+      viewingSettings = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      if (route.replayId) {
+        viewingReplay = true;
+        void replayView.load(route.replayId, route.seriesReplayIds);
+      } else if (replayView.hasReplay()) {
+        viewingReplay = true;
+        render();
+      } else {
+        viewingReplay = false;
+        activeTab = 'play';
+        lobbyView.setActiveTab('play');
+        router.replace({ view: 'lobby', tab: 'play' });
+        render();
+      }
+      return;
+    case 'room':
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      if (!snap.room || snap.room.roomCode !== route.roomCode) {
+        pendingRoomCode = route.roomCode;
+        tryJoinPendingRoom(snap);
+      }
+      render();
+      return;
+    case 'match':
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      if (!snap.match) {
+        activeTab = 'play';
+        lobbyView.setActiveTab('play');
+        router.replace({ view: 'lobby', tab: 'play' });
+      }
+      render();
+      return;
+  }
+};
+
+const navigateBackOrFallback = (fallback: AppRoute = { view: 'lobby', tab: 'play' }): void => {
+  router.goBackOrFallback(fallback, (route) => applyRoute(route));
+};
+
 const openReplay = (replayId: string, seriesReplayIds?: readonly string[]): void => {
+  cancelSettingsExit();
+  viewingSettings = false;
   viewingReplay = true;
+  router.push({ view: 'replay', replayId, seriesReplayIds });
   void replayView.load(replayId, seriesReplayIds);
 };
 
@@ -629,8 +786,7 @@ const openSolo = (pushUrl = true): void => {
   cancelSettingsExit();
   const snap = client.getSnapshot();
   if (snap.match && snap.match.matchEnded === null) {
-    confirmModal = 'leave_match';
-    renderConfirmModal(snap);
+    openConfirmModal('leave_match');
     return;
   }
   if (snap.match && snap.match.matchEnded !== null) {
@@ -639,21 +795,22 @@ const openSolo = (pushUrl = true): void => {
   } else if (snap.room) {
     client.leaveRoom();
   }
+  closeAllOverlaysSilently();
   viewingReplay = false;
   viewingProfile = false;
   viewingSettings = false;
-  confirmModal = null;
   viewingSolo = true;
-  if (pushUrl) window.history.pushState({}, '', '/solo');
-  soloView.openMenu();
+  if (pushUrl) {
+    router.push({ view: 'solo', subView: 'menu' });
+  }
+  soloView.openMenu(false);
 };
 
 const resumeSolo = (pushUrl = true): void => {
   cancelSettingsExit();
   const snap = client.getSnapshot();
   if (snap.match && snap.match.matchEnded === null) {
-    confirmModal = 'leave_match';
-    renderConfirmModal(snap);
+    openConfirmModal('leave_match');
     return;
   }
   if (snap.match && snap.match.matchEnded !== null) {
@@ -662,42 +819,42 @@ const resumeSolo = (pushUrl = true): void => {
   } else if (snap.room) {
     client.leaveRoom();
   }
+  closeAllOverlaysSilently();
   viewingReplay = false;
   viewingProfile = false;
   viewingSettings = false;
-  confirmModal = null;
   viewingSolo = true;
-  if (pushUrl) window.history.pushState({}, '', '/solo');
-  if (!soloView.resumeSavedRun()) {
-    soloView.openMenu();
+  if (!soloView.resumeSavedRun(false)) {
+    if (pushUrl) router.push({ view: 'solo', subView: 'menu' });
+    soloView.openMenu(false);
+    return;
+  }
+  if (pushUrl) {
+    router.push({ view: 'solo', subView: 'play' });
   }
 };
 
-const finishCloseSettings = (restoreUrl: boolean): void => {
-  viewingSettings = false;
-  if (restoreUrl) {
-    const snap = client.getSnapshot();
-    if (!snap.match && !snap.room && !viewingReplay && !viewingSolo && !viewingProfile) {
-      if (window.location.pathname === '/settings' || window.location.pathname === '/settings/') {
-        window.history.replaceState({}, '', '/');
-      }
-    }
+const finishCloseSettings = (useHistoryBack: boolean): void => {
+  if (useHistoryBack) {
+    router.goBackOrFallback({ view: 'lobby', tab: 'play' }, (fallback) => applyRoute(fallback));
+    return;
   }
+  viewingSettings = false;
   render();
 };
 
-const closeSettings = (restoreUrl = true): void => {
+const closeSettings = (useHistoryBack = true): void => {
   if (settingsExitTimer !== null) return;
   const settingsRoot = mainSlot.querySelector('#settings-root');
   if (!enableAnimations || lastRenderedView !== 'settings' || !settingsRoot) {
-    finishCloseSettings(restoreUrl);
+    finishCloseSettings(useHistoryBack);
     return;
   }
   settingsRoot.classList.remove('settings-enter');
   settingsRoot.classList.add('settings-exit');
   settingsExitTimer = setTimeout(() => {
     settingsExitTimer = null;
-    finishCloseSettings(restoreUrl);
+    finishCloseSettings(useHistoryBack);
   }, 155);
 };
 
@@ -707,18 +864,11 @@ const openSettings = (pushUrl = true): void => {
     return;
   }
   cancelSettingsExit();
-  const snap = client.getSnapshot();
+  closeAllOverlaysSilently();
   viewingSettings = true;
-  confirmModal = null;
   settingsView.setVisibilityBusy(false, '');
-  if (
-    pushUrl &&
-    !snap.match &&
-    !snap.room &&
-    !viewingReplay &&
-    window.location.pathname !== '/settings'
-  ) {
-    window.history.pushState({}, '', '/settings');
+  if (pushUrl) {
+    router.push({ view: 'settings' });
   }
   render();
 };
@@ -728,8 +878,7 @@ const openProfile = (username?: string, pushUrl = true): void => {
   const snap = client.getSnapshot();
   // Never interrupt a live active match when clicking profile links.
   if (snap.match && snap.match.matchEnded === null) {
-    confirmModal = 'leave_match';
-    renderConfirmModal(snap);
+    openConfirmModal('leave_match');
     return;
   }
   if (snap.match && snap.match.matchEnded !== null) {
@@ -738,59 +887,66 @@ const openProfile = (username?: string, pushUrl = true): void => {
   } else if (snap.room) {
     client.leaveRoom();
   }
+  closeAllOverlaysSilently();
   viewingReplay = false;
   viewingSolo = false;
   viewingSettings = false;
-  confirmModal = null;
   viewingProfile = true;
 
   if (!username) {
     if (snap.user && !snap.user.isGuest) {
       const target = snap.user.username;
-      if (pushUrl) window.history.pushState({}, '', `/profile/${encodeURIComponent(target)}`);
+      if (pushUrl) router.push({ view: 'profile', username: target });
       profileView.open(target);
     } else {
-      if (pushUrl) window.history.pushState({}, '', '/profile');
+      if (pushUrl) router.push({ view: 'profile', username: null });
       profileView.openGuestGuard();
     }
     return;
   }
 
-  if (pushUrl) window.history.pushState({}, '', `/profile/${encodeURIComponent(username)}`);
+  if (pushUrl) router.push({ view: 'profile', username });
   profileView.open(username);
 };
 
 window.addEventListener('popstate', () => {
-  cancelSettingsExit();
-  if (window.location.pathname === '/settings' || window.location.pathname === '/settings/') {
-    openSettings(false);
+  const decision = router.handlePopState(
+    window.history.state,
+    window.location.pathname,
+    window.location.search,
+  );
+  if (decision.type === 'noop') return;
+  if (decision.type === 'close_overlay') {
+    closeOverlaySilently(decision.overlay);
     return;
   }
-  if (window.location.pathname === '/solo' || window.location.pathname === '/solo/') {
-    openSolo(false);
+  if (decision.closedOverlay) {
+    closeOverlaySilently(decision.closedOverlay);
+  }
+  const snap = client.getSnapshot();
+  if (
+    snap.match &&
+    snap.match.matchEnded === null &&
+    !viewingSettings &&
+    !viewingReplay &&
+    decision.route.view !== 'match' &&
+    decision.route.view !== 'settings'
+  ) {
+    router.restoreBlockedNavigation({ view: 'match', matchId: snap.match.matchId });
+    openConfirmModal('leave_match');
     return;
   }
-  const route = parseProfileRoute(window.location.pathname);
-  if (route.isProfile) {
-    openProfile(route.username ?? undefined, false);
-  } else {
-    viewingProfile = false;
-    viewingSolo = false;
-    viewingSettings = false;
-    viewingReplay = false;
-    render();
-  }
+  applyRoute(decision.route);
 });
 
 const selectTab = (tab: PrimaryTab): void => {
   cancelSettingsExit();
   const snap = client.getSnapshot();
   if (snap.match && snap.match.matchEnded === null) {
-    confirmModal = 'leave_match';
-    renderConfirmModal(snap);
+    openConfirmModal('leave_match');
     return;
   }
-  confirmModal = null;
+  closeAllOverlaysSilently();
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
@@ -804,6 +960,7 @@ const selectTab = (tab: PrimaryTab): void => {
   activeTab = tab;
   lobbyView.setActiveTab(tab);
   clearRoomQueryParam();
+  router.push({ view: 'lobby', tab });
   if (tab === 'leaderboard' || tab === 'history') {
     void lobbyView.refreshData();
   }
@@ -824,6 +981,7 @@ const goHome = (): void => {
   ) {
     activeTab = 'play';
     lobbyView.setActiveTab('play');
+    router.push({ view: 'lobby', tab: 'play' });
     render();
     return;
   }
@@ -841,18 +999,16 @@ const goHome = (): void => {
   if (decision.action === 'noop') return;
 
   if (decision.action === 'confirm_leave_match') {
-    confirmModal = 'leave_match';
-    renderConfirmModal(snap);
+    openConfirmModal('leave_match');
     return;
   }
 
   if (decision.action === 'confirm_leave_queue') {
-    confirmModal = 'leave_queue';
-    renderConfirmModal(snap);
+    openConfirmModal('leave_queue');
     return;
   }
 
-  confirmModal = null;
+  closeAllOverlaysSilently();
   if (decision.closeReplay) viewingReplay = false;
   if (decision.closeProfile) viewingProfile = false;
   if (decision.closeSolo) viewingSolo = false;
@@ -862,6 +1018,7 @@ const goHome = (): void => {
   activeTab = 'play';
   lobbyView.setActiveTab('play');
   clearRoomQueryParam();
+  router.push({ view: 'lobby', tab: 'play' });
   void lobbyView.refreshData();
   render();
 };
@@ -875,14 +1032,15 @@ const handleLogout = (): void => {
   pendingSettingsPatch = {};
   settingsHydrateReqId++;
   hydratedSettingsUserId = null;
+  closeAllOverlaysSilently();
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
   viewingSettings = false;
   activeTab = 'play';
   lobbyView.setActiveTab('play');
-  confirmModal = null;
   clearRoomQueryParam();
+  router.replace({ view: 'lobby', tab: 'play' });
   client.connectPresence();
   render();
 };
@@ -898,6 +1056,8 @@ const feedbackModal = new FeedbackModalController({
     return 'lobby';
   },
   isAnimationsEnabled: () => enableAnimations,
+  onOpen: () => router.pushOverlay('feedback'),
+  onClose: () => router.dismissOverlay('feedback'),
 });
 feedbackModal.attach(feedbackModalSlot);
 
@@ -925,6 +1085,8 @@ const authBar = new AuthBarController(
   () => feedbackModal.open(),
   () => currentNavTab,
   (tab) => selectTab(tab),
+  () => router.pushOverlay('auth'),
+  () => router.dismissOverlay('auth'),
 );
 const settingsView = new SettingsViewController({
   sound: soundEngine,
@@ -1035,7 +1197,15 @@ const lobbyView = new LobbyViewController(
   () => soloView.getSavedActiveRun(),
   () => resumeSolo(),
 );
-const roomView = new RoomViewController(client, render, () => enableAnimations);
+const roomView = new RoomViewController(
+  client,
+  render,
+  () => enableAnimations,
+  () => {
+    client.leaveRoom();
+    navigateBackOrFallback({ view: 'lobby', tab: 'play' });
+  },
+);
 const toggleUiTheme = (): void => {
   setUiTheme(uiTheme === 'clean' ? 'classic' : 'clean');
 };
@@ -1043,13 +1213,14 @@ const matchView = new MatchViewController(
   client,
   openReplay,
   () => {
+    closeAllOverlaysSilently();
     viewingReplay = false;
     viewingProfile = false;
-    confirmModal = null;
     const cur = client.getSnapshot();
     if (cur.room) client.leaveRoom();
     client.clearMatchView();
     clearRoomQueryParam();
+    router.push({ view: 'lobby', tab: 'play' });
     void lobbyView.refreshData();
     render();
   },
@@ -1057,14 +1228,15 @@ const matchView = new MatchViewController(
   (username) => openProfile(username),
   soundEngine,
   (mode, isRanked) => {
+    closeAllOverlaysSilently();
     viewingReplay = false;
     viewingProfile = false;
     viewingSettings = false;
-    confirmModal = null;
     const cur = client.getSnapshot();
     if (cur.room) client.leaveRoom();
     client.clearMatchView();
     clearRoomQueryParam();
+    router.push({ view: 'lobby', tab: 'play' });
     void lobbyView.refreshData();
     const after = client.getSnapshot();
     if (after.user && (!isRanked || !after.user.isGuest)) {
@@ -1081,7 +1253,7 @@ const matchView = new MatchViewController(
 );
 const profileView = new ProfileViewController(
   client,
-  goHome,
+  () => navigateBackOrFallback({ view: 'lobby', tab: 'play' }),
   (username) => openProfile(username),
   openReplay,
   (mode) => authBar.openModal(mode),
@@ -1098,6 +1270,7 @@ const soloView = new SoloViewController(
   goHome,
   (replay, seedCtx) => {
     viewingReplay = true;
+    router.push({ view: 'replay', replayId: null });
     replayView.loadLocalReplay(replay, seedCtx);
   },
   render,
@@ -1110,20 +1283,28 @@ const soloView = new SoloViewController(
   () => feedbackModal.open(),
   () => numberColorMode,
   () => touchHoverEnabled,
+  () => router.push({ view: 'solo', subView: 'play' }),
+  () => {
+    const back = router.peekBackRoute();
+    if (back && back.view === 'solo' && back.subView === 'menu') {
+      navigateBackOrFallback({ view: 'solo', subView: 'menu' });
+      return;
+    }
+    router.push({ view: 'solo', subView: 'menu' });
+    soloView.openMenu(false);
+  },
 );
 const replayView = new ReplayViewController(
   client,
-  () => {
-    viewingReplay = false;
-    render();
-  },
+  () => navigateBackOrFallback({ view: 'lobby', tab: 'play' }),
   render,
   () => enableAnimations,
   (seedCtx) => {
+    closeAllOverlaysSilently();
     viewingReplay = false;
     viewingProfile = false;
     viewingSolo = true;
-    window.history.replaceState({}, '', '/solo');
+    router.replace({ view: 'solo', subView: 'play' });
     soloView.startRun({
       mode: seedCtx.mode,
       boardConfig: seedCtx.boardConfig,
@@ -1135,6 +1316,11 @@ const replayView = new ReplayViewController(
   () => uiTheme,
   () => boardColors,
   () => numberColorMode,
+  () => router.pushOverlay('replay_inspect'),
+  () => router.dismissOverlay('replay_inspect'),
+  (replayId, seriesReplayIds) => {
+    router.replace({ view: 'replay', replayId, seriesReplayIds });
+  },
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {
@@ -1152,6 +1338,7 @@ const tryJoinPendingRoom = (snap: ClientSnapshot): void => {
 let prevSnap: ClientSnapshot | null = null;
 let prevConnectionStatus = client.getSnapshot().connectionStatus;
 let prevSubMatchId: string | null = client.getSnapshot().match?.matchId ?? null;
+let prevSubRoomCode: string | null = client.getSnapshot().room?.roomCode ?? null;
 const isPresenceOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): boolean =>
   prev.onlineCount !== next.onlineCount &&
   prev.connectionStatus === next.connectionStatus &&
@@ -1177,13 +1364,28 @@ client.subscribe((snap) => {
     return;
   }
   const nextMatchId = snap.match?.matchId ?? null;
+  const nextRoomCode = snap.room?.roomCode ?? null;
   if (snap.match || snap.room) {
     viewingProfile = false;
     viewingSolo = false;
   }
-  if (nextMatchId !== null && nextMatchId !== prevSubMatchId) {
-    viewingSettings = false;
+  if (nextRoomCode !== null && nextRoomCode !== prevSubRoomCode && nextMatchId === null) {
+    if (router.getCurrentRoute().view === 'room') {
+      router.replace({ view: 'room', roomCode: nextRoomCode });
+    } else {
+      router.push({ view: 'room', roomCode: nextRoomCode });
+    }
   }
+  if (nextMatchId !== null && nextMatchId !== prevSubMatchId) {
+    closeAllOverlaysSilently();
+    viewingSettings = false;
+    if (router.getCurrentRoute().view === 'match') {
+      router.replace({ view: 'match', matchId: nextMatchId });
+    } else {
+      router.push({ view: 'match', matchId: nextMatchId });
+    }
+  }
+  prevSubRoomCode = nextRoomCode;
   prevSubMatchId = nextMatchId;
   if (snap.user && !snap.user.isGuest && snap.token) {
     if (hydratedSettingsUserId !== snap.user.userId) {
@@ -1197,10 +1399,6 @@ client.subscribe((snap) => {
     void soloView.syncCloud();
   }
   prevConnectionStatus = snap.connectionStatus;
-  // Keep URL synced when entering a room so links are always copyable.
-  if (snap.room && window.location.search !== `?room=${snap.room.roomCode}`) {
-    window.history.replaceState({}, '', `/?room=${snap.room.roomCode}`);
-  }
   tryJoinPendingRoom(snap);
   render();
 });
@@ -1222,8 +1420,29 @@ async function bootstrap(): Promise<void> {
   if (!client.getSnapshot().token) {
     client.connectPresence();
   }
-  if (viewingSolo) {
-    soloView.openMenu();
+  if (initialRoute.view === 'lobby' && initialRoute.tab !== 'play') {
+    lobbyView.setActiveTab(initialRoute.tab);
+    void lobbyView.refreshData();
+  } else if (viewingSolo) {
+    if (initialRoute.view === 'solo' && initialRoute.subView === 'play') {
+      if (!soloView.resumeSavedRun(false)) {
+        router.replace({ view: 'solo', subView: 'menu' });
+        soloView.openMenu(false);
+      }
+    } else {
+      soloView.openMenu(false);
+    }
+  } else if (viewingReplay) {
+    if (initialReplayId) {
+      const targetId = initialReplayId;
+      initialReplayId = null;
+      void replayView.load(targetId);
+    } else {
+      viewingReplay = false;
+      activeTab = 'play';
+      lobbyView.setActiveTab('play');
+      router.replace({ view: 'lobby', tab: 'play' });
+    }
   } else if (viewingProfile) {
     if (initialProfileUsername) {
       profileView.open(initialProfileUsername);
@@ -1231,12 +1450,16 @@ async function bootstrap(): Promise<void> {
     } else {
       const u = client.getSnapshot().user;
       if (u && !u.isGuest) {
-        window.history.replaceState({}, '', `/profile/${encodeURIComponent(u.username)}`);
+        router.replace({ view: 'profile', username: u.username });
         profileView.open(u.username);
       } else {
         profileView.openGuestGuard();
       }
     }
+  } else if (initialRoute.view === 'match' && !client.getSnapshot().match) {
+    activeTab = 'play';
+    lobbyView.setActiveTab('play');
+    router.replace({ view: 'lobby', tab: 'play' });
   }
   void soloView.syncCloud();
   render();

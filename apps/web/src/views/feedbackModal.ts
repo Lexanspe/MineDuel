@@ -37,6 +37,8 @@ export interface FeedbackModalOptions {
   readonly getUiTheme: () => UiTheme;
   readonly getMode: () => string;
   readonly isAnimationsEnabled: () => boolean;
+  readonly onOpen?: () => void;
+  readonly onClose?: (fromHistory: boolean) => void;
 }
 
 export class FeedbackModalController {
@@ -81,6 +83,7 @@ export class FeedbackModalController {
   }
 
   open(): void {
+    const wasOpen = this.isOpen;
     if (this.exitTimer !== null) {
       clearTimeout(this.exitTimer);
       this.exitTimer = null;
@@ -92,6 +95,9 @@ export class FeedbackModalController {
     this.statusTone = 'neutral';
     this.context = collectFeedbackContext(this.opts.getUiTheme(), this.opts.getMode());
     this.bindKeydown();
+    if (!wasOpen) {
+      this.opts.onOpen?.();
+    }
     if (this.slot) {
       this.slot.innerHTML = this.render();
       this.bind(this.slot);
@@ -100,7 +106,7 @@ export class FeedbackModalController {
     }
   }
 
-  close(): void {
+  close(fromHistory = false): void {
     if (!this.isOpen) return;
     this.isOpen = false;
     this.submitting = false;
@@ -108,6 +114,9 @@ export class FeedbackModalController {
     if (this.exitTimer !== null) {
       clearTimeout(this.exitTimer);
       this.exitTimer = null;
+    }
+    if (!fromHistory) {
+      this.opts.onClose?.(false);
     }
     if (!this.slot) return;
     const slot = this.slot;
