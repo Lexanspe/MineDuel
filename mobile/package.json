@@ -1,0 +1,18 @@
+{
+  "name": "mineduel-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Lightweight Capacitor Android APK wrapper for MineDuel",
+  "scripts": {
+    "sync:android": "cap sync android",
+    "build:debug": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11"
+  }
+}
