@@ -406,4 +406,52 @@ describe('AuthBarController online players indicator', () => {
     expect(discRight![1]).toContain('class="btn btn-sm topbar-action" id="btn-reconnect"');
     expect(discRight![1]).toContain('class="btn btn-sm topbar-action topbar-user-btn" id="btn-open-profile"');
   });
+
+  it('renders a compact centered Feedback pill between .topbar-left and .topbar-right and wires click', () => {
+    let opened = 0;
+    const authBar = new AuthBarController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+      () => {},
+      () => false,
+      () => {
+        opened++;
+      },
+    );
+
+    const html = authBar.render(
+      makeSnapshot({
+        user: { userId: 'u_r', username: 'Alice', isGuest: false, createdAtMs: 0 },
+        onlineCount: 5,
+      }),
+    );
+    const leftIdx = html.indexOf('class="topbar-left"');
+    const centerIdx = html.indexOf('class="topbar-center"');
+    const rightIdx = html.indexOf('class="topbar-right"');
+    expect(leftIdx).toBeGreaterThan(-1);
+    expect(centerIdx).toBeGreaterThan(leftIdx);
+    expect(rightIdx).toBeGreaterThan(centerIdx);
+    expect(html).toContain('id="btn-topbar-feedback"');
+    expect(html).toContain('class="topbar-feedback-label">Feedback</span>');
+
+    let clickHandler: (() => void) | null = null;
+    const fakeBtn = {
+      addEventListener: (event: string, cb: () => void) => {
+        if (event === 'click') clickHandler = cb;
+      },
+    };
+    const root = {
+      querySelector: (selector: string) => (selector === '#btn-topbar-feedback' ? fakeBtn : null),
+    } as unknown as HTMLElement;
+    authBar.bind(root);
+    expect(clickHandler).not.toBeNull();
+    clickHandler!();
+    expect(opened).toBe(1);
+  });
 });

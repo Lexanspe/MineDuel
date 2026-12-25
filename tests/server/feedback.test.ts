@@ -15,7 +15,13 @@ async function loadSummarizer() {
       model?: string;
       fetchImpl?: typeof fetch;
       nowDate?: Date;
-    }): Promise<{ skipped: boolean; count: number; summaryPath: string; cursorPath?: string }>;
+    }): Promise<{
+      skipped: boolean;
+      count: number;
+      summaryPath: string;
+      archivePath?: string;
+      cursorPath?: string;
+    }>;
   };
 }
 
@@ -169,6 +175,21 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
       'utf8',
     );
 
+    // Failed API call must leave feedback.jsonl untouched and never create summary/archive.
+    fetchSpy.mockResolvedValueOnce(new Response('Server error', { status: 500 }));
+    await expect(
+      runSummarizeFeedback({
+        dataDir,
+        apiKey: 'test-gemini-key',
+        model: 'gemini-2.5-flash',
+        fetchImpl: fetchSpy as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/500/);
+    expect(await fs.readFile(path.join(dataDir, 'feedback.jsonl'), 'utf8')).toContain('Timer kept running in background');
+    await expect(fs.access(path.join(dataDir, 'feedback-summary.md'))).rejects.toThrow();
+    await expect(fs.access(path.join(dataDir, 'feedback-archive.jsonl'))).rejects.toThrow();
+
+    // Successful run writes summary, appends archive, clears feedback.jsonl, and resets cursor.
     fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -197,8 +218,8 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
     });
     expect(firstRun.skipped).toBe(false);
     expect(firstRun.count).toBe(2);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [reqUrl, reqInit] = fetchSpy.mock.calls[0]!;
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [reqUrl, reqInit] = fetchSpy.mock.calls[1]!;
     expect(String(reqUrl)).toContain('gemini-2.5-flash:generateContent');
     expect((reqInit as RequestInit).headers).toMatchObject({ 'x-goog-api-key': 'test-gemini-key' });
 
@@ -207,13 +228,57 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
     expect(summary).toContain('## 2026-12-25 (2 new entries)');
     expect(summary).toContain('Timer kept running in background (1 report).');
 
-    // Second run with no new entries skips API call completely.
+    const archiveAfterFirst = await fs.readFile(path.join(dataDir, 'feedback-archive.jsonl'), 'utf8');
+    expect(archiveAfterFirst.trim().split('\n')).toHaveLength(2);
+    expect(await fs.readFile(path.join(dataDir, 'feedback.jsonl'), 'utf8')).toBe('');
+    const cursorAfterFirst = JSON.parse(await fs.readFile(path.join(dataDir, '.feedback-cursor'), 'utf8'));
+    expect(cursorAfterFirst.lastLine).toBe(0);
+
+    // Second run with empty feedback.jsonl skips API call without touching summary or archive.
     const secondRun = await runSummarizeFeedback({
       dataDir,
       apiKey: 'test-gemini-key',
       fetchImpl: fetchSpy as unknown as typeof fetch,
     });
     expect(secondRun.skipped).toBe(true);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Third run with a newly pulled single entry processes it immediately (no skip) and appends archive.
+    const thirdEntry = {
+      id: 'fb_3',
+      timestamp: '2026-12-26T09:00:00.000Z',
+      message: 'New fresh entry',
+      theme: 'clean',
+      mode: 'solo',
+      viewport: '390x844',
+      platform: 'android+touch',
+    };
+    await fs.writeFile(path.join(dataDir, 'feedback.jsonl'), `${JSON.stringify(thirdEntry)}\n`, 'utf8');
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: '### Bugs & Issues\n- None reported.\n\n### Feature Ideas & UX\n- Fresh entry (1 report).' }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const thirdRun = await runSummarizeFeedback({
+      dataDir,
+      apiKey: 'test-gemini-key',
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      nowDate: new Date('2026-12-26T10:00:00.000Z'),
+    });
+    expect(thirdRun.skipped).toBe(false);
+    expect(thirdRun.count).toBe(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    const archiveAfterThird = await fs.readFile(path.join(dataDir, 'feedback-archive.jsonl'), 'utf8');
+    expect(archiveAfterThird.trim().split('\n')).toHaveLength(3);
+    expect(await fs.readFile(path.join(dataDir, 'feedback.jsonl'), 'utf8')).toBe('');
   });
 });

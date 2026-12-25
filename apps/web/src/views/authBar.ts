@@ -1,6 +1,9 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import { escapeHtml } from './format';
 
+const TOPBAR_ICON_FEEDBACK =
+  '<svg class="topbar-feedback-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
 function formatOnlineAriaLabel(count: number | null): string {
   if (count === null) return '';
   return count === 1 ? '1 player online' : `${count} players online`;
@@ -22,6 +25,7 @@ export class AuthBarController {
     private readonly isViewingOwnProfile?: () => boolean,
     private readonly onOpenSettings?: () => void,
     private readonly isViewingSettings?: () => boolean,
+    private readonly onOpenFeedback?: () => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
@@ -139,6 +143,18 @@ export class AuthBarController {
         >Settings</button>`
       : '';
 
+    const feedbackBtnHtml = this.onOpenFeedback
+      ? `<div class="topbar-center">
+          <button
+            type="button"
+            class="topbar-feedback-btn"
+            id="btn-topbar-feedback"
+            aria-label="Send feedback"
+            title="Send feedback"
+          >${TOPBAR_ICON_FEEDBACK}<span class="topbar-feedback-label">Feedback</span></button>
+        </div>`
+      : '';
+
     return `
       <header class="topbar">
         <div class="topbar-left">
@@ -160,6 +176,7 @@ export class AuthBarController {
             ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
           </div>
         </div>
+        ${feedbackBtnHtml}
         <div class="topbar-right">
           ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-action" id="btn-reconnect" type="button">Reconnect</button>` : ''}
           ${userHtml}
@@ -177,6 +194,7 @@ export class AuthBarController {
     void this._onLogout;
 
     root.querySelector('#btn-brand-home')?.addEventListener('click', () => this.onHome());
+    root.querySelector('#btn-topbar-feedback')?.addEventListener('click', () => this.onOpenFeedback?.());
     root.querySelector('#btn-open-settings')?.addEventListener('click', () => this.onOpenSettings?.());
     root.querySelector('#btn-reconnect')?.addEventListener('click', () => {
       this.client.clearError();

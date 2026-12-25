@@ -22,7 +22,8 @@ jobs:
           script: |
             set -e
             cd /var/www/mineduel
+            mkdir -p data
             git pull origin main
             npm ci
             npm run build
-            DATA_DIR=/var/lib/mineduel-data PORT=3000 HOST=127.0.0.1 pm2 restart mineduel --update-env
+            DATA_DIR=data PORT=3000 HOST=127.0.0.1 pm2 restart mineduel --update-env

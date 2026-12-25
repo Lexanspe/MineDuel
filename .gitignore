@@ -1,8 +1,14 @@
 node_modules/
 dist/
 data/
+feedback.jsonl
+feedback-archive.jsonl
+feedback-summary.md
+.feedback-cursor
 *.log
 .DS_Store
 .env
 .env.*
 !.env.example
+feedback-pull.bat
+feedback-summarize.bat

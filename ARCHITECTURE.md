@@ -141,7 +141,7 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
 - **Hosting**: GCP Compute Engine `e2-micro` VM (Debian 13, ~1 GB RAM + 2 GB swap).
 - **Runtime & Process Manager**: Node.js 22 managed by PM2 (`pm2 restart mineduel --update-env`).
 - **Reverse Proxy & Domain**: Caddy reverse-proxying the configured domain (automatic HTTPS) to `127.0.0.1:3000`.
-- **Storage & Env**: local JSON persistence under a configured `DATA_DIR` on the host, with `PORT=3000` and `HOST=127.0.0.1`.
+- **Storage & Env**: local JSON persistence inside the repo's gitignored `data/` folder (`DATA_DIR=data`, preserved across deploys), with `PORT=3000` and `HOST=127.0.0.1`.
 - **CI/CD**:
   - `.github/workflows/deploy.yml` triggers on every push to `main` (serialized via `concurrency: group: mineduel-deploy`, `cancel-in-progress: false`), connects over SSH using a GCP VM metadata SSH key configured in GitHub Actions secrets (`VM_HOST`, `VM_USER`, `VM_SSH_KEY`), pulls `main`, runs `npm ci` and `npm run build`, and restarts the PM2 process with `DATA_DIR`, `PORT`, and `HOST` updated (`pm2 restart mineduel --update-env`).
   - `.github/workflows/build-apk.yml` is a manual `workflow_dispatch` workflow running on `ubuntu-latest` (Node 22, Java 21, Android SDK 35 installed via `sdkmanager`), reads `APP_URL` from repository secret (or optional `app_url` workflow input override), runs `npm ci` and `npx cap sync android` inside `mobile/` followed by `./gradlew assembleDebug --no-daemon`, and uploads `app-debug.apk` as the `app-debug` workflow artifact.

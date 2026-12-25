@@ -777,6 +777,7 @@ const authBar = new AuthBarController(
   },
   () => openSettings(),
   () => viewingSettings,
+  () => feedbackModal.open(),
 );
 const settingsView = new SettingsViewController({
   sound: soundEngine,
