@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { MatchSummaryRecord, SoloRunRecord, StoredReplay } from '@minesweeper/protocol';
-import type { AnomalyLogEntry, StorageRepository, StoredSession, StoredUser } from './repository';
+import type { AnomalyLogEntry, FeedbackEntry, StorageRepository, StoredSession, StoredUser } from './repository';
 
 /**
  * Zero-native-dependency persistent storage using atomic temp-file + rename JSON writes
@@ -12,6 +12,7 @@ export class FileStorage implements StorageRepository {
   private readonly sessionsPath: string;
   private readonly matchesPath: string;
   private readonly anomaliesPath: string;
+  private readonly feedbackPath: string;
   private readonly replaysDir: string;
   private readonly soloDir: string;
 
@@ -27,6 +28,7 @@ export class FileStorage implements StorageRepository {
     this.sessionsPath = path.join(dataDir, 'sessions.json');
     this.matchesPath = path.join(dataDir, 'matches.json');
     this.anomaliesPath = path.join(dataDir, 'anomalies.jsonl');
+    this.feedbackPath = path.join(dataDir, 'feedback.jsonl');
     this.replaysDir = path.join(dataDir, 'replays');
     this.soloDir = path.join(dataDir, 'solo-runs');
   }
@@ -173,6 +175,14 @@ export class FileStorage implements StorageRepository {
     await this.enqueueWrite('anomalies', async () => {
       await fs.mkdir(this.dataDir, { recursive: true });
       await fs.appendFile(this.anomaliesPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    });
+  }
+
+  async appendFeedback(entry: FeedbackEntry): Promise<void> {
+    await this.ensureLoaded();
+    await this.enqueueWrite('feedback', async () => {
+      await fs.mkdir(this.dataDir, { recursive: true });
+      await fs.appendFile(this.feedbackPath, `${JSON.stringify(entry)}\n`, 'utf8');
     });
   }
 

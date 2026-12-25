@@ -1,5 +1,5 @@
 import type { MatchSummaryRecord, SoloRunRecord, StoredReplay } from '@minesweeper/protocol';
-import type { AnomalyLogEntry, StorageRepository, StoredSession, StoredUser } from './repository';
+import type { AnomalyLogEntry, FeedbackEntry, StorageRepository, StoredSession, StoredUser } from './repository';
 
 export class InMemoryStorage implements StorageRepository {
   private readonly users = new Map<string, StoredUser>();
@@ -8,6 +8,7 @@ export class InMemoryStorage implements StorageRepository {
   private readonly matches: MatchSummaryRecord[] = [];
   private readonly replays = new Map<string, StoredReplay>();
   private readonly anomalies: AnomalyLogEntry[] = [];
+  private readonly feedback: FeedbackEntry[] = [];
   private readonly soloRuns = new Map<string, SoloRunRecord[]>();
 
   async getUserById(userId: string): Promise<StoredUser | null> {
@@ -76,6 +77,14 @@ export class InMemoryStorage implements StorageRepository {
 
   async listAnomalies(limit: number): Promise<AnomalyLogEntry[]> {
     return this.anomalies.slice(-Math.max(0, limit)).reverse().map((a) => ({ ...a }));
+  }
+
+  async appendFeedback(entry: FeedbackEntry): Promise<void> {
+    this.feedback.push({ ...entry });
+  }
+
+  async listFeedback(): Promise<FeedbackEntry[]> {
+    return this.feedback.map((f) => ({ ...f }));
   }
 
   async saveSoloRun(userId: string, run: SoloRunRecord): Promise<void> {

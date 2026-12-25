@@ -20,6 +20,7 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
 - `tsconfig.typecheck.json` — repo-wide no-emit typecheck spanning `packages/*/src`, `apps/*/src`, and `tests`.
 - `vitest.config.ts` — Vitest config resolving workspace source aliases in `node` environment.
 - `FEEDBACK_NOTES.md` — personal backlog notes (do not implement items unless explicitly requested).
+- `scripts/summarize-feedback.mjs` — standalone Node.js script (separate from server runtime) that reads unprocessed entries from `${DATA_DIR}/feedback.jsonl` using `${DATA_DIR}/.feedback-cursor`, summarizes them via the Gemini REST API (`GEMINI_API_KEY` from env or `.env`), and appends dated English bullet summaries to `${DATA_DIR}/feedback-summary.md` (see `.env.example`).
 - `.github/workflows/deploy.yml` — push-to-`main` SSH auto-deploy workflow to the GCP VM.
 - `.github/workflows/build-apk.yml` — manual `workflow_dispatch` workflow building the Capacitor Android debug APK (`app-debug.apk`).
 - `mobile/` — isolated Capacitor 7 Android WebView wrapper with its own `package.json` / `package-lock.json` (kept outside root npm workspaces and `tsconfig.typecheck.json`).
@@ -85,7 +86,8 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
   - `replayView.ts` — playback controls (play/pause, speed, scrubber), reconstructed side-by-side boards, and "Play Seed" handoff.
   - `profileView.ts` — public/private player profile, scope toggle, stats cards, and filtered match history.
   - `eloChart.ts` — flat SVG Elo history line chart.
-  - `settingsView.ts` — sound presets/volume/previews, board style (`classic` / `clean`), customizable unrevealed/revealed board colors with Reset controls and a live 4×4 preview canvas, animations toggle, left-click chord toggle, profile visibility toggle, and Logout.
+  - `settingsView.ts` — sound presets/volume/previews, board style (`classic` / `clean`), customizable unrevealed/revealed board colors with Reset controls and a live 4×4 preview canvas, animations toggle, left-click chord toggle, profile visibility toggle, Send Feedback button, and Logout.
+  - `feedbackModal.ts` — flat anonymous feedback modal (1000-char textarea, inline status/errors, auto-attached `theme`/`mode`/`viewport`/`platform` context) posting to `POST /api/feedback`.
   - `animUtils.ts` — lightweight DOM micro-animation helpers (`triggerAnimClass`, `flashTextIfChanged`).
   - `format.ts` — time, queue clock, mode, reason, and HTML escaping helpers.
 
@@ -105,6 +107,7 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
   - `POST /api/profile/visibility`, `GET /api/profile/:usernameOrId`, `GET /api/profile/:usernameOrId/matches`
   - `GET /api/solo/runs`, `POST /api/solo/runs`, `DELETE /api/solo/runs/:runId`
   - `GET /api/replays/:replayId`, `GET /api/rooms/:roomCode`
+  - `POST /api/feedback` (anonymous write-only feedback collector with trimmed `1..1000` char validation and per-IP `3/min` rate limit; no public read endpoint)
   - Static SPA fallback to `index.html` when `staticDir` is configured.
 - **WebSocket (`/ws`)**:
   - Authenticated clients send `auth.hello` (with bearer token + `PROTOCOL_VERSION`) and receive `auth.ok` containing `user`, `activeRoomCode`, `activeMatchId`, `queueMode`/`queueRanked`, `serverNowMs`, and `onlineCount`.
@@ -127,6 +130,7 @@ Competitive 1v1 Minesweeper monorepo with server-authoritative real-time multipl
   - `replays/<replayId>.json`
   - `solo-runs/<userId>.json` (capped at 200 entries per user)
   - `anomalies.jsonl` (append-only JSONL)
+  - `feedback.jsonl` (append-only JSONL; write-only via `POST /api/feedback`; summarized offline into `feedback-summary.md` with `.feedback-cursor` by `scripts/summarize-feedback.mjs`)
 - Tests use `InMemoryStorage` (`apps/server/src/storage/memoryStorage.ts`).
 - Server env vars read in `apps/server/src/config.ts`:
   - `PORT` (default `3000`)

@@ -102,6 +102,7 @@ export class SoloViewController {
     private readonly onOpenSettings?: () => void,
     private readonly onToggleUiTheme?: () => void,
     private readonly getBoardColors?: () => BoardColors,
+    private readonly onOpenFeedback?: () => void,
   ) {
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
   }
@@ -703,6 +704,7 @@ export class SoloViewController {
           <button type="button" class="btn btn-primary btn-sm" id="btn-solo-new-board">New Board</button>
           <button type="button" class="btn btn-sm" id="btn-solo-same-seed">Replay Seed</button>
           <button type="button" class="btn btn-sm" id="btn-solo-watch-replay">Watch Replay</button>
+          ${this.onOpenFeedback ? `<button type="button" class="btn btn-sm" id="btn-solo-feedback">Feedback</button>` : ''}
           ${r.won && this.lastRunSaved && !this.lastRunDiscarded ? `<button type="button" class="btn btn-sm solo-discard-btn" id="btn-solo-discard">Discard</button>` : ''}
           <div class="spacer"></div>
           <span class="muted mono solo-seed-readout">Seed: ${escapeHtml(r.seed)}</span>
@@ -735,6 +737,9 @@ export class SoloViewController {
     });
     slot.querySelector('#btn-solo-discard')?.addEventListener('click', () => {
       this.discardLastRun(root);
+    });
+    slot.querySelector('#btn-solo-feedback')?.addEventListener('click', () => {
+      this.onOpenFeedback?.();
     });
   }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -25,8 +26,29 @@ import type { RoomManager } from '../rooms/roomManager';
 import {
   resolveUserSettings,
   toPublicUser,
+  type FeedbackEntry,
   type StorageRepository,
 } from '../storage/repository';
+
+const FEEDBACK_MAX_LENGTH = 1000;
+const FEEDBACK_RATE_LIMIT_MAX = 3;
+const FEEDBACK_RATE_LIMIT_WINDOW_MS = 60_000;
+
+function sanitizeFeedbackField(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return 'unknown';
+  const cleaned = value.trim().slice(0, maxLen);
+  return cleaned || 'unknown';
+}
+
+function getClientIp(req: IncomingMessage): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (raw) {
+    const first = raw.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
 
 const VALID_SOUND_PRESETS = new Set<UserSoundPresetId>([
   'off',
@@ -91,6 +113,33 @@ export interface ApiDeps {
 
 export function createApiHandler(deps: ApiDeps) {
   const profileService = new ProfileService(deps.storage, deps.isUserOnline ?? (() => false));
+  const feedbackHitsByIp = new Map<string, number[]>();
+  const checkFeedbackRateLimit = (ip: string, nowMs: number): boolean => {
+    const cutoff = nowMs - FEEDBACK_RATE_LIMIT_WINDOW_MS;
+    if (feedbackHitsByIp.size > 500) {
+      for (const [key, timestamps] of feedbackHitsByIp.entries()) {
+        const recent = timestamps.filter((t) => t > cutoff);
+        if (recent.length === 0) {
+          feedbackHitsByIp.delete(key);
+        } else {
+          feedbackHitsByIp.set(key, recent);
+        }
+      }
+    }
+    const existing = (feedbackHitsByIp.get(ip) ?? []).filter((t) => t > cutoff);
+    if (existing.length >= FEEDBACK_RATE_LIMIT_MAX) {
+      feedbackHitsByIp.set(ip, existing);
+      return false;
+    }
+    feedbackHitsByIp.set(ip, existing);
+    return true;
+  };
+  const recordFeedbackHit = (ip: string, nowMs: number): void => {
+    const cutoff = nowMs - FEEDBACK_RATE_LIMIT_WINDOW_MS;
+    const recent = (feedbackHitsByIp.get(ip) ?? []).filter((t) => t > cutoff);
+    recent.push(nowMs);
+    feedbackHitsByIp.set(ip, recent);
+  };
   const resolveBearerUser = async (req: IncomingMessage) => {
     const authHeader = req.headers.authorization ?? '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -124,6 +173,54 @@ export function createApiHandler(deps: ApiDeps) {
           activeRooms: deps.roomManager.activeCount,
           onlinePlayers: deps.getOnlineCount?.() ?? 0,
         });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/feedback') {
+        const nowMs = deps.config.clockNowMs();
+        const ip = getClientIp(req);
+        if (!checkFeedbackRateLimit(ip, nowMs)) {
+          sendJson(res, 429, {
+            code: 'RATE_LIMITED',
+            message: 'Too many feedback submissions. Please wait a minute and try again.',
+          });
+          return;
+        }
+        const body = await readJsonBody(req, 16384);
+        if (typeof body.message !== 'string') {
+          sendJson(res, 400, {
+            code: 'INVALID_PAYLOAD',
+            message: 'Feedback message is required.',
+          });
+          return;
+        }
+        const message = body.message.trim();
+        if (message.length === 0) {
+          sendJson(res, 400, {
+            code: 'INVALID_PAYLOAD',
+            message: 'Feedback message cannot be empty.',
+          });
+          return;
+        }
+        if (message.length > FEEDBACK_MAX_LENGTH) {
+          sendJson(res, 400, {
+            code: 'INVALID_PAYLOAD',
+            message: `Feedback message must be ${FEEDBACK_MAX_LENGTH} characters or fewer.`,
+          });
+          return;
+        }
+        const entry: FeedbackEntry = {
+          id: `fb_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+          timestamp: new Date(nowMs).toISOString(),
+          message,
+          theme: sanitizeFeedbackField(body.theme, 32),
+          mode: sanitizeFeedbackField(body.mode, 32),
+          viewport: sanitizeFeedbackField(body.viewport, 64),
+          platform: sanitizeFeedbackField(body.platform, 64),
+        };
+        recordFeedbackHit(ip, nowMs);
+        await deps.storage.appendFeedback(entry);
+        sendJson(res, 201, { ok: true, id: entry.id, timestamp: entry.timestamp });
         return;
       }
 

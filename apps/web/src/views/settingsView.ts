@@ -91,6 +91,7 @@ export interface SettingsViewOptions {
   readonly onBackToLobby: () => void;
   readonly getBackLabel?: () => string;
   readonly onLogout?: () => void;
+  readonly onOpenFeedback?: () => void;
 }
 
 export class SettingsViewController {
@@ -427,6 +428,13 @@ export class SettingsViewController {
           <div id="settings-account-slot">
             ${this.renderAccountSection(snap)}
           </div>
+          <div class="settings-feedback-row">
+            <div class="settings-toggle-meta">
+              <div class="settings-toggle-title">Feedback</div>
+              <div class="muted settings-toggle-desc">Spot a bug or have an idea? Send a quick note.</div>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-settings-feedback">Send Feedback</button>
+          </div>
         </section>
       </div>
     `;
@@ -638,6 +646,10 @@ export class SettingsViewController {
 
     root.querySelector('#btn-settings-logout')?.addEventListener('click', () => {
       this.opts.onLogout?.();
+    });
+
+    root.querySelector('#btn-settings-feedback')?.addEventListener('click', () => {
+      this.opts.onOpenFeedback?.();
     });
   }
 }

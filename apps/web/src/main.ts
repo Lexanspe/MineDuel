@@ -21,6 +21,7 @@ import {
 import './styles.css';
 import { AuthBarController } from './views/authBar';
 import { decideBrandNavigation } from './views/brandNav';
+import { FeedbackModalController } from './views/feedbackModal';
 import { escapeHtml, modeLabel } from './views/format';
 import { LobbyViewController } from './views/lobbyView';
 import { MatchViewController } from './views/matchView';
@@ -41,6 +42,7 @@ root.innerHTML = `
     <div id="slot-error"></div>
     <main id="slot-main"></main>
     <div id="slot-modal"></div>
+    <div id="slot-feedback-modal"></div>
   </div>
 `;
 const appShell = root.querySelector('.app-shell') as HTMLElement;
@@ -48,6 +50,7 @@ const topbarSlot = root.querySelector('#slot-topbar') as HTMLElement;
 const errorSlot = root.querySelector('#slot-error') as HTMLElement;
 const mainSlot = root.querySelector('#slot-main') as HTMLElement;
 const modalSlot = root.querySelector('#slot-modal') as HTMLElement;
+const feedbackModalSlot = root.querySelector('#slot-feedback-modal') as HTMLElement;
 
 const apiBaseUrl = window.location.origin;
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -740,6 +743,18 @@ const handleLogout = (): void => {
 };
 
 const soloStore = new SoloRunStore(createBrowserStorage());
+const feedbackModal = new FeedbackModalController({
+  apiBaseUrl,
+  getUiTheme: () => uiTheme,
+  getMode: () => {
+    const snap = client.getSnapshot();
+    if (snap.match || snap.room) return 'match';
+    if (viewingSolo) return 'solo';
+    return 'lobby';
+  },
+  isAnimationsEnabled: () => enableAnimations,
+});
+feedbackModal.attach(feedbackModalSlot);
 
 const authBar = new AuthBarController(
   client,
@@ -834,6 +849,7 @@ const settingsView = new SettingsViewController({
     client.logout();
     handleLogout();
   },
+  onOpenFeedback: () => feedbackModal.open(),
 });
 const lobbyView = new LobbyViewController(
   client,
@@ -910,6 +926,7 @@ const soloView = new SoloViewController(
   () => openSettings(),
   toggleUiTheme,
   () => boardColors,
+  () => feedbackModal.open(),
 );
 const replayView = new ReplayViewController(
   client,

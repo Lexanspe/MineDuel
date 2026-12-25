@@ -4891,3 +4891,52 @@ select {
   padding: 4px 9px;
   font-size: 11px;
 }
+
+/* ---- Feedback Modal & Settings Row ---- */
+.settings-feedback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.feedback-modal {
+  max-width: 460px;
+}
+
+.feedback-textarea {
+  resize: vertical;
+  min-height: 96px;
+  max-height: 220px;
+  font-family: var(--font-sans);
+  line-height: 1.45;
+}
+
+.feedback-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  flex-wrap: wrap;
+}
+
+.feedback-status {
+  min-height: 16px;
+  font-size: 12px;
+}
+
+.feedback-status:empty {
+  display: none;
+}
+
+.feedback-status.is-error {
+  color: var(--loss-text);
+}
+
+.feedback-status.is-success {
+  color: var(--accent);
+}

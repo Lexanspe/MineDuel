@@ -7,6 +7,11 @@ import {
   SOUND_PREVIEW_ITEMS,
   SettingsViewController,
 } from '../../apps/web/src/views/settingsView';
+import {
+  collectFeedbackContext,
+  FeedbackModalController,
+  MAX_FEEDBACK_LENGTH,
+} from '../../apps/web/src/views/feedbackModal';
 import type { BoardColors } from '../../apps/web/src/settings/preferences';
 
 function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']>> | null): ClientSnapshot {
@@ -130,6 +135,8 @@ describe('SettingsViewController', () => {
     expect(html).toContain('>Public</button>');
     expect(html).toContain('id="settings-account-heading"');
     expect(html).toContain('id="btn-settings-logout"');
+    expect(html).toContain('id="btn-settings-feedback"');
+    expect(html).toContain('>Send Feedback</button>');
     expect(html).toContain('Registered account');
   });
 
@@ -205,5 +212,26 @@ describe('SettingsViewController', () => {
       clearMatch: false,
       leaveRoom: false,
     });
+  });
+
+  it('renders Feedback modal with 1000-char limit, context summary, and inline status', () => {
+    const ctx = collectFeedbackContext('clean', 'solo');
+    expect(ctx.theme).toBe('clean');
+    expect(ctx.mode).toBe('solo');
+    expect(MAX_FEEDBACK_LENGTH).toBe(1000);
+
+    const modal = new FeedbackModalController({
+      apiBaseUrl: 'http://localhost:3000',
+      getUiTheme: () => 'clean',
+      getMode: () => 'solo',
+      isAnimationsEnabled: () => false,
+    });
+    const html = modal.render();
+    expect(html).toContain('id="feedback-message-input"');
+    expect(html).toContain('maxlength="1000"');
+    expect(html).toContain('id="btn-feedback-submit"');
+    expect(html).toContain('id="btn-feedback-cancel"');
+    expect(html).toContain('id="feedback-status"');
+    expect(html).toContain('solo · clean');
   });
 });

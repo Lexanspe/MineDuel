@@ -113,6 +113,16 @@ export interface AnomalyLogEntry {
   readonly timestampMs: number;
 }
 
+export interface FeedbackEntry {
+  readonly id: string;
+  readonly timestamp: string;
+  readonly message: string;
+  readonly theme: string;
+  readonly mode: string;
+  readonly viewport: string;
+  readonly platform: string;
+}
+
 export interface StorageRepository {
   getUserById(userId: string): Promise<StoredUser | null>;
   getUserByUsername(username: string): Promise<StoredUser | null>;
@@ -131,6 +141,8 @@ export interface StorageRepository {
 
   appendAnomaly(entry: AnomalyLogEntry): Promise<void>;
   listAnomalies(limit: number): Promise<AnomalyLogEntry[]>;
+
+  appendFeedback(entry: FeedbackEntry): Promise<void>;
 
   saveSoloRun(userId: string, run: SoloRunRecord): Promise<void>;
   listSoloRuns(userId: string): Promise<SoloRunRecord[]>;
