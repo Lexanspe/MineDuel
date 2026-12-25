@@ -1060,6 +1060,10 @@ const profileView = new ProfileViewController(
   (mode) => authBar.openModal(mode),
   render,
   () => enableAnimations,
+  () => {
+    settingsView.setActiveTab('account');
+    openSettings(true);
+  },
 );
 const soloView = new SoloViewController(
   client,

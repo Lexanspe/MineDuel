@@ -5,7 +5,14 @@ import {
   type MineBoard,
 } from '@minesweeper/core';
 import type { GameClient } from '@minesweeper/client-sdk';
-import type { BoardConfig, GameMode, Point, PublicCellState, StoredReplay } from '@minesweeper/protocol';
+import type {
+  BoardConfig,
+  GameMode,
+  PlayerRoundStats,
+  Point,
+  PublicCellState,
+  StoredReplay,
+} from '@minesweeper/protocol';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
@@ -15,7 +22,56 @@ import {
   type UiTheme,
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
-import { escapeHtml, formatTimeMs, modeLabel, reasonLabel } from './format';
+import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { copyTextToClipboard } from './roomView';
+
+/**
+ * Spectator-safe, explicit player-attributed outcome text (never "Opponent Hit Mine").
+ */
+export function formatReplayOutcome(r: StoredReplay): string {
+  const winner = r.winnerUserId
+    ? r.players.find((p) => p.userId === r.winnerUserId) ?? null
+    : null;
+  const loser = r.winnerUserId
+    ? r.players.find((p) => p.userId !== r.winnerUserId) ?? null
+    : null;
+  const mineLoserStat = r.stats.find((s) => s.status === 'LOST_MINE');
+  const mineLoserName = mineLoserStat?.username ?? loser?.username ?? null;
+
+  switch (r.reason) {
+    case 'SOLVED_FIRST':
+      return winner ? `${winner.username} cleared the board` : 'Board cleared';
+    case 'OPPONENT_HIT_MINE':
+      return mineLoserName ? `${mineLoserName} hit a mine` : 'Mine hit';
+    case 'LOWER_FINAL_TIME':
+      return winner ? `${winner.username} finished faster` : 'Lower final time';
+    case 'OPPONENT_EXCEEDED_TIME':
+      return loser ? `${loser.username} ran out of time` : 'Time exceeded';
+    case 'FORFEIT':
+      return loser ? `${loser.username} forfeited` : 'Forfeit';
+    case 'DRAW':
+      return 'Round ended in a draw';
+  }
+}
+
+/**
+ * Formats the Final column/metric in Round Stats so mine hits and forfeits read clearly as Mine/Forfeit/DNF.
+ */
+export function formatReplayStatFinal(s: PlayerRoundStats): {
+  readonly label: string;
+  readonly isDnf: boolean;
+} {
+  if (s.status === 'LOST_MINE') {
+    return { label: 'Mine', isDnf: true };
+  }
+  if (s.status === 'FORFEITED') {
+    return { label: 'Forfeit', isDnf: true };
+  }
+  if (s.status === 'ENDED' || s.finalTimeMs === null) {
+    return { label: 'DNF', isDnf: true };
+  }
+  return { label: formatTimeMs(s.finalTimeMs, 2), isDnf: false };
+}
 
 export class ReplayViewController {
   private replay: StoredReplay | null = null;
@@ -34,6 +90,10 @@ export class ReplayViewController {
   private activeSeriesIndex = 0;
   private readonly seriesCache = new Map<string, StoredReplay>();
   private loadSeq = 0;
+  private detailsOpen = false;
+  private copiedSeed = false;
+  private copySeedTimer: ReturnType<typeof setTimeout> | null = null;
+  private boardFocus: 'both' | number = 'both';
 
   constructor(
     private readonly client: GameClient,
@@ -79,8 +139,18 @@ export class ReplayViewController {
     this.paintBoards(root);
   }
 
+  private clearCopySeedTimer(): void {
+    if (this.copySeedTimer !== null) {
+      clearTimeout(this.copySeedTimer);
+      this.copySeedTimer = null;
+    }
+    this.copiedSeed = false;
+  }
+
   async load(replayId: string, seriesReplayIds?: readonly string[]): Promise<void> {
     this.stop();
+    this.clearCopySeedTimer();
+    this.detailsOpen = false;
     this.soloSeedContext = null;
     const normalizedSeries = Array.from(
       new Set((seriesReplayIds && seriesReplayIds.length > 0 ? seriesReplayIds : [replayId]).filter(Boolean)),
@@ -93,6 +163,7 @@ export class ReplayViewController {
       normalizedSeries.every((id, i) => id === this.seriesReplayIds[i]);
     if (!sameSeries) {
       this.seriesCache.clear();
+      this.boardFocus = 'both';
     }
     this.seriesReplayIds = normalizedSeries;
     this.activeSeriesIndex = Math.max(0, this.seriesReplayIds.indexOf(replayId));
@@ -141,6 +212,9 @@ export class ReplayViewController {
     seedCtx?: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point },
   ): void {
     this.stop();
+    this.clearCopySeedTimer();
+    this.detailsOpen = false;
+    this.boardFocus = 'both';
     this.loadSeq++;
     this.loading = false;
     this.error = '';
@@ -173,6 +247,7 @@ export class ReplayViewController {
 
   destroy(): void {
     this.stop();
+    this.clearCopySeedTimer();
     this.loadSeq++;
     for (const r of this.renderers) r.destroy();
     this.renderers = [];
@@ -229,7 +304,7 @@ export class ReplayViewController {
 
       const metaEl = root.querySelector(`#replay-meta-${i}`);
       if (metaEl) {
-        metaEl.textContent = `${snap.state.revealedSafeCount}/${this.board!.totalSafeCells} safe · Flags ${snap.state.flagCount} · Mistakes ${snap.state.mistakeCount} (+${(snap.state.penaltyMs / 1000).toFixed(0)}s)`;
+        metaEl.textContent = `${snap.state.revealedSafeCount}/${this.board!.totalSafeCells} safe · Flags ${snap.state.flagCount} · Mistakes ${snap.state.mistakeCount}`;
       }
     });
 
@@ -250,6 +325,21 @@ export class ReplayViewController {
     root.querySelectorAll<HTMLElement>('[data-replay-speed]').forEach((btn) => {
       const sp = Number(btn.dataset.replaySpeed);
       btn.classList.toggle('active', sp === this.speed);
+    });
+  }
+
+  private syncFocusUi(root: HTMLElement): void {
+    const focusVal = this.boardFocus === 'both' ? 'both' : String(this.boardFocus);
+    root.querySelectorAll<HTMLButtonElement>('[data-replay-focus]').forEach((btn) => {
+      const active = btn.dataset.replayFocus === focusVal;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const boardsEl = root.querySelector('.replay-boards');
+    boardsEl?.classList.toggle('is-single-focus', this.boardFocus !== 'both');
+    root.querySelectorAll<HTMLElement>('[data-replay-board-col]').forEach((col) => {
+      const idx = Number(col.dataset.replayBoardCol);
+      col.hidden = this.boardFocus !== 'both' && idx !== this.boardFocus;
     });
   }
 
@@ -278,42 +368,77 @@ export class ReplayViewController {
 
   render(): string {
     if (this.loading) {
-      return `<div class="card"><div class="muted">Loading replay...</div></div>`;
+      return `<div class="play-card"><div class="muted">Loading replay...</div></div>`;
     }
     if (this.error || !this.replay) {
       return `
-        <div class="card stack">
+        <div class="play-card stack">
           <div class="toast-error">${escapeHtml(this.error || 'Replay unavailable')}</div>
-          <div><button class="btn" id="btn-replay-back">Back</button></div>
+          <div><button class="btn btn-sm" id="btn-replay-back">← Back</button></div>
         </div>
       `;
     }
 
     const r = this.replay;
-    const statsRows = r.stats
-      .map(
-        (s) => `
-        <tr>
-          <td><strong>${escapeHtml(s.username)}</strong></td>
-          <td class="mono">${formatTimeMs(s.elapsedMs, 2)}</td>
-          <td class="mono">+${(s.penaltyMs / 1000).toFixed(0)}s</td>
-          <td class="mono"><strong>${formatTimeMs(s.finalTimeMs, 2)}</strong></td>
-          <td class="mono">${s.threeBvPerSec.toFixed(2)}</td>
-          <td class="mono">${s.efficiency.toFixed(1)}%</td>
-          <td class="mono">${s.clicks.left}/${s.clicks.right}/${s.clicks.chord}</td>
-          <td class="mono">${s.flagCount}</td>
-        </tr>
-      `,
-      )
+    const outcomeText = formatReplayOutcome(r);
+    const winner = r.winnerUserId
+      ? r.players.find((p) => p.userId === r.winnerUserId) ?? null
+      : null;
+    const isMultiPlayer = r.players.length > 1;
+
+    const bannerHtml = isMultiPlayer
+      ? winner
+        ? `<strong class="replay-winner-name">${escapeHtml(winner.username)} won</strong><span class="muted"> · ${escapeHtml(outcomeText)}</span>`
+        : `<strong>Draw</strong><span class="muted"> · ${escapeHtml(outcomeText)}</span>`
+      : `<span>${escapeHtml(outcomeText)}</span>`;
+
+    const desktopStatsRows = r.stats
+      .map((s) => {
+        const finalInfo = formatReplayStatFinal(s);
+        return `
+          <tr>
+            <td><strong>${escapeHtml(s.username)}</strong></td>
+            <td class="mono">${formatTimeMs(s.elapsedMs, 2)}</td>
+            <td class="mono">+${(s.penaltyMs / 1000).toFixed(0)}s</td>
+            <td class="mono${finalInfo.isDnf ? ' replay-stat-dnf' : ''}"><strong>${escapeHtml(finalInfo.label)}</strong></td>
+            <td class="mono">${s.threeBvPerSec.toFixed(2)}</td>
+            <td class="mono">${s.efficiency.toFixed(1)}%</td>
+            <td class="mono">${s.clicks.left}/${s.clicks.right}/${s.clicks.chord}</td>
+            <td class="mono">${s.flagCount}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const mobileStatsCards = r.stats
+      .map((s) => {
+        const finalInfo = formatReplayStatFinal(s);
+        return `
+          <div class="replay-stat-card">
+            <div class="replay-stat-card-head">
+              <strong>${escapeHtml(s.username)}</strong>
+              <span class="mono${finalInfo.isDnf ? ' replay-stat-dnf' : ''}"><strong>${escapeHtml(finalInfo.label)}</strong></span>
+            </div>
+            <div class="replay-stat-grid mono">
+              <div><span class="muted">Time</span><span>${formatTimeMs(s.elapsedMs, 2)}</span></div>
+              <div><span class="muted">Penalty</span><span>+${(s.penaltyMs / 1000).toFixed(0)}s</span></div>
+              <div><span class="muted">3BV/s</span><span>${s.threeBvPerSec.toFixed(2)}</span></div>
+              <div><span class="muted">IOE</span><span>${s.efficiency.toFixed(1)}%</span></div>
+              <div><span class="muted">L/R/Ch</span><span>${s.clicks.left}/${s.clicks.right}/${s.clicks.chord}</span></div>
+              <div><span class="muted">Flags</span><span>${s.flagCount}</span></div>
+            </div>
+          </div>
+        `;
+      })
       .join('');
 
     const hasSeriesNav = this.seriesReplayIds.length > 1;
     const seriesNavHtml = hasSeriesNav
       ? `
-        <div class="card replay-series-bar" role="navigation" aria-label="Series games">
+        <div class="play-card replay-series-bar" role="navigation" aria-label="Series games">
           <button
             type="button"
-            class="btn btn-sm"
+            class="btn btn-sm replay-nav-btn"
             id="btn-replay-prev-round"
             ${this.activeSeriesIndex <= 0 ? 'disabled' : ''}
           >← Prev</button>
@@ -322,27 +447,35 @@ export class ReplayViewController {
               .map((id, idx) => {
                 const isActive = idx === this.activeSeriesIndex;
                 const cached = this.seriesCache.get(id);
-                const winnerName = cached
-                  ? cached.winnerUserId
-                    ? cached.players.find((p) => p.userId === cached.winnerUserId)?.username ?? null
-                    : 'Draw'
-                  : null;
-                const outcomeBadge = winnerName
-                  ? `<span class="replay-round-outcome">${escapeHtml(winnerName)}</span>`
-                  : '';
+                let dotCls = 'is-unknown';
+                let title = `Game ${idx + 1}`;
+                if (cached) {
+                  if (cached.winnerUserId === null) {
+                    dotCls = 'is-draw';
+                    title = `Game ${idx + 1}: Draw`;
+                  } else if (cached.winnerUserId === cached.players[0]?.userId) {
+                    dotCls = 'is-p0';
+                    title = `Game ${idx + 1}: ${cached.players[0]?.username ?? 'Player 1'} won`;
+                  } else {
+                    dotCls = 'is-p1';
+                    const p1 = cached.players.find((p) => p.userId === cached.winnerUserId);
+                    title = `Game ${idx + 1}: ${p1?.username ?? 'Player 2'} won`;
+                  }
+                }
                 return `<button
                   type="button"
                   role="tab"
                   aria-selected="${isActive ? 'true' : 'false'}"
                   class="filter-chip replay-round-tab${isActive ? ' is-active' : ''}"
                   data-replay-round-idx="${idx}"
-                ><span>Game ${idx + 1}</span>${outcomeBadge}</button>`;
+                  title="${escapeHtml(title)}"
+                ><span>Game ${idx + 1}</span><span class="replay-tab-dot ${dotCls}" aria-hidden="true"></span></button>`;
               })
               .join('')}
           </div>
           <button
             type="button"
-            class="btn btn-sm"
+            class="btn btn-sm replay-nav-btn"
             id="btn-replay-next-round"
             ${this.activeSeriesIndex >= this.seriesReplayIds.length - 1 ? 'disabled' : ''}
           >Next →</button>
@@ -350,26 +483,59 @@ export class ReplayViewController {
       `
       : '';
 
-    return `
-      <div class="stack${this.isAnimationsEnabled() ? ' view-enter' : ''}">
-        <div class="row">
-          <button class="btn btn-sm" id="btn-replay-back">← Back</button>
-          <span class="pill is-active">${modeLabel(r.mode)}</span>
-          ${hasSeriesNav ? `<span class="pill mono">Game ${this.activeSeriesIndex + 1} / ${this.seriesReplayIds.length}</span>` : ''}
-          <span class="pill mono">${r.boardConfig.width}×${r.boardConfig.height} / ${r.boardConfig.mines}</span>
-          <span class="pill mono">3BV ${r.threeBv}</span>
-          <span class="pill">${reasonLabel(r.reason)}</span>
-          <div class="spacer"></div>
-          <span class="muted mono" style="font-size:11px">Seed: ${escapeHtml(r.seed)}</span>
-          ${
-            this.soloSeedContext
-              ? `<button class="btn btn-primary btn-sm" type="button" id="btn-replay-this-seed">Replay this Seed</button>`
-              : ''
-          }
+    const focusSwitcherHtml = isMultiPlayer
+      ? `
+        <div class="seg-control replay-focus-switch" role="group" aria-label="Board view focus">
+          <button type="button" class="seg-btn${this.boardFocus === 'both' ? ' is-active' : ''}" data-replay-focus="both" aria-pressed="${this.boardFocus === 'both' ? 'true' : 'false'}">Both</button>
+          ${r.players
+            .map(
+              (p, i) =>
+                `<button type="button" class="seg-btn${this.boardFocus === i ? ' is-active' : ''}" data-replay-focus="${i}" aria-pressed="${this.boardFocus === i ? 'true' : 'false'}">${escapeHtml(p.username)}</button>`,
+            )
+            .join('')}
         </div>
+      `
+      : '';
+
+    return `
+      <div class="replay-page stack${this.isAnimationsEnabled() ? ' view-enter' : ''}">
+        <div class="replay-topbar">
+          <div class="row" style="gap:6px">
+            <button class="btn btn-sm" id="btn-replay-back">← Back</button>
+            <span class="pill is-active">${modeLabel(r.mode)}</span>
+            ${hasSeriesNav ? `<span class="pill mono">Game ${this.activeSeriesIndex + 1} / ${this.seriesReplayIds.length}</span>` : ''}
+            <span class="pill mono">${r.boardConfig.width}×${r.boardConfig.height} / ${r.boardConfig.mines}</span>
+          </div>
+          <div class="row" style="gap:6px">
+            <button
+              type="button"
+              class="btn btn-sm"
+              id="btn-replay-toggle-details"
+              aria-expanded="${this.detailsOpen ? 'true' : 'false'}"
+              aria-controls="replay-details-drawer"
+            >Seed / Details</button>
+            ${
+              this.soloSeedContext
+                ? `<button class="btn btn-primary btn-sm" type="button" id="btn-replay-this-seed">Replay this Seed</button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        <div class="replay-details-drawer" id="replay-details-drawer"${this.detailsOpen ? '' : ' hidden'}>
+          <div class="replay-details-row">
+            <span class="muted">Seed</span>
+            <span class="mono replay-seed-text" id="replay-seed-value">${escapeHtml(r.seed)}</span>
+            <button type="button" class="btn btn-sm${this.copiedSeed ? ' is-copied' : ''}" id="btn-replay-copy-seed">${this.copiedSeed ? 'Copied!' : 'Copy'}</button>
+          </div>
+          <div class="replay-details-meta mono muted">3BV: ${r.threeBv}</div>
+        </div>
+
         ${seriesNavHtml}
 
-        <div class="card">
+        <div class="replay-outcome-banner">${bannerHtml}</div>
+
+        <div class="play-card replay-stage-card">
           <div class="replay-controls${this.playing ? ' is-playing' : ''}">
             <button class="btn btn-primary btn-sm${this.playing ? ' is-playing' : ''}" id="btn-replay-play">${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}</button>
             <button class="btn btn-sm" id="btn-replay-restart">Restart</button>
@@ -384,11 +550,12 @@ export class ReplayViewController {
                 .join('')}
             </div>
           </div>
-          <div class="replay-boards">
+          ${focusSwitcherHtml}
+          <div class="replay-boards${this.boardFocus !== 'both' ? ' is-single-focus' : ''}">
             ${r.players
               .map(
                 (p, i) => `
-                <div class="stack" style="gap:6px">
+                <div class="replay-board-col stack" data-replay-board-col="${i}" style="gap:6px"${this.boardFocus !== 'both' && this.boardFocus !== i ? ' hidden' : ''}>
                   <div class="row" style="justify-content:space-between">
                     <strong>${escapeHtml(p.username)}</strong>
                     <span class="muted mono" style="font-size:11.5px" id="replay-meta-${i}"></span>
@@ -403,17 +570,24 @@ export class ReplayViewController {
           </div>
         </div>
 
-        <div class="card">
-          <h2 class="card-title"><span>Round Stats</span></h2>
-          <div class="table-scroll">
-            <table class="table">
-              <thead>
-                <tr><th>Player</th><th>Time</th><th>Penalty</th><th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th></tr>
-              </thead>
-              <tbody>${statsRows}</tbody>
-            </table>
+        <section class="play-card replay-stats-card" aria-label="Round Stats">
+          <div class="play-card-head">
+            <h2 class="play-card-title">Round Stats</h2>
           </div>
-        </div>
+          <div class="replay-stats-desktop">
+            <div class="table-scroll">
+              <table class="table calm-table">
+                <thead>
+                  <tr><th>Player</th><th>Time</th><th>Penalty</th><th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th></tr>
+                </thead>
+                <tbody>${desktopStatsRows}</tbody>
+              </table>
+            </div>
+          </div>
+          <div class="replay-stats-mobile">
+            ${mobileStatsCards}
+          </div>
+        </section>
       </div>
     `;
   }
@@ -434,6 +608,37 @@ export class ReplayViewController {
         boardConfig: { ...this.soloSeedContext.boardConfig },
         seed: this.soloSeedContext.seed,
         ...(this.soloSeedContext.startCell ? { startCell: { ...this.soloSeedContext.startCell } } : {}),
+      });
+    });
+
+    root.querySelector('#btn-replay-toggle-details')?.addEventListener('click', () => {
+      this.detailsOpen = !this.detailsOpen;
+      const drawer = root.querySelector('#replay-details-drawer') as HTMLElement | null;
+      const toggle = root.querySelector('#btn-replay-toggle-details');
+      if (drawer) drawer.hidden = !this.detailsOpen;
+      if (toggle) toggle.setAttribute('aria-expanded', this.detailsOpen ? 'true' : 'false');
+    });
+
+    root.querySelector('#btn-replay-copy-seed')?.addEventListener('click', () => {
+      if (!this.replay) return;
+      void copyTextToClipboard(this.replay.seed).then((ok) => {
+        if (!ok) return;
+        this.copiedSeed = true;
+        const btn = root.querySelector('#btn-replay-copy-seed');
+        if (btn) {
+          btn.textContent = 'Copied!';
+          btn.classList.add('is-copied');
+        }
+        if (this.copySeedTimer !== null) clearTimeout(this.copySeedTimer);
+        this.copySeedTimer = setTimeout(() => {
+          this.copySeedTimer = null;
+          this.copiedSeed = false;
+          const curBtn = root.querySelector('#btn-replay-copy-seed');
+          if (curBtn) {
+            curBtn.textContent = 'Copy';
+            curBtn.classList.remove('is-copied');
+          }
+        }, 1600);
       });
     });
 
@@ -458,6 +663,15 @@ export class ReplayViewController {
         });
       });
     }
+
+    root.querySelectorAll<HTMLButtonElement>('[data-replay-focus]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.dataset.replayFocus;
+        this.boardFocus = raw === 'both' ? 'both' : Number(raw);
+        this.syncFocusUi(root);
+        this.paintBoards(root);
+      });
+    });
 
     if (!this.replay || !this.board) return;
 

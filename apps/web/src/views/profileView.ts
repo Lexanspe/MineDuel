@@ -10,6 +10,7 @@ import type {
 } from '@minesweeper/protocol';
 import { renderEloHistoryChart } from './eloChart';
 import { escapeHtml, formatTimeMs } from './format';
+import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
 
 function formatJoinDate(tsMs: number): string {
   const d = new Date(tsMs);
@@ -31,7 +32,6 @@ export class ProfileViewController {
   private matchesRes: ProfileMatchesResponse | null = null;
   private loadingProfile = false;
   private loadingMatches = false;
-  private togglingVisibility = false;
   private error = '';
   private profileReqVersion = 0;
   private matchesReqVersion = 0;
@@ -44,6 +44,7 @@ export class ProfileViewController {
     private readonly onOpenAuth: (mode: 'login' | 'register') => void,
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
+    private readonly onOpenAccountSettings?: () => void,
   ) {}
 
   getTargetUsername(): string | null {
@@ -78,7 +79,6 @@ export class ProfileViewController {
     this.matchesReqVersion++;
     this.loadingProfile = false;
     this.loadingMatches = false;
-    this.togglingVisibility = false;
   }
 
   private async loadProfile(): Promise<void> {
@@ -129,15 +129,29 @@ export class ProfileViewController {
 
   private renderModeCard(stats: ProfileModeStats, label: string): string {
     const showRankedLine = stats.scope !== 'unranked' && typeof stats.elo === 'number';
+    if (stats.matchesPlayed === 0) {
+      const eloSnippet = showRankedLine
+        ? `<span class="muted mono">Ranked Elo ${stats.elo}</span>`
+        : '';
+      return `
+        <div class="profile-mode-empty">
+          <strong>${escapeHtml(label)}</strong>
+          <span class="muted mono">0 played</span>
+          ${eloSnippet}
+          <span class="muted">— No matches yet</span>
+        </div>
+      `;
+    }
+
     const rankLabel =
       typeof stats.leaderboardRank === 'number' ? `#${stats.leaderboardRank}` : 'Unranked';
     const rankedStrip = showRankedLine
       ? `
         <div class="profile-ranked-strip mono">
-          <span class="profile-ranked-tag">${stats.scope === 'both' ? 'RANKED' : 'RATING'}</span>
-          <span><strong>${stats.elo}</strong> Elo</span>
-          <span class="muted">Peak ${stats.peakElo ?? stats.elo}</span>
-          <span class="muted">Rank ${rankLabel}</span>
+          <span class="profile-ranked-label">Ranked Elo</span>
+          <strong>${stats.elo}</strong>
+          <span class="muted">· Peak ${stats.peakElo ?? stats.elo}</span>
+          <span class="muted">· ${rankLabel}</span>
         </div>
       `
       : '';
@@ -160,7 +174,7 @@ export class ProfileViewController {
       <div class="profile-mode-card">
         <div class="profile-mode-card-head">
           <strong>${escapeHtml(label)}</strong>
-          <span class="mono muted" style="font-size:11px">${stats.matchesPlayed} played</span>
+          <span class="mono muted" style="font-size:11.5px">${stats.matchesPlayed} played</span>
         </div>
         ${rankedStrip}
         <div class="profile-stat-grid">
@@ -170,7 +184,7 @@ export class ProfileViewController {
           </div>
           <div class="profile-stat-cell">
             <span class="profile-stat-label">Win Rate</span>
-            <span class="profile-stat-val mono">${stats.matchesPlayed > 0 ? `${stats.winRate.toFixed(1)}%` : '—'}</span>
+            <span class="profile-stat-val mono">${stats.winRate.toFixed(1)}%</span>
           </div>
           <div class="profile-stat-cell">
             <span class="profile-stat-label">Best Clear</span>
@@ -186,99 +200,60 @@ export class ProfileViewController {
     `;
   }
 
-  private renderMatchesSection(p: ProfileResponse): string {
+  private renderMatchesSection(_p: ProfileResponse): string {
     const matchesData = this.matchesRes;
-    const rowsHtml =
-      this.loadingMatches && !matchesData
-        ? `<tr><td colspan="6" class="muted">Loading match history...</td></tr>`
-        : !matchesData || matchesData.matches.length === 0
-          ? `<tr><td colspan="6" class="muted">No matches match the selected filters.</td></tr>`
-          : matchesData.matches
-              .map((m) => {
-                const modePill = `<span class="pill ${m.mode === 'no_guess' ? 'ng' : 'classic'}" style="padding:2px 7px;font-size:10.5px">${m.mode === 'no_guess' ? 'NG' : 'CL'}</span>`;
-                const queueTag = `<span class="muted" style="font-size:11px;margin-left:5px">${m.isRanked ? 'Ranked' : 'Unranked'}</span>`;
-                const oppHtml = m.opponent.isGuest
-                  ? `<span>${escapeHtml(m.opponent.username)}</span>`
-                  : `<button type="button" class="player-link" data-profile-username="${escapeHtml(m.opponent.username)}">${escapeHtml(m.opponent.username)}</button>`;
-                const outcomeCls =
-                  m.outcome === 'WIN' ? 'is-win' : m.outcome === 'LOSS' ? 'is-loss' : 'is-draw';
-                const eloCell =
-                  m.isRanked && m.eloDelta !== null
-                    ? `<span class="mono ${m.eloDelta > 0 ? 'profile-delta-pos' : m.eloDelta < 0 ? 'profile-delta-neg' : 'muted'}">${m.eloDelta >= 0 ? '+' : ''}${m.eloDelta}</span>`
-                    : `<span class="mono muted">—</span>`;
-                const seriesIds = (
-                  m.replayIds && m.replayIds.length > 0
-                    ? m.replayIds
-                    : m.replayId
-                      ? [m.replayId]
-                      : []
-                ).filter(Boolean);
-                const seriesTag =
-                  m.bestOf > 1
-                    ? `<span class="muted mono" style="font-size:10.5px;margin-left:4px">BO${m.bestOf}</span>`
-                    : '';
-                const replayBtn = seriesIds[0]
-                  ? `<button type="button" class="btn btn-sm" data-replay-id="${escapeHtml(seriesIds[0])}" data-replay-ids="${escapeHtml(seriesIds.join(','))}">${seriesIds.length > 1 ? `Replays (${seriesIds.length})` : 'Replay'}</button>`
-                  : `<span class="muted mono" style="font-size:11px">—</span>`;
-                return `
-                  <tr>
-                    <td>${modePill}${queueTag}${seriesTag}</td>
-                    <td>${oppHtml}</td>
-                    <td class="mono"><span class="profile-outcome ${outcomeCls}">${m.outcome}</span> <span class="muted">${m.selfScore}:${m.opponentScore}</span></td>
-                    <td class="mono muted">${m.boardConfig.width}×${m.boardConfig.height}/${m.boardConfig.mines} · ${formatClearTime(m.clearTimeMs)}</td>
-                    <td style="text-align:right">${eloCell}</td>
-                    <td style="text-align:right">${replayBtn}</td>
-                  </tr>
-                `;
-              })
-              .join('');
-
     const totalCount = matchesData?.total ?? 0;
 
-    return `
-      <div class="profile-history-grid">
-        <div class="card">
-          <h2 class="card-title">
-            <span>Match History</span>
-            <span class="mono muted" style="font-size:11px">${totalCount} ${totalCount === 1 ? 'match' : 'matches'} · ${escapeHtml(p.username)}</span>
-          </h2>
-          <div class="table-scroll">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Mode</th>
-                  <th>Opponent</th>
-                  <th>Result</th>
-                  <th>Board / Time</th>
-                  <th style="text-align:right">Elo</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
-          </div>
-        </div>
+    let bodyHtml: string;
+    if (this.loadingMatches && !matchesData) {
+      bodyHtml = `<div class="muted profile-history-empty">Loading match history...</div>`;
+    } else if (!matchesData || matchesData.matches.length === 0) {
+      bodyHtml = `<div class="muted profile-history-empty">No matches match the selected filters.</div>`;
+    } else {
+      const rows: UnifiedMatchRow[] = matchesData.matches.map((m) => ({
+        outcome: m.outcome,
+        selfScore: m.selfScore,
+        opponentScore: m.opponentScore,
+        opponentUsername: m.opponent.username,
+        opponentIsGuest: m.opponent.isGuest,
+        mode: m.mode,
+        isRanked: m.isRanked,
+        bestOf: m.bestOf,
+        boardConfig: m.boardConfig,
+        clearTimeMs: m.clearTimeMs,
+        eloDelta: m.eloDelta,
+        replayIds: (m.replayIds && m.replayIds.length > 0
+          ? m.replayIds
+          : m.replayId
+            ? [m.replayId]
+            : []
+        ).filter(Boolean),
+      }));
+      bodyHtml = renderMatchHistoryList(rows, { showEloColumn: true });
+    }
 
-        <aside class="card profile-filter-panel">
-          <h2 class="card-title"><span>Filters</span></h2>
-          <div class="profile-filter-group">
-            <div class="profile-filter-label mono">Queue Type</div>
-            <div class="profile-filter-options" role="group" aria-label="Filter by queue type">
+    return `
+      <section class="play-card profile-history-card" aria-labelledby="profile-history-heading">
+        <div class="profile-history-head">
+          <div class="play-card-head">
+            <h2 class="play-card-title" id="profile-history-heading">Match History</h2>
+            <span class="mono muted profile-history-count">${totalCount} ${totalCount === 1 ? 'match' : 'matches'}</span>
+          </div>
+          <div class="profile-history-filters">
+            <div class="profile-filter-chips" role="group" aria-label="Filter by queue type">
               <button type="button" class="filter-chip${this.queueFilter === 'all' ? ' is-active' : ''}" data-filter-queue="all">All</button>
               <button type="button" class="filter-chip${this.queueFilter === 'ranked' ? ' is-active' : ''}" data-filter-queue="ranked">Ranked</button>
               <button type="button" class="filter-chip${this.queueFilter === 'unranked' ? ' is-active' : ''}" data-filter-queue="unranked">Unranked</button>
             </div>
-          </div>
-          <div class="profile-filter-group">
-            <div class="profile-filter-label mono">Game Mode</div>
-            <div class="profile-filter-options" role="group" aria-label="Filter by game mode">
+            <div class="profile-filter-chips" role="group" aria-label="Filter by game mode">
               <button type="button" class="filter-chip${this.modeFilter === 'all' ? ' is-active' : ''}" data-filter-mode="all">All</button>
               <button type="button" class="filter-chip${this.modeFilter === 'no_guess' ? ' is-active' : ''}" data-filter-mode="no_guess">No-Guess</button>
-              <button type="button" class="filter-chip${this.modeFilter === 'classic' ? ' is-active' : ''}" data-filter-mode="classic">Classic (50/50)</button>
+              <button type="button" class="filter-chip${this.modeFilter === 'classic' ? ' is-active' : ''}" data-filter-mode="classic">Classic</button>
             </div>
           </div>
-        </aside>
-      </div>
+        </div>
+        ${bodyHtml}
+      </section>
     `;
   }
 
@@ -287,10 +262,10 @@ export class ProfileViewController {
 
     if (this.isGuestPrompt) {
       return `
-        <div class="stack${enterCls}">
-          <div class="card profile-empty-card">
-            <h2 class="card-title"><span>Player Profile</span></h2>
-            <p class="muted" style="margin:0 0 14px;font-size:13px">
+        <div class="profile-page stack${enterCls}">
+          <div class="play-card profile-empty-card">
+            <h2 class="play-card-title">Player Profile</h2>
+            <p class="muted" style="margin:0;font-size:13px">
               Guest accounts do not have public profile pages, Ranked Elo, or permanent stats. Create a registered account to unlock your profile.
             </p>
             <div class="row">
@@ -304,19 +279,19 @@ export class ProfileViewController {
 
     if (this.loadingProfile && !this.profile) {
       return `
-        <div class="stack${enterCls}">
-          <div class="card"><span class="muted">Loading profile...</span></div>
+        <div class="profile-page stack${enterCls}">
+          <div class="play-card"><span class="muted">Loading profile...</span></div>
         </div>
       `;
     }
 
     if (this.error || !this.profile) {
       return `
-        <div class="stack${enterCls}">
-          <div class="card stack">
+        <div class="profile-page stack${enterCls}">
+          <div class="play-card stack">
             <div class="toast-error" style="margin-bottom:0">${escapeHtml(this.error || 'Profile not found')}</div>
             <div class="row">
-              <button type="button" class="btn btn-sm" id="btn-profile-back">← Back to Lobby</button>
+              <button type="button" class="btn btn-sm" id="btn-profile-back">← Back</button>
             </div>
           </div>
         </div>
@@ -324,22 +299,23 @@ export class ProfileViewController {
     }
 
     const p = this.profile;
-    const visibilityBtn = p.isOwner
+    const visibilityBadge = p.isOwner
       ? `
         <button
           type="button"
-          class="btn btn-sm mono profile-vis-btn${p.isProfilePublic ? '' : ' is-private'}"
-          id="btn-profile-visibility"
-          aria-pressed="${p.isProfilePublic ? 'false' : 'true'}"
-          ${this.togglingVisibility ? 'disabled' : ''}
-        >Profile: ${p.isProfilePublic ? 'Public' : 'Private'}</button>
+          class="profile-vis-badge${p.isProfilePublic ? '' : ' is-private'}"
+          id="btn-profile-visibility-link"
+          title="Manage visibility in Settings > Account"
+          aria-label="Profile visibility: ${p.isProfilePublic ? 'Public' : 'Private'}. Open Account Settings"
+        >${p.isProfilePublic ? 'Public' : 'Private'}</button>
       `
       : '';
 
     const identityStrip = `
-      <div class="card profile-header">
-        <div class="row" style="gap:10px">
-          <div>
+      <div class="play-card profile-header-card">
+        <div class="profile-header-left">
+          ${p.isOwner ? '' : `<button type="button" class="btn btn-sm" id="btn-profile-back">← Back</button>`}
+          <div class="profile-identity">
             <div class="row" style="gap:8px">
               <h1 class="profile-username">${escapeHtml(p.username)}</h1>
               <span class="pill ${p.isOnline ? 'online' : 'offline'}" style="padding:2px 8px;font-size:10.5px">
@@ -349,19 +325,17 @@ export class ProfileViewController {
             <div class="muted mono" style="font-size:11.5px;margin-top:2px">Joined ${escapeHtml(formatJoinDate(p.createdAtMs))}</div>
           </div>
         </div>
-        <div class="row">
-          ${visibilityBtn}
-        </div>
+        ${visibilityBadge ? `<div class="profile-header-right">${visibilityBadge}</div>` : ''}
       </div>
     `;
 
     if (p.isPrivateRestricted || !p.stats) {
       return `
-        <div class="stack${enterCls}">
+        <div class="profile-page stack${enterCls}">
           ${identityStrip}
-          <div class="card profile-private-card">
-            <div class="mono" style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase">Private Profile</div>
-            <p class="muted" style="margin:6px 0 0;font-size:13px">This profile is private.</p>
+          <div class="play-card profile-private-card">
+            <div class="play-card-title">Private Profile</div>
+            <p class="muted" style="margin:0;font-size:13px">This profile is private.</p>
           </div>
         </div>
       `;
@@ -370,34 +344,34 @@ export class ProfileViewController {
     const chartPoints = p.eloHistory?.[this.chartMode] ?? [];
 
     return `
-      <div class="stack${enterCls}">
+      <div class="profile-page stack${enterCls}">
         ${identityStrip}
 
-        <div class="card stack" style="gap:12px">
-          <div class="card-title" style="margin-bottom:0">
-            <span>Statistics</span>
+        <section class="play-card" aria-label="Statistics">
+          <div class="play-card-head">
+            <h2 class="play-card-title">Statistics</h2>
             <div class="tabs" role="group" aria-label="Statistics scope">
               <button type="button" class="tab-btn${this.scope === 'both' ? ' active' : ''}" data-scope="both">Both</button>
               <button type="button" class="tab-btn${this.scope === 'ranked' ? ' active' : ''}" data-scope="ranked">Ranked</button>
               <button type="button" class="tab-btn${this.scope === 'unranked' ? ' active' : ''}" data-scope="unranked">Unranked</button>
             </div>
           </div>
-          <div class="profile-stats-grid">
+          <div class="profile-stats-clean">
             ${this.renderModeCard(p.stats.no_guess, 'No-Guess')}
             ${this.renderModeCard(p.stats.classic, 'Classic (50/50)')}
           </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-title">
-            <span>Ranked Elo History</span>
+        <section class="play-card" aria-label="Ranked Elo History">
+          <div class="play-card-head">
+            <h2 class="play-card-title">Ranked Elo History</h2>
             <div class="tabs" role="group" aria-label="Elo history mode">
               <button type="button" class="tab-btn${this.chartMode === 'no_guess' ? ' active' : ''}" data-chart-mode="no_guess">No-Guess</button>
               <button type="button" class="tab-btn${this.chartMode === 'classic' ? ' active' : ''}" data-chart-mode="classic">Classic</button>
             </div>
           </div>
           ${renderEloHistoryChart(chartPoints, this.chartMode)}
-        </div>
+        </section>
 
         ${this.renderMatchesSection(p)}
       </div>
@@ -407,26 +381,8 @@ export class ProfileViewController {
   bind(root: HTMLElement): void {
     root.querySelector('#btn-profile-back')?.addEventListener('click', () => this.onBackToLobby());
     root.querySelector('#btn-profile-register')?.addEventListener('click', () => this.onOpenAuth('register'));
-
-    root.querySelector('#btn-profile-visibility')?.addEventListener('click', () => {
-      if (!this.profile || !this.profile.isOwner || this.togglingVisibility) return;
-      const nextPublic = !this.profile.isProfilePublic;
-      this.togglingVisibility = true;
-      this.onRerender();
-      void this.client
-        .updateProfileVisibility(nextPublic)
-        .then((res) => {
-          if (this.profile) {
-            this.profile = { ...this.profile, isProfilePublic: res.isProfilePublic };
-          }
-        })
-        .catch(() => {
-          // leave existing visibility untouched on error
-        })
-        .finally(() => {
-          this.togglingVisibility = false;
-          this.onRerender();
-        });
+    root.querySelector('#btn-profile-visibility-link')?.addEventListener('click', () => {
+      this.onOpenAccountSettings?.();
     });
 
     root.querySelectorAll<HTMLElement>('[data-scope]').forEach((btn) => {

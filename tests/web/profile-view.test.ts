@@ -176,7 +176,7 @@ describe('ProfileViewController & Elo chart', () => {
     expect(html).not.toContain('Match History');
   });
 
-  it('renders scoped cards, omits Elo under Unranked, and keeps guest opponents non-clickable', () => {
+  it('renders scoped cards with Ranked Elo label, compact 0-played mode, inline filters, clickable visibility badge, and unified responsive match rows', () => {
     const ctrl = new ProfileViewController(
       {} as GameClient,
       () => {},
@@ -184,21 +184,65 @@ describe('ProfileViewController & Elo chart', () => {
       () => {},
       () => {},
       () => {},
+      () => true,
+      () => {},
     );
-    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile();
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({
+      stats: {
+        no_guess: makeProfile().stats!.no_guess,
+        classic: {
+          mode: 'classic',
+          scope: 'both',
+          matchesPlayed: 0,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          winRate: 0,
+          bestClearTimeMs: null,
+          avgClearTimeMs: null,
+          avgMistakes: null,
+          avgPenaltyMs: null,
+          elo: 1200,
+          peakElo: 1200,
+        },
+      },
+    });
     (ctrl as unknown as { matchesRes: ProfileMatchesResponse }).matchesRes = makeMatches();
     const htmlBoth = ctrl.render(makeSnap());
-    expect(htmlBoth).toContain('Profile: Public');
+
+    // Own profile hides redundant back button and shows clickable status badge linking to Settings > Account
+    expect(htmlBoth).not.toContain('id="btn-profile-back"');
+    expect(htmlBoth).toContain('id="btn-profile-visibility-link"');
+    expect(htmlBoth).toContain('>Public</button>');
+
+    // Ranked Elo label clearly shown for played mode, compact single-line empty state for 0-played Classic
+    expect(htmlBoth).toContain('Ranked Elo');
     expect(htmlBoth).toContain('1248');
     expect(htmlBoth).toContain('Peak 1260');
-    expect(htmlBoth).toContain('Rank #1');
-    expect(htmlBoth).toContain('Avg Mistakes');
-    expect(htmlBoth).toContain('Queue Type');
-    expect(htmlBoth).toContain('Game Mode');
+    expect(htmlBoth).toContain('#1');
+    expect(htmlBoth).toContain('profile-mode-empty');
+    expect(htmlBoth).toContain('No matches yet');
+    expect(htmlBoth).not.toContain('Avg Mistakes');
+
+    // Standalone FILTERS aside removed; inline filter chips live inside Match History card
+    expect(htmlBoth).not.toContain('profile-filter-panel');
+    expect(htmlBoth).toContain('data-filter-queue="ranked"');
+    expect(htmlBoth).toContain('data-filter-mode="no_guess"');
+
+    // Unified responsive match rows (desktop + mobile 2-line card)
+    expect(htmlBoth).toContain('match-history-desktop');
+    expect(htmlBoth).toContain('match-history-mobile');
     expect(htmlBoth).toContain('data-profile-username="BobPro"');
     expect(htmlBoth).not.toContain('data-profile-username="Guest-123ABC"');
     expect(htmlBoth).toContain('+16');
     expect(htmlBoth).toContain('data-replay-id="rep_1"');
+
+    // Viewing another player's profile shows ← Back and hides visibility link badge
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({ isOwner: false });
+    const otherHtml = ctrl.render(makeSnap());
+    expect(otherHtml).toContain('id="btn-profile-back"');
+    expect(otherHtml).toContain('>← Back</button>');
+    expect(otherHtml).not.toContain('id="btn-profile-visibility-link"');
 
     // Unranked scope omits Elo / Peak / Rank line completely.
     (ctrl as unknown as { scope: string }).scope = 'unranked';

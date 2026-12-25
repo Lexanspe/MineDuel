@@ -4,7 +4,11 @@ import { replayPlayerAtOffset } from '@minesweeper/core';
 import type { SoloRunRecord } from '@minesweeper/protocol';
 import { SoloGameSession, soloRunToStoredReplay } from '../../apps/web/src/solo/soloEngine';
 import { filterPersonalLeaderboard, SoloRunStore } from '../../apps/web/src/solo/soloStorage';
-import { ReplayViewController } from '../../apps/web/src/views/replayView';
+import {
+  formatReplayOutcome,
+  formatReplayStatFinal,
+  ReplayViewController,
+} from '../../apps/web/src/views/replayView';
 import { SoloViewController } from '../../apps/web/src/views/soloView';
 
 function makeSnap(): ClientSnapshot {
@@ -307,7 +311,12 @@ describe('Client-side Singleplayer engine & storage', () => {
       seed: run.seed,
     });
     const replayHtml = replayCtrl.render();
-    expect(replayHtml).toContain('Seed: secret-seed-xyz');
+    // Seed is tucked inside collapsible Seed / Details drawer (hidden by default) with Copy button
+    expect(replayHtml).toContain('id="btn-replay-toggle-details"');
+    expect(replayHtml).toContain('Seed / Details');
+    expect(replayHtml).toMatch(/id="replay-details-drawer"[^>]*hidden/);
+    expect(replayHtml).toContain('secret-seed-xyz');
+    expect(replayHtml).toContain('id="btn-replay-copy-seed"');
     expect(replayHtml).toContain('id="btn-replay-this-seed"');
     expect(replayHtml).toContain('Replay this Seed');
     expect(replayHtml).toContain('3BV');
@@ -352,10 +361,54 @@ describe('Client-side Singleplayer engine & storage', () => {
     expect(bo3Html).toContain('id="btn-replay-prev-round"');
     expect(bo3Html).toContain('id="btn-replay-next-round"');
     expect(bo3Html).toMatch(/aria-selected="true"[^>]*data-replay-round-idx="1"/);
+    // Tabs use fixed-width dot indicators rather than full winner usernames inside the active tab.
+    expect(bo3Html).toContain('replay-tab-dot');
+    const activeTabMatch = bo3Html.match(/<button[^>]*data-replay-round-idx="1"[^>]*>([\s\S]*?)<\/button>/);
+    expect(activeTabMatch).not.toBeNull();
+    expect(activeTabMatch![1]).not.toContain('Bob');
+    expect(bo3Html).toContain('replay-outcome-banner');
 
     // Loading a single-game legacy replay hides the series switcher bar cleanly.
     await replayCtrl.load('rep_1');
     const singleHtml = replayCtrl.render();
     expect(singleHtml).not.toContain('replay-series-bar');
+  });
+
+  it('formats spectator-safe replay outcomes, Mine/DNF stats, and multi-player board focus switcher', () => {
+    const s = new SoloGameSession({ mode: 'no_guess', boardConfig: { width: 9, height: 9, mines: 10 }, seed: 'outcome-seed' });
+    solveAllSafe(s, 1000);
+    const base = soloRunToStoredReplay(s.toRunRecord(1000), 'Alice');
+    const mpReplay = {
+      ...base,
+      players: [
+        { userId: 'u_a', username: 'Alice', isGuest: false, connected: true },
+        { userId: 'u_b', username: 'Bob', isGuest: false, connected: true },
+      ],
+      winnerUserId: 'u_a',
+      reason: 'OPPONENT_HIT_MINE' as const,
+      stats: [
+        { ...base.stats[0]!, userId: 'u_a', username: 'Alice', status: 'WON' as const, finalTimeMs: 24500 },
+        { ...base.stats[0]!, userId: 'u_b', username: 'Bob', status: 'LOST_MINE' as const, finalTimeMs: 27950 },
+      ],
+    };
+
+    expect(formatReplayOutcome(mpReplay)).toBe('Bob hit a mine');
+    expect(formatReplayOutcome(mpReplay)).not.toContain('Opponent');
+    expect(formatReplayStatFinal(mpReplay.stats[0]!)).toEqual({ label: '24.50s', isDnf: false });
+    expect(formatReplayStatFinal(mpReplay.stats[1]!)).toEqual({ label: 'Mine', isDnf: true });
+    expect(formatReplayStatFinal({ ...mpReplay.stats[1]!, status: 'FORFEITED' })).toEqual({ label: 'Forfeit', isDnf: true });
+    expect(formatReplayStatFinal({ ...mpReplay.stats[1]!, status: 'ENDED', finalTimeMs: null })).toEqual({ label: 'DNF', isDnf: true });
+
+    const replayCtrl = new ReplayViewController({} as GameClient, () => {}, () => {}, () => false);
+    replayCtrl.loadLocalReplay(mpReplay);
+    const mpHtml = replayCtrl.render();
+    expect(mpHtml).toContain('Alice won');
+    expect(mpHtml).toContain('Bob hit a mine');
+    expect(mpHtml).toContain('data-replay-focus="both"');
+    expect(mpHtml).toContain('data-replay-focus="0"');
+    expect(mpHtml).toContain('data-replay-focus="1"');
+    expect(mpHtml).toContain('replay-stats-desktop');
+    expect(mpHtml).toContain('replay-stats-mobile');
+    expect(mpHtml).toContain('>Mine</strong>');
   });
 });

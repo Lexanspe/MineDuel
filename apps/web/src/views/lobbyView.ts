@@ -8,6 +8,7 @@ import {
 import type { PrimaryTab } from './brandNav';
 import { escapeHtml, formatQueueClock, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
+import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
 
 function formatOnlineAriaLabel(count: number | null): string {
   if (count === null) return '';
@@ -416,49 +417,30 @@ export class LobbyViewController {
     }
 
     const myId = snap.user.userId;
-    const matchRows = this.recentMatches
-      .map((m) => {
-        const selfEntry = m.players.find((p) => p.userId === myId) ?? m.players[0];
-        const oppEntry = m.players.find((p) => p.userId !== myId) ?? m.players[1];
-        const oppName = oppEntry?.username ?? '?';
-        const oppGuest = oppEntry?.isGuest ?? oppName.startsWith('Guest-');
-        const oppHtml =
-          oppEntry && !oppGuest
-            ? `<button type="button" class="player-link" data-profile-username="${escapeHtml(oppName)}">${escapeHtml(oppName)}</button>`
-            : escapeHtml(oppName);
-
-        const selfScore = selfEntry ? (m.finalScores[selfEntry.userId] ?? 0) : 0;
-        const oppScore = oppEntry ? (m.finalScores[oppEntry.userId] ?? 0) : 0;
-
-        const isDraw = m.winnerUserId === null;
-        const didWin = m.winnerUserId === myId;
-        const outcomeCls = isDraw ? 'is-draw' : didWin ? 'is-win' : 'is-loss';
-        const outcomeLabel = isDraw ? 'Draw' : didWin ? 'Win' : 'Loss';
-
-        const metaParts = [
-          m.mode === 'no_guess' ? 'No-Guess' : 'Classic',
-          ...(m.isRanked ? [] : ['Unranked']),
-          ...(m.bestOf > 1 ? [`BO${m.bestOf}`] : []),
-          `${m.boardConfig.width}×${m.boardConfig.height}`,
-        ];
-        const seriesIds = m.replayIds.filter(Boolean);
-        const replayBtn = seriesIds[0]
-          ? `<button type="button" class="btn btn-sm" data-replay-id="${escapeHtml(seriesIds[0])}" data-replay-ids="${escapeHtml(seriesIds.join(','))}">${seriesIds.length > 1 ? `Replays (${seriesIds.length})` : 'Replay'}</button>`
-          : '';
-
-        return `
-          <tr>
-            <td><span class="history-outcome ${outcomeCls}">${outcomeLabel}</span></td>
-            <td>
-              <span class="history-opponent">vs ${oppHtml}</span>
-              <span class="history-score mono muted">${selfScore}:${oppScore}</span>
-            </td>
-            <td class="muted history-meta">${escapeHtml(metaParts.join(' · '))}</td>
-            <td style="text-align:right">${replayBtn}</td>
-          </tr>
-        `;
-      })
-      .join('');
+    const rows: UnifiedMatchRow[] = this.recentMatches.map((m) => {
+      const selfEntry = m.players.find((p) => p.userId === myId) ?? m.players[0];
+      const oppEntry = m.players.find((p) => p.userId !== myId) ?? m.players[1];
+      const oppName = oppEntry?.username ?? '?';
+      const oppGuest = oppEntry?.isGuest ?? oppName.startsWith('Guest-');
+      const selfScore = selfEntry ? (m.finalScores[selfEntry.userId] ?? 0) : 0;
+      const oppScore = oppEntry ? (m.finalScores[oppEntry.userId] ?? 0) : 0;
+      const outcome: UnifiedMatchRow['outcome'] =
+        m.winnerUserId === null ? 'DRAW' : m.winnerUserId === myId ? 'WIN' : 'LOSS';
+      return {
+        outcome,
+        selfScore,
+        opponentScore: oppScore,
+        opponentUsername: oppName,
+        opponentIsGuest: oppGuest,
+        mode: m.mode,
+        isRanked: m.isRanked,
+        bestOf: m.bestOf,
+        boardConfig: m.boardConfig,
+        clearTimeMs: null,
+        eloDelta: null,
+        replayIds: m.replayIds.filter(Boolean),
+      };
+    });
 
     return `
       <div class="tab-page stack" id="history-tab-root">
@@ -467,14 +449,7 @@ export class LobbyViewController {
           <button type="button" class="btn btn-sm" id="btn-refresh-data">Refresh</button>
         </div>
         <div class="play-card tab-table-card">
-          <div class="table-scroll">
-            <table class="table calm-table">
-              <thead>
-                <tr><th>Result</th><th>Opponent</th><th>Details</th><th style="text-align:right">Replay</th></tr>
-              </thead>
-              <tbody>${matchRows}</tbody>
-            </table>
-          </div>
+          ${renderMatchHistoryList(rows, { showEloColumn: false })}
         </div>
       </div>
     `;
