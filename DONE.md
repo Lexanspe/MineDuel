@@ -4,6 +4,8 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Auto-flag remaining mines on win/clear** — Converted unflagged mines to flags (animated `flag_place`, theme-matched flag icons) and zeroed the mine counter on win across Solo, 1v1, and Replay; mine icons and the "Show Mines" toggle appear only on losses.
+- [x] **Pause Solo timer in background** — Paused Solo elapsed timer on `visibilitychange`/`pagehide` and resumed seamlessly on return without adding background time (multiplayer timers remain server-authoritative).
 - [x] **Clean board rendering polish** — Fixed outer/inner corner bleed, switched Clean flags to single-color flat silhouettes, added minimal centered dividers strictly between adjacent revealed cells, and kept flagged cells borderless/tickless. (`db42b34`)
 - [x] **Mobile number-press / chord preview highlight** — Reused desktop chord-preview highlight on touch input, clearing on release, cancel, pan, or pinch in both `classic` and `clean` themes. (`db42b34`)
 - [x] **SFX loudness boost & soft limiter** — Added `SFX_OUTPUT_BOOST` pre-gain into a `DynamicsCompressorNode` soft limiter with smooth `0%–100%` master volume scaling. (`db42b34`)

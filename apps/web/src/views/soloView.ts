@@ -84,6 +84,8 @@ export class SoloViewController {
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private resultDismissTimer: ReturnType<typeof setTimeout> | null = null;
+  private boundRoot: HTMLElement | null = null;
+  private lifecycleBound = false;
 
   constructor(
     private readonly client: GameClient,
@@ -170,9 +172,68 @@ export class SoloViewController {
     }
   }
 
+  private pauseActiveTimer(): void {
+    if (this.subView !== 'play' || !this.session || this.session.isFinished()) return;
+    this.session.pauseTimer(performance.now());
+    this.stopLoop();
+  }
+
+  private resumeActiveTimer(): void {
+    if (this.subView !== 'play' || !this.session || this.session.isFinished()) return;
+    this.session.resumeTimer(performance.now());
+    if (this.boundRoot) {
+      this.paintFrame(this.boundRoot);
+      this.startLoop(this.boundRoot);
+    }
+  }
+
+  private onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.pauseActiveTimer();
+    } else {
+      this.resumeActiveTimer();
+    }
+  };
+
+  private onPageHide = (): void => {
+    this.pauseActiveTimer();
+  };
+
+  private onPageShow = (): void => {
+    if (typeof document === 'undefined' || !document.hidden) {
+      this.resumeActiveTimer();
+    }
+  };
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound) return;
+    this.lifecycleBound = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', this.onPageHide);
+      window.addEventListener('pageshow', this.onPageShow);
+    }
+  }
+
+  private unbindLifecycleListeners(): void {
+    if (!this.lifecycleBound) return;
+    this.lifecycleBound = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.onPageHide);
+      window.removeEventListener('pageshow', this.onPageShow);
+    }
+  }
+
   openMenu(): void {
     this.stopLoop();
     this.clearTimers();
+    this.unbindLifecycleListeners();
+    this.boundRoot = null;
     this.pendingPlayEnterAnim = false;
     this.resultDismissed = false;
     this.resultCardReady = false;
@@ -312,6 +373,8 @@ export class SoloViewController {
   destroy(): void {
     this.stopLoop();
     this.clearTimers();
+    this.unbindLifecycleListeners();
+    this.boundRoot = null;
     this.boardAnim.reset();
     if (this.renderer) {
       this.renderer.destroy();
@@ -618,9 +681,13 @@ export class SoloViewController {
             ${statusNote}
           </div>
           <div class="row" style="gap:6px">
-            <label class="pill toggle-pill${this.showMinesAfterEnd ? ' is-checked' : ''}" style="font-size:11px;font-weight:500;text-transform:none;letter-spacing:0">
-              <input type="checkbox" id="solo-chk-show-mines" ${this.showMinesAfterEnd ? 'checked' : ''} /> Mines
-            </label>
+            ${
+              r.won
+                ? ''
+                : `<label class="pill toggle-pill${this.showMinesAfterEnd ? ' is-checked' : ''}" style="font-size:11px;font-weight:500;text-transform:none;letter-spacing:0">
+                    <input type="checkbox" id="solo-chk-show-mines" ${this.showMinesAfterEnd ? 'checked' : ''} /> Mines
+                  </label>`
+            }
             <button type="button" class="btn btn-sm solo-dismiss-btn" id="btn-solo-dismiss-result" aria-label="Dismiss result card" title="Close to restart bar">✕</button>
           </div>
         </div>
@@ -969,6 +1036,8 @@ export class SoloViewController {
     }
 
     // Play view bindings
+    this.boundRoot = root;
+    this.bindLifecycleListeners();
     const canvas = root.querySelector('#solo-board-canvas') as HTMLCanvasElement | null;
     if (canvas) {
       this.ensureRenderer(canvas, root);

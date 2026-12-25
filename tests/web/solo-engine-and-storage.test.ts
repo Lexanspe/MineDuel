@@ -89,6 +89,75 @@ describe('Client-side Singleplayer engine & storage', () => {
     ng.reveal(ngMine % 9, Math.floor(ngMine / 9), 1000);
     expect(ng.isFinished()).toBe(true);
     expect(ng.toRunRecord(60_000).won).toBe(false);
+    const ngLossData = ng.getRenderData(true, 1000);
+    expect(ngLossData.autoFlagMines).toBeUndefined();
+    expect(ngLossData.minesOverlay).toEqual(ng.mines);
+
+    // On win/clear: auto-flags remaining mines, hides mine overlay, and zeroes remaining mine counter.
+    const winRender = classic.getRenderData(true, 50_000);
+    expect(winRender.autoFlagMines).toEqual(classic.mines);
+    expect(winRender.minesOverlay).toBeUndefined();
+    expect(classic.getSnapshot(50_000).remainingMinesEstimate).toBe(0);
+  });
+
+  it('pauses Solo timer cleanly when hidden/backgrounded and resumes without adding background time', () => {
+    const s = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'pause-test-seed',
+    });
+
+    // Before first action, pausing/resuming keeps elapsed at 0.
+    s.pauseTimer(500);
+    s.resumeTimer(1500);
+    expect(s.getElapsedMs(2000)).toBe(0);
+    expect(s.isTimerPaused()).toBe(false);
+
+    // Find a safe hidden cell to start the timer at t=1000.
+    const { width, height, mines } = s.board;
+    const initialCells = s.getRenderData(false).cells;
+    let firstSafe: { x: number; y: number } | null = null;
+    for (let y = 0; y < height && !firstSafe; y++) {
+      for (let x = 0; x < width && !firstSafe; x++) {
+        const idx = y * width + x;
+        if (mines[idx] === 0 && initialCells[idx] === 'hidden') {
+          firstSafe = { x, y };
+        }
+      }
+    }
+    expect(firstSafe).not.toBeNull();
+    s.reveal(firstSafe!.x, firstSafe!.y, 1000);
+    expect(s.getElapsedMs(2200)).toBe(1200);
+
+    // Pause at t=2200 (idempotent duplicate pause ignored), stay backgrounded for 10s, resume at t=12200.
+    s.pauseTimer(2200);
+    s.pauseTimer(5000);
+    expect(s.isTimerPaused()).toBe(true);
+    expect(s.getElapsedMs(9000)).toBe(1200);
+
+    s.resumeTimer(12200);
+    s.resumeTimer(13000);
+    expect(s.isTimerPaused()).toBe(false);
+    expect(s.getElapsedMs(12700)).toBe(1700);
+
+    // Solve the remaining board starting at t=12700; final time excludes the 10s paused gap.
+    let t = 12700;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (mines[y * width + x] === 0 && !s.isFinished()) {
+          const prevStatus = s.getSnapshot(t).status;
+          s.reveal(x, y, t);
+          if (prevStatus === 'PLAYING' && !s.isFinished()) {
+            t += 100;
+          }
+        }
+      }
+    }
+    expect(s.isFinished()).toBe(true);
+    const run = s.toRunRecord(99_000);
+    expect(run.won).toBe(true);
+    expect(run.elapsedMs).toBeLessThan(10_000);
+    expect(s.getElapsedMs(99_000)).toBe(run.elapsedMs);
   });
 
   it('persists offline runs, supports Discard, and syncs with cloud without reviving discarded runs', async () => {

@@ -105,6 +105,8 @@ export class SoloGameSession {
   private readonly state: PlayerBoardState;
   private readonly moves: ReplayMove[] = [];
   private timerStartedAtMs: number | null = null;
+  private pausedAtMs: number | null = null;
+  private totalPausedMs = 0;
   private finalized = false;
 
   constructor(opts: SoloStartOptions) {
@@ -155,12 +157,32 @@ export class SoloGameSession {
     }
   }
 
+  isTimerPaused(): boolean {
+    return this.pausedAtMs !== null;
+  }
+
+  pauseTimer(nowMs = performance.now()): void {
+    if (this.finalized || this.timerStartedAtMs === null || this.pausedAtMs !== null) return;
+    this.pausedAtMs = nowMs;
+  }
+
+  resumeTimer(nowMs = performance.now()): void {
+    if (this.pausedAtMs === null) return;
+    this.totalPausedMs += Math.max(0, nowMs - this.pausedAtMs);
+    this.pausedAtMs = null;
+  }
+
   private getActionOffsetMs(nowMs: number): number {
     if (this.timerStartedAtMs === null) {
       this.timerStartedAtMs = nowMs;
+      this.pausedAtMs = null;
+      this.totalPausedMs = 0;
       return 0;
     }
-    return Math.max(0, Math.round(nowMs - this.timerStartedAtMs));
+    if (this.pausedAtMs !== null) {
+      this.resumeTimer(nowMs);
+    }
+    return Math.max(0, Math.round(nowMs - this.timerStartedAtMs - this.totalPausedMs));
   }
 
   getElapsedMs(nowMs = performance.now()): number {
@@ -170,7 +192,8 @@ export class SoloGameSession {
     if (this.timerStartedAtMs === null) {
       return 0;
     }
-    return Math.max(0, Math.round(nowMs - this.timerStartedAtMs));
+    const effectiveNow = this.pausedAtMs ?? nowMs;
+    return Math.max(0, Math.round(effectiveNow - this.timerStartedAtMs - this.totalPausedMs));
   }
 
   isFinished(): boolean {
@@ -270,6 +293,7 @@ export class SoloGameSession {
       }
     }
 
+    const isWon = this.state.status === 'FINISHED';
     return {
       boardKey: this.runId,
       width: this.board.width,
@@ -278,7 +302,8 @@ export class SoloGameSession {
       values,
       startCell: this.board.startCell,
       isCountdown: false,
-      minesOverlay: this.isFinished() && showMinesAfterEnd ? this.mines : undefined,
+      autoFlagMines: isWon ? this.mines : undefined,
+      minesOverlay: this.isFinished() && !isWon && showMinesAfterEnd ? this.mines : undefined,
       nowMs,
     };
   }
@@ -310,7 +335,9 @@ export class SoloGameSession {
       revealedSafeCount: this.state.revealedSafeCount,
       totalSafeCells: this.board.totalSafeCells,
       flagCount: this.state.flagCount,
-      remainingMinesEstimate: this.board.mineCount - this.state.flagCount - this.state.mistakeCount,
+      remainingMinesEstimate: isWon
+        ? 0
+        : this.board.mineCount - this.state.flagCount - this.state.mistakeCount,
       mistakeCount: this.state.mistakeCount,
       penaltyMs: this.state.penaltyMs,
       clicks: { ...this.state.clicks },

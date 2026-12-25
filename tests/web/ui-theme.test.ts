@@ -1064,4 +1064,61 @@ describe('Clean UI & board theme', () => {
       vi.useRealTimers();
     }
   });
+
+  it('auto-flags remaining unflagged mines on win with flag_place animation across classic and clean themes', () => {
+    for (const theme of ['classic', 'clean'] as const) {
+      const { canvas, fills, pathFills } = createMockCanvas();
+      const renderer = new BoardRenderer(canvas, {
+        interactive: false,
+        callbacks: {
+          isAnimationsEnabled: () => true,
+          getUiTheme: () => theme,
+        },
+      });
+      const baseCells: PublicCellState[] = [
+        'revealed', 'hidden',
+        'revealed', 'mine_hit',
+      ];
+      const values = new Int8Array([1, -1, 1, -1]);
+
+      // Baseline render before win.
+      renderer.render({
+        boardKey: `auto-flag-${theme}`,
+        width: 2,
+        height: 2,
+        cells: baseCells,
+        values,
+        nowMs: 1000,
+      });
+
+      // Win render converts hidden mine at idx 1 to flag (leaving mine_hit at idx 3 untouched) and animates flag_place.
+      fills.length = 0;
+      pathFills.length = 0;
+      renderer.render({
+        boardKey: `auto-flag-${theme}`,
+        width: 2,
+        height: 2,
+        cells: baseCells,
+        values,
+        autoFlagMines: [1, 3],
+        nowMs: 1040,
+      });
+      expect(renderer.hasActiveAnimations(1040)).toBe(true);
+
+      // No unflagged mine icons drawn (mine_hit draws #fca5a5, unflagged overlay mines draw #cbd5e1/#1e293b).
+      expect(pathFills.some((f) => f.style === '#cbd5e1')).toBe(false);
+      expect(pathFills.some((f) => f.style === '#1e293b')).toBe(false);
+      // Classic uses red triangle flag; Clean uses single-color flat flag silhouette (zero red).
+      if (theme === 'classic') {
+        expect(pathFills.some((f) => f.style === '#ca3431')).toBe(true);
+        expect(fills.some((f) => f.style === '#4a1616')).toBe(true);
+      } else {
+        expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
+        expect(pathFills.some((f) => f.style === '#f0f0ed')).toBe(true);
+        expect(pathFills.some((f) => f.style === '#4a1616')).toBe(true);
+      }
+      // Original cells array is never mutated.
+      expect(baseCells[1]).toBe('hidden');
+    }
+  });
 });

@@ -235,6 +235,8 @@ export interface BoardRenderData {
   countdownPulse?: number;
   /** Optional mine indices shown strictly AFTER round ends or in replay. */
   minesOverlay?: readonly number[];
+  /** Optional mine indices auto-converted to flags on win/clear (leaves mine_hit/revealed/flagged untouched). */
+  autoFlagMines?: readonly number[];
   /** Override per-frame animation time (defaults to performance.now()). */
   nowMs?: number;
 }
@@ -1003,7 +1005,22 @@ export class BoardRenderer {
     }
     this.prevCountdownKey = boardKey;
     this.prevIsCountdown = isCountdownNow;
-    this.anim.syncBoard(boardKey, data.cells, nowMs, data.width);
+
+    let effectiveCells = data.cells;
+    if (data.autoFlagMines && data.autoFlagMines.length > 0) {
+      let copied: PublicCellState[] | null = null;
+      for (const idx of data.autoFlagMines) {
+        if (idx >= 0 && idx < data.cells.length && data.cells[idx] === 'hidden') {
+          if (!copied) copied = data.cells.slice();
+          copied[idx] = 'flagged';
+        }
+      }
+      if (copied) effectiveCells = copied;
+    }
+    const renderData: BoardRenderData =
+      effectiveCells === data.cells ? data : { ...data, cells: effectiveCells };
+
+    this.anim.syncBoard(boardKey, effectiveCells, nowMs, data.width);
 
     this.lastData = data;
     this.boardWidth = data.width;
@@ -1109,7 +1126,7 @@ export class BoardRenderer {
     if (isClean) {
       this.renderCleanBoard({
         ctx,
-        data,
+        data: renderData,
         palette,
         s,
         cssW,
@@ -1122,12 +1139,12 @@ export class BoardRenderer {
         finish,
       });
     } else {
-      for (let y = 0; y < data.height; y++) {
-        for (let x = 0; x < data.width; x++) {
-          const idx = y * data.width + x;
+      for (let y = 0; y < renderData.height; y++) {
+        for (let x = 0; x < renderData.width; x++) {
+          const idx = y * renderData.width + x;
           const px = x * s;
           const py = y * s;
-          const state = data.cells[idx] ?? 'hidden';
+          const state = renderData.cells[idx] ?? 'hidden';
           const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
           const inChordPreview =

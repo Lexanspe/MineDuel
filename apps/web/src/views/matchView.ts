@@ -758,9 +758,13 @@ export class MatchViewController {
         </div>
         <div class="result-footer-bar">
           <button type="button" class="btn btn-sm result-stats-toggle" id="btn-toggle-result-stats" aria-controls="result-stats-drawer" aria-expanded="${this.resultStatsOpen ? 'true' : 'false'}">${this.resultStatsOpen ? 'Stats ▴' : 'Stats ▾'}</button>
-          <label class="pill toggle-pill${this.showMinesAfterRound ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
-            <input type="checkbox" id="chk-show-mines" ${this.showMinesAfterRound ? 'checked' : ''} /> Show Mines
-          </label>
+          ${
+            m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells)
+              ? ''
+              : `<label class="pill toggle-pill${this.showMinesAfterRound ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
+                  <input type="checkbox" id="chk-show-mines" ${this.showMinesAfterRound ? 'checked' : ''} /> Show Mines
+                </label>`
+          }
         </div>
         <div class="result-stats-drawer${this.resultStatsOpen ? ' is-open' : ''}" id="result-stats-drawer">
           <div class="result-stats-drawer-inner">
@@ -912,8 +916,11 @@ export class MatchViewController {
     }
 
     const anim = this.isAnimationsEnabled();
-    flashTextIfChanged(root.querySelector('#hud-mines-left'), String(m.remainingMinesEstimate), 'num-tick', anim);
-    flashTextIfChanged(root.querySelector('#match-clean-mines'), String(m.remainingMinesEstimate), 'num-tick', anim);
+    const isCleared =
+      m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells);
+    const displayMinesLeft = isCleared ? 0 : m.remainingMinesEstimate;
+    flashTextIfChanged(root.querySelector('#hud-mines-left'), String(displayMinesLeft), 'num-tick', anim);
+    flashTextIfChanged(root.querySelector('#match-clean-mines'), String(displayMinesLeft), 'num-tick', anim);
     const penaltyWrap = root.querySelector('#hud-penalty-wrap');
     if (penaltyWrap) {
       penaltyWrap.classList.toggle('is-penalty', m.penaltyMs > 0);
@@ -1039,10 +1046,15 @@ export class MatchViewController {
     const canvas = root.querySelector('#match-board-canvas') as HTMLCanvasElement | null;
     if (canvas) {
       this.ensureRenderer(canvas);
+      const isCleared =
+        m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells);
+      const roundEnded =
+        m.lastRoundEnded && m.lastRoundEnded.roundNumber === m.roundNumber
+          ? m.lastRoundEnded
+          : null;
+      const autoFlagMines = isCleared && roundEnded ? roundEnded.mines : undefined;
       const minesOverlay =
-        this.showMinesAfterRound && m.lastRoundEnded && m.lastRoundEnded.roundNumber === m.roundNumber
-          ? m.lastRoundEnded.mines
-          : undefined;
+        !isCleared && this.showMinesAfterRound && roundEnded ? roundEnded.mines : undefined;
 
       this.renderer?.render({
         boardKey: `${m.matchId}:${m.roundNumber}`,
@@ -1053,6 +1065,7 @@ export class MatchViewController {
         startCell: m.startCell,
         isCountdown,
         countdownPulse,
+        autoFlagMines,
         minesOverlay,
         nowMs: perfNow,
       });
@@ -1206,7 +1219,7 @@ export class MatchViewController {
           <button type="button" class="clean-icon-btn" id="btn-match-clean-exit" aria-label="Exit match" title="Exit match">${CLEAN_ICON_BACK}</button>
         </div>
         <div class="clean-header-center">
-          <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.remainingMinesEstimate}</span></span>
+          <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells) ? 0 : m.remainingMinesEstimate}</span></span>
           <span class="clean-stat mono clean-timer${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="match-clean-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
           <span class="clean-penalty mono" id="match-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(m.penaltyMs / 1000).toFixed(0)}s</span>
           <button type="button" class="clean-opp-btn" id="btn-match-clean-details" aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details">
@@ -1296,7 +1309,7 @@ export class MatchViewController {
             <div class="player-bar-metrics">
               <span class="bar-metric">
                 <span class="bar-metric-label">Mines</span>
-                <span class="bar-metric-val mono" id="hud-mines-left">${m.remainingMinesEstimate}</span>
+                <span class="bar-metric-val mono" id="hud-mines-left">${m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells) ? 0 : m.remainingMinesEstimate}</span>
               </span>
               ${
                 m.mode === 'classic'

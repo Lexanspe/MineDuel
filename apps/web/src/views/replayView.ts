@@ -150,13 +150,16 @@ export class ReplayViewController {
         }
       }
 
+      const atEnd = this.currentOffsetMs >= this.durationMs;
+      const isCleared = snap.state.status === 'FINISHED';
       this.renderers[i]!.render({
         boardKey: `${this.replay!.replayId}:${player.userId}`,
         width: this.board!.width,
         height: this.board!.height,
         cells,
         values,
-        minesOverlay: this.currentOffsetMs >= this.durationMs ? this.replay!.mines : undefined,
+        autoFlagMines: atEnd && isCleared ? this.replay!.mines : undefined,
+        minesOverlay: atEnd && !isCleared ? this.replay!.mines : undefined,
         nowMs: performance.now(),
       });
 
