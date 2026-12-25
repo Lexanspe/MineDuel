@@ -1,4 +1,4 @@
-import type { PublicCellState } from '@minesweeper/protocol';
+import type { Point, PublicCellState } from '@minesweeper/protocol';
 import type { UiTheme } from '../settings/preferences';
 
 export type CellAnimationType = 'reveal' | 'flag_place' | 'flag_remove' | 'mine_hit';
@@ -52,6 +52,8 @@ const CLEAN_REVEAL_DURATION_MS = 170;
 const CLEAN_FLAG_PLACE_DURATION_MS = 155;
 const CLEAN_FLAG_REMOVE_DURATION_MS = 140;
 const CLEAN_MULTI_REVEAL_MAX_DELAY_MS = 45;
+const FIRST_WAVE_REVEAL_DURATION_MS = 220;
+const FIRST_WAVE_MAX_DELAY_MS = 140;
 const MINE_CELL_DURATION_MS = 260;
 const MINE_SHAKE_DURATION_MS = 180;
 const MINE_FLASH_DURATION_MS = 220;
@@ -179,6 +181,8 @@ export class BoardAnimationController {
   private startSnapStartedAtMs: number | null = null;
   private roundFinish: { outcome: BoardFinishOutcome; startedAtMs: number } | null = null;
   private longPressCue: { cellIndex: number; action: 'reveal' | 'flag' | 'chord'; startedAtMs: number } | null = null;
+  private pendingRevealOrigin: Point | null = null;
+  private hasManualRevealWave = false;
 
   setStyle(style: UiTheme): void {
     this.style = style;
@@ -206,6 +210,41 @@ export class BoardAnimationController {
     this.startSnapStartedAtMs = null;
     this.roundFinish = null;
     this.longPressCue = null;
+    this.pendingRevealOrigin = null;
+  }
+
+  setNextRevealOrigin(origin: Point): void {
+    if (!this.enabled) return;
+    this.pendingRevealOrigin = { x: origin.x, y: origin.y };
+  }
+
+  triggerOpeningWave(
+    boardKey: string,
+    cells: readonly PublicCellState[],
+    width: number,
+    origin: Point,
+    nowMs: number,
+    leadDelayMs = 70,
+  ): void {
+    this.boardKey = boardKey;
+    this.prevCells = cells.slice();
+    this.clearActive();
+    this.hasManualRevealWave = false;
+    if (!this.enabled || width <= 0) return;
+
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i] !== 'revealed') continue;
+      const x = i % width;
+      const y = Math.floor(i / width);
+      const dist = Math.hypot(x - origin.x, y - origin.y);
+      const delayMs = leadDelayMs + Math.min(FIRST_WAVE_MAX_DELAY_MS, Math.round(dist * 16));
+      this.cellAnims.set(i, {
+        type: 'reveal',
+        startedAtMs: nowMs,
+        durationMs: FIRST_WAVE_REVEAL_DURATION_MS,
+        delayMs,
+      });
+    }
   }
 
   triggerLongPressCue(cellIndex: number, action: 'reveal' | 'flag' | 'chord', nowMs: number): void {
@@ -282,6 +321,7 @@ export class BoardAnimationController {
   reset(): void {
     this.boardKey = null;
     this.prevCells = null;
+    this.hasManualRevealWave = false;
     this.clearActive();
   }
 
@@ -289,6 +329,7 @@ export class BoardAnimationController {
     if (this.boardKey !== boardKey || !this.prevCells || this.prevCells.length !== cells.length) {
       this.boardKey = boardKey;
       this.prevCells = cells.slice();
+      this.hasManualRevealWave = false;
       this.clearActive();
       return;
     }
@@ -337,31 +378,60 @@ export class BoardAnimationController {
         }
       }
 
-      if (isClean && newlyRevealed.length > 1 && width && width > 0) {
-        let sumX = 0;
-        let sumY = 0;
-        for (const idx of newlyRevealed) {
-          sumX += idx % width;
-          sumY += Math.floor(idx / width);
-        }
-        const cx = sumX / newlyRevealed.length;
-        const cy = sumY / newlyRevealed.length;
-        for (const idx of newlyRevealed) {
-          const x = idx % width;
-          const y = Math.floor(idx / width);
-          const delayMs = Math.min(
-            CLEAN_MULTI_REVEAL_MAX_DELAY_MS,
-            Math.round(Math.hypot(x - cx, y - cy) * 8),
-          );
-          if (delayMs > 0) {
+      if (newlyRevealed.length > 1 && width && width > 0) {
+        const origin = this.pendingRevealOrigin;
+        this.pendingRevealOrigin = null;
+        if (!this.hasManualRevealWave && origin !== null) {
+          this.hasManualRevealWave = true;
+          for (const idx of newlyRevealed) {
+            const x = idx % width;
+            const y = Math.floor(idx / width);
+            const delayMs = Math.min(
+              FIRST_WAVE_MAX_DELAY_MS,
+              Math.round(Math.hypot(x - origin.x, y - origin.y) * 16),
+            );
             this.cellAnims.set(idx, {
               type: 'reveal',
               startedAtMs: nowMs,
-              durationMs: revealDuration,
+              durationMs: FIRST_WAVE_REVEAL_DURATION_MS,
               delayMs,
             });
           }
+        } else if (isClean) {
+          let cx = 0;
+          let cy = 0;
+          if (origin !== null) {
+            cx = origin.x;
+            cy = origin.y;
+          } else {
+            let sumX = 0;
+            let sumY = 0;
+            for (const idx of newlyRevealed) {
+              sumX += idx % width;
+              sumY += Math.floor(idx / width);
+            }
+            cx = sumX / newlyRevealed.length;
+            cy = sumY / newlyRevealed.length;
+          }
+          for (const idx of newlyRevealed) {
+            const x = idx % width;
+            const y = Math.floor(idx / width);
+            const delayMs = Math.min(
+              CLEAN_MULTI_REVEAL_MAX_DELAY_MS,
+              Math.round(Math.hypot(x - cx, y - cy) * 8),
+            );
+            if (delayMs > 0) {
+              this.cellAnims.set(idx, {
+                type: 'reveal',
+                startedAtMs: nowMs,
+                durationMs: revealDuration,
+                delayMs,
+              });
+            }
+          }
         }
+      } else if (newlyRevealed.length > 0) {
+        this.pendingRevealOrigin = null;
       }
 
       if (triggeredMine) {

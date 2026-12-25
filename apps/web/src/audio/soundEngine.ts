@@ -10,6 +10,7 @@ import type {
 export const DEFAULT_SOUND_PRESET: SoundPresetId = 'mat_tok';
 export const DEFAULT_SOUND_VOLUME = 0.55;
 export const EVENT_COOLDOWN_MS = 35;
+export const SFX_OUTPUT_BOOST = 3.0;
 
 export interface SoundEngineOptions {
   preset?: SoundPresetId;
@@ -62,6 +63,7 @@ export class SoundEngine {
 
   private ctx: AudioContext | null = null;
   private masterFilter: BiquadFilterNode | null = null;
+  private preGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -86,12 +88,14 @@ export class SoundEngine {
 
   setPreset(preset: SoundPresetId): void {
     this.preset = preset;
-    if (this.ctx && this.masterFilter && this.masterGain) {
+    if (this.ctx && this.masterFilter && this.preGain && this.masterGain) {
       if (preset !== 'off') {
         const def = SOUND_PRESETS[preset];
         this.masterFilter.frequency.setValueAtTime(def.masterLowpassHz, this.ctx.currentTime);
-        this.masterGain.gain.setValueAtTime(this.volume * def.masterGain, this.ctx.currentTime);
+        this.preGain.gain.setValueAtTime(def.masterGain * SFX_OUTPUT_BOOST, this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
       } else {
+        this.preGain.gain.setValueAtTime(0, this.ctx.currentTime);
         this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
       }
     }
@@ -100,8 +104,10 @@ export class SoundEngine {
   setVolume(volume: number): void {
     this.volume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : DEFAULT_SOUND_VOLUME;
     if (this.ctx && this.masterGain) {
-      const gainScale = this.preset === 'off' ? 0 : SOUND_PRESETS[this.preset].masterGain;
-      this.masterGain.gain.setValueAtTime(this.volume * gainScale, this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(
+        this.preset === 'off' ? 0 : this.volume,
+        this.ctx.currentTime,
+      );
     }
   }
 
@@ -115,23 +121,28 @@ export class SoundEngine {
     filter.frequency.value = this.preset === 'off' ? 1850 : SOUND_PRESETS[this.preset].masterLowpassHz;
     filter.Q.value = 0.7;
 
+    const preGain = ctx.createGain();
+    preGain.gain.value =
+      this.preset === 'off' ? 0 : SOUND_PRESETS[this.preset].masterGain * SFX_OUTPUT_BOOST;
+
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -10;
-    compressor.knee.value = 12;
-    compressor.ratio.value = 4;
-    compressor.attack.value = 0.003;
-    compressor.release.value = 0.08;
+    compressor.threshold.value = -6;
+    compressor.knee.value = 8;
+    compressor.ratio.value = 12;
+    compressor.attack.value = 0.002;
+    compressor.release.value = 0.06;
 
     const masterGain = ctx.createGain();
-    const scale = this.preset === 'off' ? 0 : SOUND_PRESETS[this.preset].masterGain;
-    masterGain.gain.value = this.volume * scale;
+    masterGain.gain.value = this.preset === 'off' ? 0 : this.volume;
 
-    filter.connect(compressor);
+    filter.connect(preGain);
+    preGain.connect(compressor);
     compressor.connect(masterGain);
     masterGain.connect(ctx.destination);
 
     this.ctx = ctx;
     this.masterFilter = filter;
+    this.preGain = preGain;
     this.compressor = compressor;
     this.masterGain = masterGain;
     this.noiseBuffer = createWarmNoiseBuffer(ctx, this.rng);

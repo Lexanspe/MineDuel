@@ -78,6 +78,12 @@ export class SoloViewController {
   private cachedRuns: SoloRunRecord[] = [];
   private syncing = false;
   private setupError = '';
+  private pendingPlayEnterAnim = false;
+  private resultDismissed = false;
+  private resultCardReady = false;
+  private exitTimer: ReturnType<typeof setTimeout> | null = null;
+  private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
+  private resultDismissTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -149,8 +155,27 @@ export class SoloViewController {
     return this.subView === 'play' && this.session ? `play:${this.session.runId}` : 'menu';
   }
 
+  private clearTimers(): void {
+    if (this.exitTimer !== null) {
+      clearTimeout(this.exitTimer);
+      this.exitTimer = null;
+    }
+    if (this.resultRevealTimer !== null) {
+      clearTimeout(this.resultRevealTimer);
+      this.resultRevealTimer = null;
+    }
+    if (this.resultDismissTimer !== null) {
+      clearTimeout(this.resultDismissTimer);
+      this.resultDismissTimer = null;
+    }
+  }
+
   openMenu(): void {
     this.stopLoop();
+    this.clearTimers();
+    this.pendingPlayEnterAnim = false;
+    this.resultDismissed = false;
+    this.resultCardReady = false;
     this.subView = 'menu';
     this.setupError = '';
     if (typeof document !== 'undefined') {
@@ -159,6 +184,23 @@ export class SoloViewController {
     this.ensureScopeSynced();
     this.onRerender();
     void this.syncCloud();
+  }
+
+  requestExitToMenu(root: HTMLElement): void {
+    if (this.exitTimer !== null) return;
+    const playLayout = root.querySelector('.solo-play-layout');
+    if (!this.isAnimationsEnabled() || !playLayout) {
+      this.openMenu();
+      return;
+    }
+    playLayout.classList.remove('solo-board-enter');
+    playLayout.classList.add('solo-board-exit');
+    root.querySelector('#solo-clean-header')?.classList.add('solo-chrome-exit');
+    root.querySelector('.board-controls-bar')?.classList.add('solo-chrome-exit');
+    this.exitTimer = setTimeout(() => {
+      this.exitTimer = null;
+      this.openMenu();
+    }, 190);
   }
 
   private getSelectedBoardConfig(): BoardConfig | null {
@@ -210,6 +252,7 @@ export class SoloViewController {
       return;
     }
 
+    this.clearTimers();
     this.ensureScopeSynced();
     this.boardAnim.reset();
     this.boardZoom = 1;
@@ -217,6 +260,9 @@ export class SoloViewController {
     this.lastRunSaved = false;
     this.lastRunDiscarded = false;
     this.lastResultKey = '';
+    this.resultDismissed = false;
+    this.resultCardReady = false;
+    this.pendingPlayEnterAnim = this.isAnimationsEnabled();
     this.session = new SoloGameSession({
       mode: this.mode,
       boardConfig: cfg,
@@ -265,6 +311,7 @@ export class SoloViewController {
 
   destroy(): void {
     this.stopLoop();
+    this.clearTimers();
     this.boardAnim.reset();
     if (this.renderer) {
       this.renderer.destroy();
@@ -282,6 +329,7 @@ export class SoloViewController {
       const record = this.session.toRunRecord();
       this.lastRunRecord = record;
       this.lastRunDiscarded = false;
+      this.resultDismissed = false;
       const outcome = record.won ? 'win' : 'loss';
       this.boardAnim.triggerRoundFinish(outcome, performance.now());
 
@@ -296,8 +344,65 @@ export class SoloViewController {
       } else {
         this.lastRunSaved = false;
       }
+
+      const animate = this.isAnimationsEnabled();
+      this.renderer?.animateToCenter(1, animate ? 300 : 0);
+      if (animate) {
+        this.resultCardReady = false;
+        if (this.resultRevealTimer !== null) clearTimeout(this.resultRevealTimer);
+        this.resultRevealTimer = setTimeout(() => {
+          this.resultRevealTimer = null;
+          this.resultCardReady = true;
+          this.patchResultSlot(root);
+        }, 260);
+        this.syncPostGameBar(root);
+        return;
+      }
+      this.resultCardReady = true;
     }
     this.patchResultSlot(root);
+  }
+
+  private dismissResultCard(root: HTMLElement): void {
+    if (!this.lastRunRecord || this.resultDismissed || this.resultDismissTimer !== null) return;
+    const card = root.querySelector('.solo-result-card');
+    if (!this.isAnimationsEnabled() || !card) {
+      this.resultDismissed = true;
+      this.lastResultKey = '';
+      this.patchResultSlot(root);
+      return;
+    }
+    card.classList.add('is-dismissing');
+    this.resultDismissTimer = setTimeout(() => {
+      this.resultDismissTimer = null;
+      this.resultDismissed = true;
+      this.lastResultKey = '';
+      this.patchResultSlot(root);
+    }, 165);
+  }
+
+  private reopenResultCard(root: HTMLElement): void {
+    if (!this.lastRunRecord) return;
+    this.resultDismissed = false;
+    this.resultCardReady = true;
+    this.lastResultKey = '';
+    this.patchResultSlot(root);
+  }
+
+  private syncPostGameBar(root: HTMLElement): void {
+    const bar = root.querySelector('#solo-postgame-bar') as HTMLElement | null;
+    const controls = root.querySelector('.board-controls-bar') as HTMLElement | null;
+    const showPostGame = Boolean(this.lastRunRecord && this.resultDismissed);
+    if (bar) {
+      bar.hidden = !showPostGame;
+      bar.classList.toggle('is-visible', showPostGame);
+      bar.querySelectorAll<HTMLElement>('[data-postgame-preset]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.postgamePreset === this.preset);
+      });
+    }
+    if (controls) {
+      controls.classList.toggle('is-hidden-postgame', showPostGame);
+    }
   }
 
   private discardLastRun(root: HTMLElement): void {
@@ -479,9 +584,11 @@ export class SoloViewController {
 
   private patchResultSlot(root: HTMLElement): void {
     const slot = root.querySelector('#solo-result-slot');
-    root.closest('.app-shell')?.classList.toggle('has-result', Boolean(this.lastRunRecord));
+    const showCard = Boolean(this.lastRunRecord && this.resultCardReady && !this.resultDismissed);
+    root.closest('.app-shell')?.classList.toggle('has-result', showCard);
+    this.syncPostGameBar(root);
     if (!slot) return;
-    if (!this.lastRunRecord) {
+    if (!showCard || !this.lastRunRecord) {
       if (this.lastResultKey !== '') {
         this.lastResultKey = '';
         slot.innerHTML = '';
@@ -503,44 +610,35 @@ export class SoloViewController {
       : `<span class="muted mono" style="font-size:11px">Not ranked</span>`;
 
     slot.innerHTML = `
-      <div class="card result-panel${this.isAnimationsEnabled() ? ' result-animate' : ''}">
-        <div class="result-banner">
+      <div class="card result-panel solo-result-card${this.isAnimationsEnabled() ? ' result-animate' : ''}">
+        <div class="solo-result-head">
           <div class="result-banner-main">
             <span class="result-outcome-tag mono ${tagCls}">${tagText}</span>
             <span class="result-headline mono">${formatTimeMs(r.finalTimeMs, 2)}</span>
-            <span class="result-reason mono">3BV ${r.threeBv} · ${r.threeBvPerSec.toFixed(2)} 3BV/s · ${r.efficiency.toFixed(1)}% IOE</span>
             ${statusNote}
           </div>
-          <label class="pill toggle-pill${this.showMinesAfterEnd ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
-            <input type="checkbox" id="solo-chk-show-mines" ${this.showMinesAfterEnd ? 'checked' : ''} /> Show Mines
-          </label>
+          <div class="row" style="gap:6px">
+            <label class="pill toggle-pill${this.showMinesAfterEnd ? ' is-checked' : ''}" style="font-size:11px;font-weight:500;text-transform:none;letter-spacing:0">
+              <input type="checkbox" id="solo-chk-show-mines" ${this.showMinesAfterEnd ? 'checked' : ''} /> Mines
+            </label>
+            <button type="button" class="btn btn-sm solo-dismiss-btn" id="btn-solo-dismiss-result" aria-label="Dismiss result card" title="Close to restart bar">✕</button>
+          </div>
         </div>
-        <div class="result-table-wrap table-scroll">
-          <table class="table">
-            <thead>
-              <tr><th>Time</th><th>Penalty</th><th>Final</th><th>3BV</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="mono">${formatTimeMs(r.elapsedMs, 2)}</td>
-                <td class="mono" style="color:${r.penaltyMs > 0 ? 'var(--danger)' : 'var(--text-muted)'}">+${(r.penaltyMs / 1000).toFixed(0)}s (${r.mistakeCount})</td>
-                <td class="mono"><strong>${formatTimeMs(r.finalTimeMs, 2)}</strong></td>
-                <td class="mono">${r.threeBv}</td>
-                <td class="mono">${r.threeBvPerSec.toFixed(2)}</td>
-                <td class="mono">${r.efficiency.toFixed(1)}%</td>
-                <td class="mono">${r.clicks.left}/${r.clicks.right}/${r.clicks.chord}</td>
-                <td class="mono">${r.flagCount}</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="solo-result-metrics mono">
+          <span class="solo-metric-chip"><strong>${formatTimeMs(r.elapsedMs, 2)}</strong> time</span>
+          ${r.penaltyMs > 0 ? `<span class="solo-metric-chip is-penalty"><strong>+${(r.penaltyMs / 1000).toFixed(0)}s</strong> (${r.mistakeCount})</span>` : ''}
+          <span class="solo-metric-chip"><strong>${r.threeBv}</strong> 3BV</span>
+          <span class="solo-metric-chip"><strong>${r.threeBvPerSec.toFixed(2)}</strong> /s</span>
+          <span class="solo-metric-chip"><strong>${r.efficiency.toFixed(1)}%</strong> IOE</span>
+          <span class="solo-metric-chip"><strong>${r.clicks.left}/${r.clicks.right}/${r.clicks.chord}</strong> L/R/Ch</span>
         </div>
-        <div class="row result-actions" style="margin-top:14px">
+        <div class="row result-actions solo-result-actions">
           <button type="button" class="btn btn-primary btn-sm" id="btn-solo-new-board">New Board</button>
-          <button type="button" class="btn btn-sm" id="btn-solo-same-seed">Replay this Seed</button>
+          <button type="button" class="btn btn-sm" id="btn-solo-same-seed">Replay Seed</button>
           <button type="button" class="btn btn-sm" id="btn-solo-watch-replay">Watch Replay</button>
           ${r.won && this.lastRunSaved && !this.lastRunDiscarded ? `<button type="button" class="btn btn-sm solo-discard-btn" id="btn-solo-discard">Discard</button>` : ''}
           <div class="spacer"></div>
-          <span class="muted mono" style="font-size:11px">Seed: ${escapeHtml(r.seed)}</span>
+          <span class="muted mono solo-seed-readout">Seed: ${escapeHtml(r.seed)}</span>
         </div>
       </div>
     `;
@@ -550,6 +648,9 @@ export class SoloViewController {
       this.showMinesAfterEnd = checked;
       (ev.target as HTMLElement).closest('.toggle-pill')?.classList.toggle('is-checked', checked);
       this.paintFrame(root);
+    });
+    slot.querySelector('#btn-solo-dismiss-result')?.addEventListener('click', () => {
+      this.dismissResultCard(root);
     });
     slot.querySelector('#btn-solo-new-board')?.addEventListener('click', () => {
       this.startRun({ mode: r.mode, boardConfig: r.boardConfig });
@@ -807,6 +908,20 @@ export class SoloViewController {
         </div>
 
         <div id="solo-result-slot"></div>
+
+        <div class="solo-postgame-bar" id="solo-postgame-bar" hidden>
+          <div class="solo-postgame-presets" role="group" aria-label="Select difficulty">
+            ${BOARD_PRESETS.map(
+              (p) =>
+                `<button type="button" class="filter-chip solo-postgame-chip${this.preset === p.id ? ' is-active' : ''}" data-postgame-preset="${p.id}">${escapeHtml(p.label)}</button>`,
+            ).join('')}
+            ${this.preset === 'custom' ? `<button type="button" class="filter-chip solo-postgame-chip is-active" data-postgame-preset="custom">Custom</button>` : ''}
+          </div>
+          <div class="solo-postgame-actions">
+            <button type="button" class="btn btn-sm" id="btn-solo-reopen-result">Stats</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-solo-start-new-game">Start new game</button>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -859,8 +974,8 @@ export class SoloViewController {
       this.ensureRenderer(canvas, root);
     }
 
-    root.querySelector('#btn-solo-menu')?.addEventListener('click', () => this.openMenu());
-    root.querySelector('#btn-solo-clean-menu')?.addEventListener('click', () => this.openMenu());
+    root.querySelector('#btn-solo-menu')?.addEventListener('click', () => this.requestExitToMenu(root));
+    root.querySelector('#btn-solo-clean-menu')?.addEventListener('click', () => this.requestExitToMenu(root));
     const restartBoard = () => {
       if (!this.session) return;
       this.startRun({ mode: this.session.mode, boardConfig: this.session.boardConfig });
@@ -898,11 +1013,42 @@ export class SoloViewController {
     root.querySelector('#solo-btn-zoom-in')?.addEventListener('click', () => updateZoom((this.renderer?.getZoom() ?? 1) + 0.25));
     this.syncZoomControls(root);
 
+    root.querySelectorAll<HTMLElement>('[data-postgame-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.postgamePreset as SoloPresetId | undefined;
+        if (!next) return;
+        this.preset = next;
+        this.syncPostGameBar(root);
+      });
+    });
+    root.querySelector('#btn-solo-reopen-result')?.addEventListener('click', () => {
+      this.reopenResultCard(root);
+    });
+    root.querySelector('#btn-solo-start-new-game')?.addEventListener('click', () => {
+      this.startRun({ mode: this.session?.mode ?? this.mode });
+    });
+
+    if (this.pendingPlayEnterAnim) {
+      this.pendingPlayEnterAnim = false;
+      if (this.session) {
+        const renderData = this.session.getRenderData(this.showMinesAfterEnd, performance.now());
+        this.boardAnim.triggerOpeningWave(
+          renderData.boardKey ?? this.session.runId,
+          renderData.cells,
+          renderData.width,
+          this.session.board.startCell,
+          performance.now(),
+        );
+      }
+      root.querySelector('#solo-board-viewport')?.classList.add('solo-board-enter');
+      root.querySelector('#solo-clean-header')?.classList.add('solo-chrome-enter');
+      root.querySelector('.board-controls-bar')?.classList.add('solo-pill-enter');
+    }
+
     this.paintFrame(root);
     if (this.session?.isFinished()) {
       this.handleRunFinished(root);
-    } else {
-      this.startLoop(root);
     }
+    this.startLoop(root);
   }
 }

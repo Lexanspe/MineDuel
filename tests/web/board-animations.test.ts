@@ -309,4 +309,32 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(ctrl.hasActive(2315)).toBe(false);
     expect(ctrl.getCellAnim(0, 2315)).toBeNull();
   });
+
+  it('animates opening and first-tap radial reveal waves outward from the origin in both themes', () => {
+    const ctrl = new BoardAnimationController();
+    ctrl.setStyle('classic');
+
+    // Opening wave radiates outward from center cell (2,0) with lead delay.
+    const openingCells: PublicCellState[] = ['revealed', 'revealed', 'revealed', 'revealed', 'revealed'];
+    ctrl.triggerOpeningWave('open_1', openingCells, 5, { x: 2, y: 0 }, 1000, 50);
+    expect(ctrl.getCellAnim(2, 1055)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(0, 1055)?.waiting).toBe(true);
+    expect(ctrl.hasActive(1400)).toBe(false);
+
+    // First manual multi-cell reveal radiates from tapped cell (0,0) even in classic mode.
+    const hidden = new Array<PublicCellState>(5).fill('hidden');
+    const revealed = new Array<PublicCellState>(5).fill('revealed');
+    ctrl.syncBoard('m_first', hidden, 2000, 5);
+    ctrl.setNextRevealOrigin({ x: 0, y: 0 });
+    ctrl.syncBoard('m_first', revealed, 2010, 5);
+    expect(ctrl.getCellAnim(0, 2015)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(4, 2015)?.waiting).toBe(true);
+    expect(ctrl.getCellAnim(4, 2090)?.waiting).toBeUndefined();
+    expect(ctrl.hasActive(2400)).toBe(false);
+
+    // Disabled animations suppress opening wave completely.
+    ctrl.setEnabled(false);
+    ctrl.triggerOpeningWave('open_2', openingCells, 5, { x: 2, y: 0 }, 3000, 50);
+    expect(ctrl.hasActive(3060)).toBe(false);
+  });
 });

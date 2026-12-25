@@ -57,8 +57,10 @@ export interface ResolvedBoardPalette {
   readonly cleanRevealedBg: string;
   readonly cleanFlaggedBg: string;
   readonly cleanFlagPole: string;
+  readonly cleanFlagIcon: string;
   readonly cleanIslandFrame: string;
   readonly cleanEdgeTick: string;
+  readonly cleanRevealedDivider: string;
 }
 
 export function parseHexColor(hex: string): RgbColor | null {
@@ -165,6 +167,7 @@ export function resolveBoardPalette(theme: UiTheme, colors: BoardColors): Resolv
     ? mixHex(unrev, isLightUnrevealed ? '#000000' : '#ffffff', 0.16)
     : '#54514b';
   const cleanFlagPole = isLightColor(cleanFlaggedBg) ? '#1c1b19' : '#f0f0ed';
+  const cleanFlagIcon = cleanFlagPole;
   const cleanIslandFrame =
     unrev || rev
       ? getRelativeLuminance(unrevealed) < 0.015 && getRelativeLuminance(revealed) < 0.015
@@ -172,6 +175,9 @@ export function resolveBoardPalette(theme: UiTheme, colors: BoardColors): Resolv
         : '#1a1917'
       : '#1a1917';
   const cleanEdgeTick = unrev || rev ? mixHex(cleanIslandFrame, '#ffffff', 0.24) : '#4a4741';
+  const cleanRevealedDivider = rev
+    ? mixHex(cleanRevealedBg, isLightRevealed ? '#000000' : '#ffffff', isLightRevealed ? 0.11 : 0.09)
+    : '#363532';
 
   return {
     unrevealed,
@@ -197,7 +203,9 @@ export function resolveBoardPalette(theme: UiTheme, colors: BoardColors): Resolv
     cleanRevealedBg,
     cleanFlaggedBg,
     cleanFlagPole,
+    cleanFlagIcon,
     cleanIslandFrame,
     cleanEdgeTick,
+    cleanRevealedDivider,
   };
 }

@@ -13,7 +13,7 @@ Read [`ARCHITECTURE.md`](./ARCHITECTURE.md) before making any changes. It covers
    npm run build
    ```
 2. **Match the theme & keep UI minimal**: Stay faithful to the flat `#262522` / `#302e2b` / `#81b64c` palette (`#ca3431` danger, `#5c9ce6` info, `#d6a64f` warn; zero gradients/glows/shadows).
-   - Both `classic` (default) and `clean` share the same minimal active-game chrome (compact single-row top play header, full-bleed `#262522` board stage, and centered floating bottom `Reveal / Flag` pill). Toggling `uiTheme` changes only board rendering and animations (`classic` tiled board vs `clean` seamless no-grid dark-framed islands with concentric convex/concave corners, diagonal corner fillets, subtle edge ticks, and tactile animations).
+   - Both `classic` (default) and `clean` share the same minimal active-game chrome (compact single-row top play header, full-bleed `#262522` board stage, and centered floating bottom `Reveal / Flag` pill). Toggling `uiTheme` changes only board rendering and animations (`classic` tiled board vs `clean` seamless no-grid slab with gap-free overlapping dark-framed revealed islands, subtle centered interior divider ticks strictly between adjacent revealed cells, completely flat borderless/tickless flagged islands with single-color flat flag silhouettes, and tactile animations).
    - Keep the top bar uncluttered during active matches (no global Elo badges, dimension pills, ANIM toggle, or Logout; settings and Logout live in Settings).
    - Keep the Lobby Private Room card to its 3 controls (`Create`, `ROOM CODE`, `Join`); room config lives inside the room lobby.
    - Keep mobile play unobstructed so the board fills the vertical space between the header/opponent indicator and the floating `Reveal / Flag` pill.

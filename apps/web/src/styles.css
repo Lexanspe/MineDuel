@@ -4635,3 +4635,259 @@ select {
     font-size: 14px;
   }
 }
+
+/* ---- Solo & Settings Transitions, Compact Result Card & Post-Game Bar ---- */
+@keyframes solo-board-expand {
+  0% {
+    opacity: 0;
+    clip-path: circle(0% at 50% 50%);
+    transform: scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    clip-path: circle(78% at 50% 50%);
+    transform: scale(1.005);
+  }
+  100% {
+    opacity: 1;
+    clip-path: circle(150% at 50% 50%);
+    transform: scale(1);
+  }
+}
+
+@keyframes solo-board-exit {
+  0% {
+    opacity: 1;
+    clip-path: circle(140% at 50% 50%);
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    clip-path: circle(12% at 50% 50%);
+    transform: scale(0.94);
+  }
+}
+
+@keyframes solo-chrome-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes solo-result-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes solo-result-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+}
+
+@keyframes settings-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes settings-exit {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes postgame-bar-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 16px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.solo-board-enter {
+  animation: solo-board-expand 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.solo-board-exit {
+  animation: solo-board-exit 190ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+
+@keyframes solo-pill-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.solo-chrome-enter {
+  animation: solo-chrome-in 240ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.solo-pill-enter {
+  animation: solo-pill-in 240ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.solo-chrome-exit {
+  opacity: 0;
+  transition: opacity 150ms ease;
+  pointer-events: none;
+}
+
+.settings-enter {
+  animation: settings-enter 210ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.settings-exit {
+  animation: settings-exit 155ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+
+.solo-result-card {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+
+.solo-result-card.result-animate {
+  animation: solo-result-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.solo-result-card.is-dismissing {
+  animation: solo-result-out 165ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+
+.solo-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.solo-dismiss-btn {
+  min-width: 28px;
+  padding: 3px 7px;
+  line-height: 1;
+}
+
+.solo-result-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.solo-metric-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.solo-metric-chip strong {
+  color: var(--text);
+}
+
+.solo-metric-chip.is-penalty strong {
+  color: var(--loss-text);
+}
+
+.solo-result-actions {
+  margin-top: 10px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.solo-seed-readout {
+  font-size: 10.5px;
+}
+
+.app-shell.in-match .board-controls-bar.is-hidden-postgame {
+  display: none;
+}
+
+.solo-postgame-bar[hidden] {
+  display: none;
+}
+
+.solo-postgame-bar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  max-width: calc(100vw - 24px);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.solo-postgame-bar.is-visible {
+  animation: postgame-bar-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.solo-postgame-presets,
+.solo-postgame-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.solo-postgame-chip {
+  padding: 4px 9px;
+  font-size: 11px;
+}

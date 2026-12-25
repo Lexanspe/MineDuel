@@ -97,6 +97,7 @@ let lastModalKey = '';
 let confirmModal: 'leave_match' | 'leave_queue' | null = null;
 let errorExitTimer: ReturnType<typeof setTimeout> | null = null;
 let modalExitTimer: ReturnType<typeof setTimeout> | null = null;
+let settingsExitTimer: ReturnType<typeof setTimeout> | null = null;
 let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
 let uiTheme: UiTheme = loadUiTheme();
@@ -406,7 +407,9 @@ const render = (): void => {
     }
     mainSlot.innerHTML = settingsView.render(snap);
     settingsView.bind(mainSlot);
-    if (viewChanged) triggerMainEnter();
+    if (viewChanged && enableAnimations) {
+      mainSlot.querySelector('#settings-root')?.classList.add('settings-enter');
+    }
     return;
   }
 
@@ -538,7 +541,15 @@ const openReplay = (replayId: string): void => {
   void replayView.load(replayId);
 };
 
+const cancelSettingsExit = (): void => {
+  if (settingsExitTimer !== null) {
+    clearTimeout(settingsExitTimer);
+    settingsExitTimer = null;
+  }
+};
+
 const openSolo = (pushUrl = true): void => {
+  cancelSettingsExit();
   const snap = client.getSnapshot();
   if (snap.match && snap.match.matchEnded === null) {
     confirmModal = 'leave_match';
@@ -560,7 +571,7 @@ const openSolo = (pushUrl = true): void => {
   soloView.openMenu();
 };
 
-const closeSettings = (restoreUrl = true): void => {
+const finishCloseSettings = (restoreUrl: boolean): void => {
   viewingSettings = false;
   if (restoreUrl) {
     const snap = client.getSnapshot();
@@ -573,11 +584,27 @@ const closeSettings = (restoreUrl = true): void => {
   render();
 };
 
+const closeSettings = (restoreUrl = true): void => {
+  if (settingsExitTimer !== null) return;
+  const settingsRoot = mainSlot.querySelector('#settings-root');
+  if (!enableAnimations || lastRenderedView !== 'settings' || !settingsRoot) {
+    finishCloseSettings(restoreUrl);
+    return;
+  }
+  settingsRoot.classList.remove('settings-enter');
+  settingsRoot.classList.add('settings-exit');
+  settingsExitTimer = setTimeout(() => {
+    settingsExitTimer = null;
+    finishCloseSettings(restoreUrl);
+  }, 155);
+};
+
 const openSettings = (pushUrl = true): void => {
   if (viewingSettings) {
     closeSettings(true);
     return;
   }
+  cancelSettingsExit();
   const snap = client.getSnapshot();
   viewingSettings = true;
   confirmModal = null;
@@ -595,6 +622,7 @@ const openSettings = (pushUrl = true): void => {
 };
 
 const openProfile = (username?: string, pushUrl = true): void => {
+  cancelSettingsExit();
   const snap = client.getSnapshot();
   // Never interrupt a live active match when clicking profile links.
   if (snap.match && snap.match.matchEnded === null) {
@@ -631,6 +659,7 @@ const openProfile = (username?: string, pushUrl = true): void => {
 };
 
 window.addEventListener('popstate', () => {
+  cancelSettingsExit();
   if (window.location.pathname === '/settings' || window.location.pathname === '/settings/') {
     openSettings(false);
     return;
@@ -652,6 +681,7 @@ window.addEventListener('popstate', () => {
 });
 
 const goHome = (): void => {
+  cancelSettingsExit();
   const snap = client.getSnapshot();
   const decision = decideBrandNavigation({
     viewingReplay,
@@ -691,6 +721,7 @@ const goHome = (): void => {
 };
 
 const handleLogout = (): void => {
+  cancelSettingsExit();
   if (settingsSyncTimer) {
     clearTimeout(settingsSyncTimer);
     settingsSyncTimer = null;

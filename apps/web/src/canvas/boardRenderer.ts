@@ -32,6 +32,7 @@ export const CLEAN_REVEALED_BG = '#22211e';
 export const CLEAN_FLAGGED_BG = '#54514b';
 export const CLEAN_ISLAND_FRAME = '#1a1917';
 export const CLEAN_EDGE_TICK = '#4a4741';
+export const CLEAN_REVEALED_DIVIDER = '#363532';
 export const CLEAN_REVEALED_CONTOUR = CLEAN_ISLAND_FRAME;
 export const CLEAN_FLAGGED_CONTOUR = CLEAN_ISLAND_FRAME;
 
@@ -288,6 +289,7 @@ export class BoardRenderer {
   private touchStartCell: Point | null = null;
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
   private wheelRenderTimer: ReturnType<typeof setTimeout> | null = null;
+  private cameraAnimRafId: number | null = null;
   private middlePanning = false;
   private middlePanLastX = 0;
   private middlePanLastY = 0;
@@ -399,6 +401,7 @@ export class BoardRenderer {
   }
 
   setZoom(nextZoom: number, options?: { center?: boolean }): void {
+    this.cancelCameraAnimation();
     const prevZoom = this.camera.zoom;
     const bounds = this.getBounds();
     if (options?.center) {
@@ -419,6 +422,63 @@ export class BoardRenderer {
         this.render(this.lastData);
       }
     }
+  }
+
+  private cancelCameraAnimation(): void {
+    if (this.cameraAnimRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.cameraAnimRafId);
+      this.cameraAnimRafId = null;
+    }
+  }
+
+  animateToCenter(targetZoom = 1, durationMs = 280): void {
+    if (!this.interactive || !this.lastData) return;
+    this.cancelCameraAnimation();
+    const bounds = this.getBounds();
+    const target = centerCamera(targetZoom, bounds);
+    const start = { ...this.camera };
+    const unchanged =
+      Math.abs(start.zoom - target.zoom) < 0.001 &&
+      Math.abs(start.panX - target.panX) < 0.5 &&
+      Math.abs(start.panY - target.panY) < 0.5;
+    if (unchanged) return;
+
+    if (
+      !this.anim.isEnabled() ||
+      durationMs <= 0 ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      this.camera = target;
+      this.applyCameraTransform();
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+      if (this.lastData) this.render(this.lastData);
+      return;
+    }
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+      const eased = this.easeOutCubicLocal(t);
+      this.camera = {
+        zoom: start.zoom + (target.zoom - start.zoom) * eased,
+        panX: start.panX + (target.panX - start.panX) * eased,
+        panY: start.panY + (target.panY - start.panY) * eased,
+      };
+      this.applyCameraTransform();
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+      if (t >= 1) {
+        this.cameraAnimRafId = null;
+        this.camera = target;
+        this.applyCameraTransform();
+        this.callbacks.onZoomChange?.(this.camera.zoom);
+        if (this.lastData && !this.touch.isMultiTouchGesture()) {
+          this.render(this.lastData);
+        }
+        return;
+      }
+      this.cameraAnimRafId = requestAnimationFrame(step);
+    };
+    this.cameraAnimRafId = requestAnimationFrame(step);
   }
 
   private onSafariGesture: EventListener = (ev) => {
@@ -444,6 +504,7 @@ export class BoardRenderer {
     if (this.desktopCameraControls) {
       if (!this.lastData || ev.deltaY === 0) return;
       ev.preventDefault();
+      this.cancelCameraAnimation();
       const prevZoom = this.camera.zoom;
       const rect = this.viewportEl.getBoundingClientRect();
       const focalX = ev.clientX - rect.left;
@@ -465,6 +526,7 @@ export class BoardRenderer {
     }
     if (this.camera.zoom <= 1.001 && !this.boardOverflowsViewport()) return;
     ev.preventDefault();
+    this.cancelCameraAnimation();
     this.camera = panCamera(this.camera, -ev.deltaX, -ev.deltaY, this.getBounds());
     this.applyCameraTransform();
   };
@@ -472,6 +534,7 @@ export class BoardRenderer {
   private onViewportMouseDown = (ev: MouseEvent): void => {
     if (ev.button !== 1 || !this.lastData) return;
     ev.preventDefault();
+    this.cancelCameraAnimation();
     this.middlePanning = true;
     this.middlePanLastX = ev.clientX;
     this.middlePanLastY = ev.clientY;
@@ -564,6 +627,7 @@ export class BoardRenderer {
   destroy(): void {
     this.clearLongPressTimer();
     this.clearWheelRenderTimer();
+    this.cancelCameraAnimation();
     this.stopMiddlePan();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -604,10 +668,12 @@ export class BoardRenderer {
 
   private executeAction(action: BoardAction, x: number, y: number): void {
     if (action === 'reveal') {
+      this.anim.setNextRevealOrigin({ x, y });
       this.callbacks.onReveal?.(x, y);
     } else if (action === 'flag') {
       this.callbacks.onFlag?.(x, y);
     } else if (action === 'chord') {
+      this.anim.setNextRevealOrigin({ x, y });
       this.callbacks.onChord?.(x, y);
     }
   }
@@ -773,6 +839,7 @@ export class BoardRenderer {
 
   private onTouchStart = (ev: TouchEvent): void => {
     this.lastTouchAtMs = performance.now();
+    this.cancelCameraAnimation();
     if (!this.lastData) {
       this.clearLongPressTimer();
       return;
@@ -792,12 +859,34 @@ export class BoardRenderer {
       if (this.touch.isMultiTouchGesture()) {
         this.touchStartCell = null;
       }
+      if (this.chordPreviewCenter !== null) {
+        this.chordPreviewCenter = null;
+        this.render(this.lastData);
+      }
       return;
     }
 
     const pt = this.pointFromClient(res.tapCandidate.clientX, res.tapCandidate.clientY);
     this.touchStartCell = pt;
-    if (!pt) return;
+    if (!pt) {
+      if (this.chordPreviewCenter !== null) {
+        this.chordPreviewCenter = null;
+        this.render(this.lastData);
+      }
+      return;
+    }
+
+    const downIdx = pt.y * this.lastData.width + pt.x;
+    const downCell = this.lastData.cells[downIdx] ?? 'hidden';
+    const downVal = this.lastData.values[downIdx] ?? 0;
+    const leftChordDown = this.callbacks.isLeftClickChordEnabled?.() ?? true;
+    if (leftChordDown && downCell === 'revealed' && downVal > 0) {
+      this.chordPreviewCenter = pt;
+      this.render(this.lastData);
+    } else if (this.chordPreviewCenter !== null) {
+      this.chordPreviewCenter = null;
+      this.render(this.lastData);
+    }
 
     this.longPressTimer = setTimeout(() => {
       this.longPressTimer = null;
@@ -819,6 +908,7 @@ export class BoardRenderer {
       this.touch.markLongPressFired();
 
       if (action !== 'none') {
+        this.chordPreviewCenter = null;
         this.executeAction(action, cellPt.x, cellPt.y);
         try {
           navigator.vibrate?.(10);
@@ -842,18 +932,30 @@ export class BoardRenderer {
     );
     if (res.preventDefault) ev.preventDefault();
     if (res.cancelLongPress) this.clearLongPressTimer();
+    const clearedChord =
+      this.chordPreviewCenter !== null &&
+      (res.cancelLongPress || res.cameraChanged || this.touch.isMultiTouchGesture());
+    if (clearedChord) {
+      this.chordPreviewCenter = null;
+    }
     if (res.cameraChanged) {
+      this.cancelCameraAnimation();
       this.camera = res.camera;
       this.applyCameraTransform();
     }
     if (res.zoomChanged) {
       this.callbacks.onZoomChange?.(this.camera.zoom);
     }
+    if (clearedChord && this.lastData) {
+      this.render(this.lastData);
+    }
   };
 
   private handleTouchEndOrCancel(ev: TouchEvent, isCancel: boolean): void {
     this.lastTouchAtMs = performance.now();
     const cellPt = this.touchStartCell;
+    const hadChordPreview = this.chordPreviewCenter !== null;
+    this.chordPreviewCenter = null;
     const res = this.touch.onTouchEndOrCancel(
       this.toTouchSamples(ev.touches),
       this.toTouchSamples(ev.changedTouches),
@@ -876,7 +978,7 @@ export class BoardRenderer {
       this.executeAction(action, cellPt.x, cellPt.y);
     }
 
-    if (res.needsPostPinchRender && this.lastData) {
+    if ((res.needsPostPinchRender || hadChordPreview) && this.lastData) {
       this.render(this.lastData);
     }
   }
@@ -1033,23 +1135,45 @@ export class BoardRenderer {
           const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
 
         if (state === 'revealed') {
-          ctx.fillStyle = palette.classicRevealedBg;
-          ctx.fillRect(px, py, s, s);
-          ctx.strokeStyle = palette.classicRevealedStroke;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
+          if (cellAnim && cellAnim.type === 'reveal' && cellAnim.waiting) {
+            ctx.fillStyle = palette.classicHiddenBg;
+            ctx.fillRect(px, py, s, s);
+            ctx.fillStyle = palette.classicBevelLight;
+            ctx.fillRect(px, py, s, 1);
+            ctx.fillRect(px, py, 1, s);
+            ctx.fillStyle = palette.classicBevelDark;
+            ctx.fillRect(px, py + s - 1, s, 1);
+            ctx.fillRect(px + s - 1, py, 1, s);
+            continue;
+          }
 
-          // Subtle reveal tint fade (100ms)
           if (cellAnim && cellAnim.type === 'reveal') {
+            ctx.fillStyle = palette.classicHiddenBg;
+            ctx.fillRect(px, py, s, s);
+            const tileScale = 0.42 + 0.58 * cellAnim.progress;
+            const tileSize = s * tileScale;
+            const tx = px + (s - tileSize) / 2;
+            const ty = py + (s - tileSize) / 2;
+            ctx.fillStyle = palette.classicRevealedBg;
+            ctx.fillRect(tx, ty, tileSize, tileSize);
+            ctx.strokeStyle = palette.classicRevealedStroke;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(tx + 0.5, ty + 0.5, Math.max(0, tileSize - 1), Math.max(0, tileSize - 1));
             ctx.fillStyle = `rgba(129, 182, 76, ${(0.14 * (1 - cellAnim.progress)).toFixed(3)})`;
-            ctx.fillRect(px + 1, py + 1, s - 2, s - 2);
+            ctx.fillRect(tx + 1, ty + 1, Math.max(0, tileSize - 2), Math.max(0, tileSize - 2));
+          } else {
+            ctx.fillStyle = palette.classicRevealedBg;
+            ctx.fillRect(px, py, s, s);
+            ctx.strokeStyle = palette.classicRevealedStroke;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
           }
 
           const v = data.values[idx] ?? 0;
           if (v > 0) {
             ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
             if (cellAnim && cellAnim.type === 'reveal') {
-              const scale = 0.84 + 0.16 * cellAnim.progress;
+              const scale = 0.78 + 0.22 * cellAnim.progress;
               ctx.save();
               ctx.globalAlpha = 0.35 + 0.65 * cellAnim.progress;
               ctx.translate(px + s / 2, py + s / 2 + 0.5);
@@ -1383,13 +1507,10 @@ export class BoardRenderer {
     targetState: PublicCellState;
     fillColor: string;
     frameColor: string;
-    edgeTickColor: string;
     s: number;
     frameW: number;
     rOuter: number;
-    rInnerConvex: number;
     rConcaveOuter: number;
-    rInnerConcave: number;
   }): void {
     const {
       ctx,
@@ -1397,74 +1518,40 @@ export class BoardRenderer {
       targetState,
       fillColor,
       frameColor,
-      edgeTickColor,
       s,
       frameW,
       rOuter,
-      rInnerConvex,
       rConcaveOuter,
-      rInnerConcave,
     } = args;
 
-    // Step A: Thick dark outer frame with smooth convex corners, concave corners, and diagonal fillets.
     const outerLoops = traceIslandLoops(data.cells, data.width, data.height, targetState, 'merge');
     if (outerLoops.length === 0) return;
     const outerPixelLoops = outerLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
+
+    // Step A: Solid outer frame fill so the outer AA perimeter is pure frame color.
     this.traceRoundedPolygonPath(ctx, outerPixelLoops, rOuter, rConcaveOuter);
     ctx.fillStyle = frameColor;
     ctx.fill('evenodd');
 
-    // Step B: Concentric inner island fill with zero interior seams.
+    // Step B: Slightly overlapping inner island fill (underlaps the frame stroke with zero corner gaps).
+    const innerInset = Math.max(0.75, frameW - 0.65);
+    const rInnerConvex = Math.max(0.5, rOuter - innerInset);
+    const rInnerConcave = rConcaveOuter + innerInset;
     const innerLoops = traceIslandLoops(data.cells, data.width, data.height, targetState, 'split');
-    const innerPixelLoops = innerLoops.map((loop) => insetIslandLoop(loop, s, frameW));
+    const innerPixelLoops = innerLoops.map((loop) => insetIslandLoop(loop, s, innerInset));
     this.traceRoundedPolygonPath(ctx, innerPixelLoops, rInnerConvex, rInnerConcave);
     ctx.fillStyle = fillColor;
     ctx.fill('evenodd');
 
-    // Step C: Subtle centered rounded highlight ticks on exposed outer cardinal frame edges.
-    const midOffset = frameW * 0.5;
-    const tickMargin = Math.min(s * 0.34, Math.max(rOuter + 0.5, s * 0.30));
-    const tickW = Math.max(1, Math.min(1.5, frameW * 0.36));
-    const isTarget = (x: number, y: number): boolean => {
-      if (x < 0 || y < 0 || x >= data.width || y >= data.height) return false;
-      return (data.cells[y * data.width + x] ?? 'hidden') === targetState;
-    };
-
-    ctx.beginPath();
-    let hasTicks = false;
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
-        if (!isTarget(x, y)) continue;
-        const px = x * s;
-        const py = y * s;
-        if (!isTarget(x, y - 1)) {
-          ctx.moveTo(px + tickMargin, py + midOffset);
-          ctx.lineTo(px + s - tickMargin, py + midOffset);
-          hasTicks = true;
-        }
-        if (!isTarget(x, y + 1)) {
-          ctx.moveTo(px + tickMargin, py + s - midOffset);
-          ctx.lineTo(px + s - tickMargin, py + s - midOffset);
-          hasTicks = true;
-        }
-        if (!isTarget(x - 1, y)) {
-          ctx.moveTo(px + midOffset, py + tickMargin);
-          ctx.lineTo(px + midOffset, py + s - tickMargin);
-          hasTicks = true;
-        }
-        if (!isTarget(x + 1, y)) {
-          ctx.moveTo(px + s - midOffset, py + tickMargin);
-          ctx.lineTo(px + s - midOffset, py + s - tickMargin);
-          hasTicks = true;
-        }
-      }
-    }
-    if (hasTicks) {
-      ctx.strokeStyle = edgeTickColor;
-      ctx.lineWidth = tickW;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
+    // Step C: Clipped inner frame stroke over the seam eliminates any curved-corner gap or bleed.
+    ctx.save();
+    this.traceRoundedPolygonPath(ctx, outerPixelLoops, rOuter, rConcaveOuter);
+    ctx.clip('evenodd');
+    ctx.strokeStyle = frameColor;
+    ctx.lineWidth = frameW * 2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
   }
 
   private renderCleanBoard(args: {
@@ -1483,18 +1570,28 @@ export class BoardRenderer {
   }): void {
     const { ctx, data, palette, s, cssW, cssH, enabled, nowMs, cp, mineSet, finish } = args;
     const radius = Math.max(3, Math.min(6, s * 0.22));
-    const frameW = Math.max(1.8, Math.min(3.5, s * 0.11));
+    const frameW = Math.max(1.5, Math.min(2.6, s * 0.085));
     const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
     const rInnerConvex = Math.max(1.4, rOuter - frameW);
     const rConcaveOuter = Math.max(2.6, Math.min(6.0, s * 0.19));
-    const rInnerConcave = rConcaveOuter + frameW;
 
-    // Layer 1: Single solid flat no-grid unrevealed slab matching corner outer radius.
-    ctx.fillStyle = palette.cleanHiddenBg;
+    ctx.save();
     this.drawRoundedRectPath(ctx, 0, 0, cssW, cssH, rOuter);
+    ctx.clip();
+
+    // Layer 1: Inset unrevealed backing slab prevents any hidden-color bleed around revealed/flagged outer corners.
+    ctx.fillStyle = palette.cleanHiddenBg;
+    this.drawRoundedRectPath(
+      ctx,
+      0.75,
+      0.75,
+      Math.max(0, cssW - 1.5),
+      Math.max(0, cssH - 1.5),
+      Math.max(0, rOuter - 0.75),
+    );
     ctx.fill();
 
-    // Subtle desktop hover / chord preview highlights and unflag/mine overlays on hidden cells.
+    // Full-edge fills for hidden cells plus hover / chord preview highlights and unflag/mine overlays.
     for (let y = 0; y < data.height; y++) {
       for (let x = 0; x < data.width; x++) {
         const idx = y * data.width + x;
@@ -1502,6 +1599,8 @@ export class BoardRenderer {
         if (state !== 'hidden') continue;
         const px = x * s;
         const py = y * s;
+        ctx.fillStyle = palette.cleanHiddenBg;
+        ctx.fillRect(px, py, s, s);
         const inChordPreview = cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1;
         const isHovered = enabled && this.hoverCell?.x === x && this.hoverCell?.y === y;
 
@@ -1523,20 +1622,10 @@ export class BoardRenderer {
           ctx.globalAlpha = alpha;
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(tileScale, tileScale);
-          ctx.fillStyle = palette.cleanIslandFrame;
+          ctx.fillStyle = palette.cleanFlaggedBg;
           this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
           ctx.fill();
-          ctx.fillStyle = palette.cleanFlaggedBg;
-          this.drawRoundedRectPath(
-            ctx,
-            -s / 2 + frameW,
-            -s / 2 + frameW,
-            s - frameW * 2,
-            s - frameW * 2,
-            rInnerConvex,
-          );
-          ctx.fill();
-          this.drawFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagPole);
+          this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
           ctx.restore();
         }
 
@@ -1561,21 +1650,46 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2: Merged dark revealed islands with dark outer frame, concave/convex fillets, and edge ticks.
+    // Layer 2: Merged revealed islands with gap-free overlapping frame and concave/convex fillets.
     this.drawCleanIsland({
       ctx,
       data,
       targetState: 'revealed',
       fillColor: palette.cleanRevealedBg,
       frameColor: palette.cleanIslandFrame,
-      edgeTickColor: palette.cleanEdgeTick,
       s,
       frameW,
       rOuter,
-      rInnerConvex,
       rConcaveOuter,
-      rInnerConcave,
     });
+
+    // Subtle, short, low-contrast centered tick marks strictly between adjacent revealed cells.
+    const tickInset = s * 0.36;
+    ctx.beginPath();
+    let hasDividers = false;
+    for (let y = 0; y < data.height; y++) {
+      for (let x = 0; x < data.width; x++) {
+        if ((data.cells[y * data.width + x] ?? 'hidden') !== 'revealed') continue;
+        const px = x * s;
+        const py = y * s;
+        if (x + 1 < data.width && (data.cells[y * data.width + (x + 1)] ?? 'hidden') === 'revealed') {
+          ctx.moveTo(px + s, py + tickInset);
+          ctx.lineTo(px + s, py + s - tickInset);
+          hasDividers = true;
+        }
+        if (y + 1 < data.height && (data.cells[(y + 1) * data.width + x] ?? 'hidden') === 'revealed') {
+          ctx.moveTo(px + tickInset, py + s);
+          ctx.lineTo(px + s - tickInset, py + s);
+          hasDividers = true;
+        }
+      }
+    }
+    if (hasDividers) {
+      ctx.strokeStyle = palette.cleanRevealedDivider;
+      ctx.lineWidth = Math.max(1, Math.min(1.25, s * 0.038));
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
 
     // Reveal pop-in transitions and crisp centered digits.
     for (let y = 0; y < data.height; y++) {
@@ -1640,23 +1754,16 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 3: Merged contrasting flagged islands with dark outer frame, concave/convex fillets, and edge ticks.
-    this.drawCleanIsland({
-      ctx,
-      data,
-      targetState: 'flagged',
-      fillColor: palette.cleanFlaggedBg,
-      frameColor: palette.cleanIslandFrame,
-      edgeTickColor: palette.cleanEdgeTick,
-      s,
-      frameW,
-      rOuter,
-      rInnerConvex,
-      rConcaveOuter,
-      rInnerConcave,
-    });
+    // Layer 3: Completely flat, borderless, tickless flagged islands.
+    const flagLoops = traceIslandLoops(data.cells, data.width, data.height, 'flagged', 'merge');
+    if (flagLoops.length > 0) {
+      const flagPixelLoops = flagLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
+      this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
+      ctx.fillStyle = palette.cleanFlaggedBg;
+      ctx.fill('evenodd');
+    }
 
-    // Flag glyphs, pop-in merge transitions, and post-round wrong-flag markers.
+    // Single-color flat flag silhouettes, pop-in transitions, and post-round wrong-flag markers.
     for (let y = 0; y < data.height; y++) {
       for (let x = 0; x < data.width; x++) {
         const idx = y * data.width + x;
@@ -1691,18 +1798,8 @@ export class BoardRenderer {
             ctx.globalAlpha = tileOverlayAlpha;
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(tileScale, tileScale);
-            ctx.fillStyle = palette.cleanIslandFrame;
-            this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
-            ctx.fill();
             ctx.fillStyle = palette.cleanFlaggedBg;
-            this.drawRoundedRectPath(
-              ctx,
-              -s / 2 + frameW,
-              -s / 2 + frameW,
-              s - frameW * 2,
-              s - frameW * 2,
-              rInnerConvex,
-            );
+            this.drawRoundedRectPath(ctx, -s / 2, -s / 2, s, s, rOuter);
             ctx.fill();
             ctx.restore();
           }
@@ -1710,10 +1807,10 @@ export class BoardRenderer {
           ctx.save();
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(flagScale, flagScale);
-          this.drawFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagPole);
+          this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
           ctx.restore();
         } else {
-          this.drawFlag(ctx, px, py, s, palette.cleanFlagPole);
+          this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
         }
 
         if (mineSet && !mineSet.has(idx)) {
@@ -1791,6 +1888,35 @@ export class BoardRenderer {
         }
       }
     }
+    ctx.restore();
+  }
+
+  private drawCleanFlag(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    s: number,
+    color: string,
+  ): void {
+    const cx = px + s * 0.42;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1.5, s * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(cx, py + s * 0.24);
+    ctx.lineTo(cx, py + s * 0.76);
+    ctx.moveTo(px + s * 0.30, py + s * 0.76);
+    ctx.lineTo(px + s * 0.62, py + s * 0.76);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, py + s * 0.23);
+    ctx.lineTo(px + s * 0.76, py + s * 0.38);
+    ctx.lineTo(cx, py + s * 0.53);
+    ctx.closePath();
+    ctx.fill();
   }
 
   private drawFlag(

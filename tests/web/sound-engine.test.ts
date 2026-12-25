@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { SOUND_PRESETS } from '../../apps/web/src/audio/presets';
-import { EVENT_COOLDOWN_MS, SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import {
+  EVENT_COOLDOWN_MS,
+  SFX_OUTPUT_BOOST,
+  SoundEngine,
+} from '../../apps/web/src/audio/soundEngine';
 import type { ActiveSoundPresetId, SoundEventRecipe } from '../../apps/web/src/audio/types';
 import { SoloGameSession } from '../../apps/web/src/solo/soloEngine';
 
@@ -26,6 +30,15 @@ function createMockAudioContext() {
     exponentialRampToValueAtTime: () => {},
   });
 
+  const gainNodes: Array<{ gain: { value: number; setValueAtTime: (v: number) => void } }> = [];
+  const compressors: Array<{
+    threshold: { value: number };
+    knee: { value: number };
+    ratio: { value: number };
+    attack: { value: number };
+    release: { value: number };
+  }> = [];
+
   let state: AudioContextState = 'suspended';
   const ctx = {
     sampleRate: 44100,
@@ -45,29 +58,37 @@ function createMockAudioContext() {
       connect: () => {},
       disconnect: () => {},
     }),
-    createDynamicsCompressor: () => ({
-      threshold: noopParam(),
-      knee: noopParam(),
-      ratio: noopParam(),
-      attack: noopParam(),
-      release: noopParam(),
-      connect: () => {},
-      disconnect: () => {},
-    }),
+    createDynamicsCompressor: () => {
+      const node = {
+        threshold: noopParam(),
+        knee: noopParam(),
+        ratio: noopParam(),
+        attack: noopParam(),
+        release: noopParam(),
+        connect: () => {},
+        disconnect: () => {},
+      };
+      compressors.push(node);
+      return node;
+    },
     createGain: () => {
       const gainParam = {
         value: 0,
-        setValueAtTime: () => {},
+        setValueAtTime: (val: number) => {
+          gainParam.value = val;
+        },
         linearRampToValueAtTime: (val: number) => {
           startedOscGains.push(val);
         },
         exponentialRampToValueAtTime: () => {},
       };
-      return {
+      const node = {
         gain: gainParam,
         connect: () => {},
         disconnect: () => {},
       };
+      gainNodes.push(node);
+      return node;
     },
     createOscillator: () => {
       oscCount++;
@@ -119,6 +140,8 @@ function createMockAudioContext() {
     },
     startedOscFreqs,
     startedOscGains,
+    gainNodes,
+    compressors,
   };
 }
 
@@ -224,6 +247,33 @@ describe('SoundEngine runtime behavior', () => {
     engine.setVolume(0);
     fakeNow += 100;
     expect(engine.play('chord')).toBe(false);
+  });
+
+  it('applies boosted pre-gain into soft-limiter DynamicsCompressorNode and scales volume cleanly 0..1', () => {
+    const mock = createMockAudioContext();
+    const engine = new SoundEngine({
+      preset: 'mat_tok',
+      volume: 0.75,
+      contextFactory: () => mock.ctx,
+    });
+
+    expect(engine.unlock()).toBe(true);
+    expect(SFX_OUTPUT_BOOST).toBeGreaterThanOrEqual(2.5);
+    expect(mock.compressors).toHaveLength(1);
+    expect(mock.compressors[0]!.ratio.value).toBeGreaterThanOrEqual(8);
+    expect(mock.compressors[0]!.threshold.value).toBeGreaterThanOrEqual(-10);
+
+    // First gain node is preGain (boosted), second is masterGain (linear 0..1 user volume).
+    expect(mock.gainNodes[0]!.gain.value).toBeCloseTo(SOUND_PRESETS.mat_tok.masterGain * SFX_OUTPUT_BOOST, 4);
+    expect(mock.gainNodes[1]!.gain.value).toBeCloseTo(0.75, 4);
+
+    engine.setVolume(1);
+    expect(mock.gainNodes[1]!.gain.value).toBeCloseTo(1, 4);
+    engine.setVolume(0);
+    expect(mock.gainNodes[1]!.gain.value).toBeCloseTo(0, 4);
+    engine.setPreset('off');
+    expect(mock.gainNodes[0]!.gain.value).toBe(0);
+    expect(mock.gainNodes[1]!.gain.value).toBe(0);
   });
 
   it('handles unsupported browsers without throwing', () => {
