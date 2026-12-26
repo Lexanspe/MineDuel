@@ -5346,6 +5346,8 @@ select {
 }
 
 .online-indicator {
+  position: relative;
+  z-index: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5671,36 +5673,49 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes online-queue-dot-breathe {
-  0%,
+@keyframes online-queue-wave {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  16% {
+    opacity: 0.85;
+  }
   100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.3;
-    transform: scale(0.86);
+    transform: scale(1.2, 1.5);
+    opacity: 0;
   }
 }
 
-@keyframes online-queue-text-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.72;
-  }
+.online-indicator.is-queued-pulse::before,
+.play-online-indicator.is-queued-pulse::before,
+.online-indicator.is-queued-pulse::after,
+.play-online-indicator.is-queued-pulse::after {
+  content: '';
+  position: absolute;
+  inset: -4px -7px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: -1;
 }
 
-.online-indicator.is-queued-pulse .online-indicator-dot,
-.play-online-indicator.is-queued-pulse .online-indicator-dot {
-  animation: online-queue-dot-breathe 2.6s ease-in-out infinite;
+.online-indicator.is-queued-pulse::before,
+.play-online-indicator.is-queued-pulse::before {
+  background: rgba(129, 182, 76, 0.08);
+  border: 1px solid rgba(129, 182, 76, 0.22);
 }
 
-.online-indicator.is-queued-pulse .online-indicator-text,
-.play-online-indicator.is-queued-pulse {
-  animation: online-queue-text-breathe 2.6s ease-in-out infinite;
+.online-indicator.is-queued-pulse::after,
+.play-online-indicator.is-queued-pulse::after {
+  background: radial-gradient(
+    circle,
+    rgba(129, 182, 76, 0.24) 0%,
+    rgba(129, 182, 76, 0.08) 60%,
+    transparent 100%
+  );
+  border: 1px solid rgba(129, 182, 76, 0.34);
+  transform-origin: center;
+  animation: online-queue-wave 2.3s ease-out infinite;
 }
 
 @keyframes queue-count-roll-up {
@@ -5734,10 +5749,11 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .online-indicator.is-queued-pulse .online-indicator-dot,
-  .play-online-indicator.is-queued-pulse .online-indicator-dot,
-  .online-indicator.is-queued-pulse .online-indicator-text,
-  .play-online-indicator.is-queued-pulse,
+  .online-indicator.is-queued-pulse::after,
+  .play-online-indicator.is-queued-pulse::after {
+    animation: none;
+    opacity: 0;
+  }
   .queue-count-up,
   .queue-count-down {
     animation: none;
@@ -6988,6 +7004,8 @@ select {
 }
 
 .play-online-indicator {
+  position: relative;
+  z-index: 0;
   display: none;
   align-items: center;
   gap: 5px;
