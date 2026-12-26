@@ -153,6 +153,19 @@ function curvesEqual(a: SoloAnimationCurveConfig, b: SoloAnimationCurveConfig): 
   );
 }
 
+function formatCameraCurveReadout(curve: SoloAnimationCurveConfig): string {
+  const k = Math.max(1, Math.min(8, Math.round(curve.aggressiveness * 10) / 10));
+  const peakPct = Math.max(0, Math.min(100, Math.round(curve.peakPositionPct)));
+  const durMs = Math.max(250, Math.min(3000, Math.round(curve.durationMs / 10) * 10));
+  return `k=${k.toFixed(1)} · peak ${peakPct}% · ${durMs}ms`;
+}
+
+function getCameraDebugHint(debugModeOn: boolean): string {
+  return debugModeOn
+    ? 'Curve tuning tools are available in the Debug section below.'
+    : 'Enable Debug Mode below to tune Solo camera curves.';
+}
+
 /**
  * Pure, flat SVG speed-graph (bell-shaped velocity curve + cumulative progress curve)
  * reflecting the exact shared Solo animation curve math.
@@ -454,7 +467,7 @@ export class SettingsViewController {
             ${showBackBtn ? `<button type="button" class="btn btn-sm" id="btn-settings-back-lobby">${escapeHtml(backLabel)}</button>` : ''}
             <div>
               <h1 class="settings-title">Settings</h1>
-              <div class="muted settings-subtitle">Board appearance, gameplay controls, audio, and account.</div>
+              <div class="muted settings-subtitle">Appearance, gameplay controls, camera, audio, and account.</div>
             </div>
           </div>
         </div>
@@ -467,303 +480,354 @@ export class SettingsViewController {
           </div>
         </div>
 
-        <section class="play-card settings-tab-panel" data-settings-panel="board" role="tabpanel" aria-labelledby="tab-settings-board"${this.activeTab === 'board' ? '' : ' hidden'}>
-          <div class="play-card-head">
-            <h2 class="play-card-title" id="settings-visual-heading">Board Style &amp; Colors</h2>
-            <span class="settings-scope-tag">Device</span>
-          </div>
-
-          <div class="settings-group">
-            <div class="settings-group-label">Board Style</div>
-            <div class="seg-control" role="group" aria-label="Board style">
-              <button
-                type="button"
-                class="seg-btn settings-theme-btn${uiTheme === 'classic' ? ' is-active' : ''}"
-                id="btn-settings-theme-classic"
-                data-settings-theme="classic"
-                aria-pressed="${uiTheme === 'classic' ? 'true' : 'false'}"
-              >Classic (Default)</button>
-              <button
-                type="button"
-                class="seg-btn settings-theme-btn${uiTheme === 'clean' ? ' is-active' : ''}"
-                id="btn-settings-theme-clean"
-                data-settings-theme="clean"
-                aria-pressed="${uiTheme === 'clean' ? 'true' : 'false'}"
-              >Clean</button>
+        <div class="settings-tab-panel settings-board-sections stack" data-settings-panel="board" role="tabpanel" aria-labelledby="tab-settings-board"${this.activeTab === 'board' ? '' : ' hidden'}>
+          <section class="play-card settings-section" id="settings-section-appearance" data-settings-section="appearance">
+            <div class="play-card-head">
+              <h2 class="play-card-title" id="settings-visual-heading">Appearance</h2>
+              <span class="settings-scope-tag">Device</span>
             </div>
-            <p class="muted settings-helper" id="settings-theme-desc">${escapeHtml(this.getThemeDescription(uiTheme))}</p>
-          </div>
 
-          <div class="settings-group settings-divider-top">
-            <div class="settings-group-label">Board Colors</div>
-            <div class="settings-colors-layout">
-              <div class="settings-preview-box">
-                <canvas id="settings-board-preview" width="144" height="144" aria-label="Live 4x4 board preview"></canvas>
+            <div class="settings-group">
+              <div class="settings-group-label">Board Style</div>
+              <div class="seg-control" role="group" aria-label="Board style">
+                <button
+                  type="button"
+                  class="seg-btn settings-theme-btn${uiTheme === 'classic' ? ' is-active' : ''}"
+                  id="btn-settings-theme-classic"
+                  data-settings-theme="classic"
+                  aria-pressed="${uiTheme === 'classic' ? 'true' : 'false'}"
+                >Classic (Default)</button>
+                <button
+                  type="button"
+                  class="seg-btn settings-theme-btn${uiTheme === 'clean' ? ' is-active' : ''}"
+                  id="btn-settings-theme-clean"
+                  data-settings-theme="clean"
+                  aria-pressed="${uiTheme === 'clean' ? 'true' : 'false'}"
+                >Clean</button>
               </div>
-              <div class="settings-color-controls">
-                <div class="settings-color-row">
-                  <div class="settings-color-meta">
-                    <label class="settings-color-label" for="settings-color-unrevealed">Unrevealed Cell</label>
-                    <span class="mono muted settings-color-hex" id="settings-color-unrevealed-hex">${escapeHtml(effectiveUnrevealed)}</span>
+              <p class="muted settings-helper" id="settings-theme-desc">${escapeHtml(this.getThemeDescription(uiTheme))}</p>
+            </div>
+
+            <div class="settings-group settings-divider-top">
+              <div class="settings-group-label">Board Colors</div>
+              <div class="settings-colors-layout">
+                <div class="settings-preview-box">
+                  <canvas id="settings-board-preview" width="144" height="144" aria-label="Live 4x4 board preview"></canvas>
+                </div>
+                <div class="settings-color-controls">
+                  <div class="settings-color-row">
+                    <div class="settings-color-meta">
+                      <label class="settings-color-label" for="settings-color-unrevealed">Unrevealed Cell</label>
+                      <span class="mono muted settings-color-hex" id="settings-color-unrevealed-hex">${escapeHtml(effectiveUnrevealed)}</span>
+                    </div>
+                    <div class="settings-color-actions">
+                      <label class="settings-color-swatch" id="swatch-color-unrevealed" style="background-color:${escapeHtml(effectiveUnrevealed)}" title="Pick unrevealed cell color">
+                        <input
+                          type="color"
+                          class="settings-color-input"
+                          id="settings-color-unrevealed"
+                          value="${escapeHtml(effectiveUnrevealed)}"
+                          aria-label="Unrevealed cell color"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        id="btn-settings-reset-unrevealed"
+                        ${hasCustomUnrevealed ? '' : 'disabled'}
+                      >Reset</button>
+                    </div>
                   </div>
-                  <div class="settings-color-actions">
-                    <label class="settings-color-swatch" id="swatch-color-unrevealed" style="background-color:${escapeHtml(effectiveUnrevealed)}" title="Pick unrevealed cell color">
-                      <input
-                        type="color"
-                        class="settings-color-input"
-                        id="settings-color-unrevealed"
-                        value="${escapeHtml(effectiveUnrevealed)}"
-                        aria-label="Unrevealed cell color"
-                      />
-                    </label>
+                  <div class="settings-color-row">
+                    <div class="settings-color-meta">
+                      <label class="settings-color-label" for="settings-color-revealed">Revealed Cell</label>
+                      <span class="mono muted settings-color-hex" id="settings-color-revealed-hex">${escapeHtml(effectiveRevealed)}</span>
+                    </div>
+                    <div class="settings-color-actions">
+                      <label class="settings-color-swatch" id="swatch-color-revealed" style="background-color:${escapeHtml(effectiveRevealed)}" title="Pick revealed cell color">
+                        <input
+                          type="color"
+                          class="settings-color-input"
+                          id="settings-color-revealed"
+                          value="${escapeHtml(effectiveRevealed)}"
+                          aria-label="Revealed cell color"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        id="btn-settings-reset-revealed"
+                        ${hasCustomRevealed ? '' : 'disabled'}
+                      >Reset</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p class="muted settings-helper">Number contrast adjusts automatically for light or dark revealed cells.</p>
+            </div>
+
+            <div class="settings-group settings-divider-top">
+              <div class="settings-group-label">Number Colors</div>
+              <div class="seg-control" role="group" aria-label="Number colors">
+                <button
+                  type="button"
+                  class="seg-btn settings-number-color-btn${numberColorMode === 'colored' ? ' is-active' : ''}"
+                  id="btn-settings-number-colored"
+                  data-settings-number-color="colored"
+                  aria-pressed="${numberColorMode === 'colored' ? 'true' : 'false'}"
+                >Colored</button>
+                <button
+                  type="button"
+                  class="seg-btn settings-number-color-btn${numberColorMode === 'monochrome' ? ' is-active' : ''}"
+                  id="btn-settings-number-monochrome"
+                  data-settings-number-color="monochrome"
+                  aria-pressed="${numberColorMode === 'monochrome' ? 'true' : 'false'}"
+                >Monochrome</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="play-card settings-section" id="settings-section-gameplay" data-settings-section="gameplay">
+            <div class="play-card-head">
+              <h2 class="play-card-title" id="settings-gameplay-heading">Gameplay / Controls</h2>
+            </div>
+
+            <div class="settings-toggle-list">
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Cosmetic Animations <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-anim-scope">${scope.text}</span></div>
+                  <div class="muted settings-toggle-desc">Board reveal pops, flag snaps, shake, and UI transitions.</div>
+                </div>
+                ${renderSwitchButton('btn-settings-anim', animOn, 'Cosmetic Animations')}
+              </div>
+
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">L-Click Chord <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-chord-scope">${scope.text}</span></div>
+                  <div class="muted settings-toggle-desc">Tap or left-click a satisfied revealed number to chord neighbors.</div>
+                </div>
+                ${renderSwitchButton('btn-settings-chord', chordOn, 'L-Click Chord')}
+              </div>
+
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Touch Hover Highlight <span class="settings-inline-tag">Mobile</span></div>
+                  <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (cancels while panning).</div>
+                </div>
+                ${renderSwitchButton('btn-settings-touch-hover', touchHoverOn, 'Touch Hover Highlight')}
+              </div>
+            </div>
+          </section>
+
+          <section class="play-card settings-section" id="settings-section-camera" data-settings-section="camera">
+            <div class="play-card-head">
+              <h2 class="play-card-title" id="settings-camera-heading">Camera</h2>
+              <span class="settings-scope-tag">Device</span>
+            </div>
+
+            <div class="settings-info-list">
+              <div class="settings-info-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Zoom &amp; Pan</div>
+                  <div class="muted settings-toggle-desc">Pinch or scroll wheel to zoom up to 800%; single-finger or middle-click drag to pan.</div>
+                </div>
+                <span class="mono muted settings-info-value">100%–800%</span>
+              </div>
+
+              <div class="settings-info-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Solo Opening Focus <span class="settings-inline-tag${isDefaultOpeningCurve ? '' : ' is-synced'}" id="settings-camera-opening-badge">${isDefaultOpeningCurve ? 'Default' : 'Custom'}</span></div>
+                  <div class="muted settings-toggle-desc">Auto-zooms toward your first reveal (~6×10 mobile, ~30×15 desktop).</div>
+                </div>
+                <span class="mono muted settings-info-value" id="settings-camera-opening-summary">${escapeHtml(formatCameraCurveReadout(soloOpeningCurve))}</span>
+              </div>
+
+              <div class="settings-info-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Solo Endgame / Win Settle <span class="settings-inline-tag${isDefaultWinCurve ? '' : ' is-synced'}" id="settings-camera-win-badge">${isDefaultWinCurve ? 'Default' : 'Custom'}</span></div>
+                  <div class="muted settings-toggle-desc">Smoothly returns to centered full-board view when clearing Solo.</div>
+                </div>
+                <span class="mono muted settings-info-value" id="settings-camera-win-summary">${escapeHtml(formatCameraCurveReadout(soloWinCurve))}</span>
+              </div>
+            </div>
+            <p class="muted settings-helper" id="settings-camera-debug-hint">${escapeHtml(getCameraDebugHint(debugModeOn))}</p>
+          </section>
+
+          <section class="play-card settings-section settings-debug-card" id="settings-section-debug" data-settings-section="debug">
+            <div class="play-card-head">
+              <h2 class="play-card-title" id="settings-debug-heading">Debug</h2>
+              <span class="settings-scope-tag">Device</span>
+            </div>
+
+            <div class="settings-toggle-list">
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">Debug Mode</div>
+                  <div class="muted settings-toggle-desc">Enable developer tools and diagnostics, including Solo camera curve tuning.</div>
+                </div>
+                ${renderSwitchButton('btn-settings-debug-mode', debugModeOn, 'Debug Mode')}
+              </div>
+            </div>
+
+            <div class="settings-debug-panel" id="settings-debug-panel"${debugModeOn ? '' : ' hidden'}>
+              <div class="settings-debug-head">
+                <div class="settings-toggle-title">Solo Camera Curve Lab <span class="settings-inline-tag">Debug</span></div>
+                <button
+                  type="button"
+                  class="btn btn-sm settings-color-reset"
+                  id="btn-settings-reset-debug-all"
+                  ${isAllDefaultCurves ? 'disabled' : ''}
+                >Reset All Defaults</button>
+              </div>
+
+              <div class="settings-debug-section" data-debug-section="opening">
+                <div class="settings-debug-head">
+                  <div class="settings-group-label">Solo Opening Camera Zoom/Pan</div>
+                  <div class="settings-debug-section-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-opening">Preview</button>
                     <button
                       type="button"
-                      class="btn btn-sm"
-                      id="btn-settings-reset-unrevealed"
-                      ${hasCustomUnrevealed ? '' : 'disabled'}
+                      class="btn btn-sm settings-color-reset"
+                      id="btn-settings-reset-solo-opening-curve"
+                      ${isDefaultOpeningCurve ? 'disabled' : ''}
                     >Reset</button>
                   </div>
                 </div>
-                <div class="settings-color-row">
-                  <div class="settings-color-meta">
-                    <label class="settings-color-label" for="settings-color-revealed">Revealed Cell</label>
-                    <span class="mono muted settings-color-hex" id="settings-color-revealed-hex">${escapeHtml(effectiveRevealed)}</span>
+                <div class="settings-debug-preview-row">
+                  <div id="debug-opening-curve-svg">${renderDebugCurveSvg(soloOpeningCurve)}</div>
+                  <div class="debug-camera-viewport" id="debug-opening-camera-stage" aria-label="Solo opening camera zoom and pan preview">
+                    <div class="debug-camera-board" id="debug-opening-camera-board" style="transform:${cameraPreviewTransform(DEBUG_CAMERA_DEFAULT_VP_W, DEBUG_CAMERA_DEFAULT_VP_H, DEBUG_CAMERA_ZOOM_OUT, DEBUG_CAMERA_BOARD_W / 2, DEBUG_CAMERA_BOARD_H / 2)}">
+                      ${renderDebugCameraBoardHtml()}
+                    </div>
+                    <span class="mono debug-camera-zoom-badge" id="debug-opening-camera-zoom">100%</span>
                   </div>
-                  <div class="settings-color-actions">
-                    <label class="settings-color-swatch" id="swatch-color-revealed" style="background-color:${escapeHtml(effectiveRevealed)}" title="Pick revealed cell color">
-                      <input
-                        type="color"
-                        class="settings-color-input"
-                        id="settings-color-revealed"
-                        value="${escapeHtml(effectiveRevealed)}"
-                        aria-label="Revealed cell color"
-                      />
-                    </label>
+                </div>
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-opening-aggressiveness">Aggressiveness</label>
+                    <span class="mono settings-debug-val" id="settings-debug-opening-aggressiveness-val">${soloOpeningCurve.aggressiveness.toFixed(1)}</span>
+                  </div>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-opening-aggressiveness"
+                    type="range"
+                    min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
+                    max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
+                    step="0.1"
+                    value="${soloOpeningCurve.aggressiveness.toFixed(1)}"
+                    aria-label="Solo opening camera curve aggressiveness"
+                  />
+                </div>
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-opening-peak">Peak Position</label>
+                    <span class="mono settings-debug-val" id="settings-debug-opening-peak-val">${soloOpeningCurve.peakPositionPct}%</span>
+                  </div>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-opening-peak"
+                    type="range"
+                    min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
+                    max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
+                    step="1"
+                    value="${soloOpeningCurve.peakPositionPct}"
+                    aria-label="Solo opening camera curve peak position"
+                  />
+                </div>
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-opening-duration">Duration</label>
+                    <span class="mono settings-debug-val" id="settings-debug-opening-duration-val">${soloOpeningCurve.durationMs}ms</span>
+                  </div>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-opening-duration"
+                    type="range"
+                    min="${SOLO_CURVE_MIN_DURATION_MS}"
+                    max="${SOLO_CURVE_MAX_DURATION_MS}"
+                    step="50"
+                    value="${soloOpeningCurve.durationMs}"
+                    aria-label="Solo opening camera duration"
+                  />
+                </div>
+                <div class="mono muted settings-debug-summary" id="settings-debug-opening-curve-summary">${escapeHtml(formatSoloCurveSummary(soloOpeningCurve))}</div>
+              </div>
+
+              <div class="settings-debug-section" data-debug-section="win">
+                <div class="settings-debug-head">
+                  <div class="settings-group-label">Solo Endgame / Win Camera Motion</div>
+                  <div class="settings-debug-section-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-win">Preview</button>
                     <button
                       type="button"
-                      class="btn btn-sm"
-                      id="btn-settings-reset-revealed"
-                      ${hasCustomRevealed ? '' : 'disabled'}
+                      class="btn btn-sm settings-color-reset"
+                      id="btn-settings-reset-solo-win-curve"
+                      ${isDefaultWinCurve ? 'disabled' : ''}
                     >Reset</button>
                   </div>
                 </div>
-              </div>
-            </div>
-            <p class="muted settings-helper">Number contrast adjusts automatically for light or dark revealed cells.</p>
-          </div>
-
-          <div class="settings-group settings-divider-top">
-            <div class="settings-group-label">Number Colors</div>
-            <div class="seg-control" role="group" aria-label="Number colors">
-              <button
-                type="button"
-                class="seg-btn settings-number-color-btn${numberColorMode === 'colored' ? ' is-active' : ''}"
-                id="btn-settings-number-colored"
-                data-settings-number-color="colored"
-                aria-pressed="${numberColorMode === 'colored' ? 'true' : 'false'}"
-              >Colored</button>
-              <button
-                type="button"
-                class="seg-btn settings-number-color-btn${numberColorMode === 'monochrome' ? ' is-active' : ''}"
-                id="btn-settings-number-monochrome"
-                data-settings-number-color="monochrome"
-                aria-pressed="${numberColorMode === 'monochrome' ? 'true' : 'false'}"
-              >Monochrome</button>
-            </div>
-          </div>
-
-          <div class="settings-toggle-list settings-divider-top">
-            <div class="settings-toggle-row">
-              <div class="settings-toggle-meta">
-                <div class="settings-toggle-title">Cosmetic Animations <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-anim-scope">${scope.text}</span></div>
-                <div class="muted settings-toggle-desc">Board reveal pops, flag snaps, shake, and UI transitions.</div>
-              </div>
-              ${renderSwitchButton('btn-settings-anim', animOn, 'Cosmetic Animations')}
-            </div>
-
-            <div class="settings-toggle-row">
-              <div class="settings-toggle-meta">
-                <div class="settings-toggle-title">L-Click Chord <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-chord-scope">${scope.text}</span></div>
-                <div class="muted settings-toggle-desc">Tap or left-click a satisfied revealed number to chord neighbors.</div>
-              </div>
-              ${renderSwitchButton('btn-settings-chord', chordOn, 'L-Click Chord')}
-            </div>
-
-            <div class="settings-toggle-row">
-              <div class="settings-toggle-meta">
-                <div class="settings-toggle-title">Touch Hover Highlight <span class="settings-inline-tag">Mobile</span></div>
-                <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (cancels while panning).</div>
-              </div>
-              ${renderSwitchButton('btn-settings-touch-hover', touchHoverOn, 'Touch Hover Highlight')}
-            </div>
-
-            <div class="settings-toggle-row">
-              <div class="settings-toggle-meta">
-                <div class="settings-toggle-title">Debug Mode <span class="settings-inline-tag">Device</span></div>
-                <div class="muted settings-toggle-desc">Show developer tuning controls for Solo camera zoom &amp; pan curves.</div>
-              </div>
-              ${renderSwitchButton('btn-settings-debug-mode', debugModeOn, 'Debug Mode')}
-            </div>
-          </div>
-
-          <div class="settings-debug-panel" id="settings-debug-panel"${debugModeOn ? '' : ' hidden'}>
-            <div class="settings-debug-head">
-              <div class="settings-toggle-title">Solo Camera Curve Lab <span class="settings-inline-tag">Debug</span></div>
-              <button
-                type="button"
-                class="btn btn-sm settings-color-reset"
-                id="btn-settings-reset-debug-all"
-                ${isAllDefaultCurves ? 'disabled' : ''}
-              >Reset All Defaults</button>
-            </div>
-
-            <div class="settings-debug-section" data-debug-section="opening">
-              <div class="settings-debug-head">
-                <div class="settings-group-label">Solo Opening Camera Zoom/Pan</div>
-                <div class="settings-debug-section-actions">
-                  <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-opening">Preview</button>
-                  <button
-                    type="button"
-                    class="btn btn-sm settings-color-reset"
-                    id="btn-settings-reset-solo-opening-curve"
-                    ${isDefaultOpeningCurve ? 'disabled' : ''}
-                  >Reset</button>
-                </div>
-              </div>
-              <div class="settings-debug-preview-row">
-                <div id="debug-opening-curve-svg">${renderDebugCurveSvg(soloOpeningCurve)}</div>
-                <div class="debug-camera-viewport" id="debug-opening-camera-stage" aria-label="Solo opening camera zoom and pan preview">
-                  <div class="debug-camera-board" id="debug-opening-camera-board" style="transform:${cameraPreviewTransform(DEBUG_CAMERA_DEFAULT_VP_W, DEBUG_CAMERA_DEFAULT_VP_H, DEBUG_CAMERA_ZOOM_OUT, DEBUG_CAMERA_BOARD_W / 2, DEBUG_CAMERA_BOARD_H / 2)}">
-                    ${renderDebugCameraBoardHtml()}
+                <div class="settings-debug-preview-row">
+                  <div id="debug-win-curve-svg">${renderDebugCurveSvg(soloWinCurve)}</div>
+                  <div class="debug-camera-viewport" id="debug-win-camera-stage" aria-label="Solo endgame win camera zoom and pan preview">
+                    <div class="debug-camera-board" id="debug-win-camera-board" style="transform:${cameraPreviewTransform(DEBUG_CAMERA_DEFAULT_VP_W, DEBUG_CAMERA_DEFAULT_VP_H, DEBUG_CAMERA_ZOOM_IN, DEBUG_CAMERA_TARGET_X, DEBUG_CAMERA_TARGET_Y)}">
+                      ${renderDebugCameraBoardHtml()}
+                    </div>
+                    <span class="mono debug-camera-zoom-badge" id="debug-win-camera-zoom">260%</span>
                   </div>
-                  <span class="mono debug-camera-zoom-badge" id="debug-opening-camera-zoom">100%</span>
                 </div>
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-opening-aggressiveness">Aggressiveness</label>
-                  <span class="mono settings-debug-val" id="settings-debug-opening-aggressiveness-val">${soloOpeningCurve.aggressiveness.toFixed(1)}</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-opening-aggressiveness"
-                  type="range"
-                  min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
-                  max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
-                  step="0.1"
-                  value="${soloOpeningCurve.aggressiveness.toFixed(1)}"
-                  aria-label="Solo opening camera curve aggressiveness"
-                />
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-opening-peak">Peak Position</label>
-                  <span class="mono settings-debug-val" id="settings-debug-opening-peak-val">${soloOpeningCurve.peakPositionPct}%</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-opening-peak"
-                  type="range"
-                  min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
-                  max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
-                  step="1"
-                  value="${soloOpeningCurve.peakPositionPct}"
-                  aria-label="Solo opening camera curve peak position"
-                />
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-opening-duration">Duration</label>
-                  <span class="mono settings-debug-val" id="settings-debug-opening-duration-val">${soloOpeningCurve.durationMs}ms</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-opening-duration"
-                  type="range"
-                  min="${SOLO_CURVE_MIN_DURATION_MS}"
-                  max="${SOLO_CURVE_MAX_DURATION_MS}"
-                  step="50"
-                  value="${soloOpeningCurve.durationMs}"
-                  aria-label="Solo opening camera duration"
-                />
-              </div>
-              <div class="mono muted settings-debug-summary" id="settings-debug-opening-curve-summary">${escapeHtml(formatSoloCurveSummary(soloOpeningCurve))}</div>
-            </div>
-
-            <div class="settings-debug-section" data-debug-section="win">
-              <div class="settings-debug-head">
-                <div class="settings-group-label">Solo Endgame / Win Camera Motion</div>
-                <div class="settings-debug-section-actions">
-                  <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-win">Preview</button>
-                  <button
-                    type="button"
-                    class="btn btn-sm settings-color-reset"
-                    id="btn-settings-reset-solo-win-curve"
-                    ${isDefaultWinCurve ? 'disabled' : ''}
-                  >Reset</button>
-                </div>
-              </div>
-              <div class="settings-debug-preview-row">
-                <div id="debug-win-curve-svg">${renderDebugCurveSvg(soloWinCurve)}</div>
-                <div class="debug-camera-viewport" id="debug-win-camera-stage" aria-label="Solo endgame win camera zoom and pan preview">
-                  <div class="debug-camera-board" id="debug-win-camera-board" style="transform:${cameraPreviewTransform(DEBUG_CAMERA_DEFAULT_VP_W, DEBUG_CAMERA_DEFAULT_VP_H, DEBUG_CAMERA_ZOOM_IN, DEBUG_CAMERA_TARGET_X, DEBUG_CAMERA_TARGET_Y)}">
-                    ${renderDebugCameraBoardHtml()}
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
+                    <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
                   </div>
-                  <span class="mono debug-camera-zoom-badge" id="debug-win-camera-zoom">260%</span>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-win-aggressiveness"
+                    type="range"
+                    min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
+                    max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
+                    step="0.1"
+                    value="${soloWinCurve.aggressiveness.toFixed(1)}"
+                    aria-label="Solo endgame win camera curve aggressiveness"
+                  />
                 </div>
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
-                  <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
+                    <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
+                  </div>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-win-peak"
+                    type="range"
+                    min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
+                    max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
+                    step="1"
+                    value="${soloWinCurve.peakPositionPct}"
+                    aria-label="Solo endgame win camera curve peak position"
+                  />
                 </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-win-aggressiveness"
-                  type="range"
-                  min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
-                  max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
-                  step="0.1"
-                  value="${soloWinCurve.aggressiveness.toFixed(1)}"
-                  aria-label="Solo endgame win camera curve aggressiveness"
-                />
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
-                  <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-win-duration">Duration</label>
+                    <span class="mono settings-debug-val" id="settings-debug-win-duration-val">${soloWinCurve.durationMs}ms</span>
+                  </div>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-win-duration"
+                    type="range"
+                    min="${SOLO_CURVE_MIN_DURATION_MS}"
+                    max="${SOLO_CURVE_MAX_DURATION_MS}"
+                    step="50"
+                    value="${soloWinCurve.durationMs}"
+                    aria-label="Solo endgame win camera duration"
+                  />
                 </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-win-peak"
-                  type="range"
-                  min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
-                  max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
-                  step="1"
-                  value="${soloWinCurve.peakPositionPct}"
-                  aria-label="Solo endgame win camera curve peak position"
-                />
+                <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloCurveSummary(soloWinCurve))}</div>
               </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-win-duration">Duration</label>
-                  <span class="mono settings-debug-val" id="settings-debug-win-duration-val">${soloWinCurve.durationMs}ms</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-win-duration"
-                  type="range"
-                  min="${SOLO_CURVE_MIN_DURATION_MS}"
-                  max="${SOLO_CURVE_MAX_DURATION_MS}"
-                  step="50"
-                  value="${soloWinCurve.durationMs}"
-                  aria-label="Solo endgame win camera duration"
-                />
-              </div>
-              <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloCurveSummary(soloWinCurve))}</div>
             </div>
-          </div>
-        </section>
+          </section>
+        </div>
 
         <section class="play-card settings-tab-panel" data-settings-panel="audio" role="tabpanel" aria-labelledby="tab-settings-audio"${this.activeTab === 'audio' ? '' : ' hidden'}>
           <div class="play-card-head">
@@ -962,8 +1026,13 @@ export class SettingsViewController {
     patchSwitch('#btn-settings-touch-hover', touchHoverOn);
     patchSwitch('#btn-settings-debug-mode', debugModeOn);
 
+    if (!debugModeOn) {
+      this.cancelDebugPreviews();
+    }
     const debugPanel = root.querySelector('#settings-debug-panel') as HTMLElement | null;
     if (debugPanel) debugPanel.hidden = !debugModeOn;
+    const cameraDebugHint = root.querySelector('#settings-camera-debug-hint');
+    if (cameraDebugHint) cameraDebugHint.textContent = getCameraDebugHint(debugModeOn);
     const resetAllBtn = root.querySelector('#btn-settings-reset-debug-all') as HTMLButtonElement | null;
     if (resetAllBtn) resetAllBtn.disabled = isAllDefaultCurves;
 
@@ -988,6 +1057,13 @@ export class SettingsViewController {
       if (durVal) durVal.textContent = `${curve.durationMs}ms`;
       const summaryEl = root.querySelector(`#settings-debug-${prefix}-curve-summary`);
       if (summaryEl) summaryEl.textContent = formatSoloCurveSummary(curve);
+      const cameraSummaryEl = root.querySelector(`#settings-camera-${prefix}-summary`);
+      if (cameraSummaryEl) cameraSummaryEl.textContent = formatCameraCurveReadout(curve);
+      const cameraBadgeEl = root.querySelector(`#settings-camera-${prefix}-badge`);
+      if (cameraBadgeEl) {
+        cameraBadgeEl.textContent = isDefault ? 'Default' : 'Custom';
+        cameraBadgeEl.classList.toggle('is-synced', !isDefault);
+      }
       const svgSlot = root.querySelector(`#debug-${prefix}-curve-svg`);
       if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve);
       const resetBtn = root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`) as HTMLButtonElement | null;
@@ -1155,10 +1231,18 @@ export class SettingsViewController {
         if (durVal) durVal.textContent = `${next.durationMs}ms`;
         const summaryEl = root.querySelector(`#settings-debug-${prefix}-curve-summary`);
         if (summaryEl) summaryEl.textContent = formatSoloCurveSummary(next);
+        const isDefault = curvesEqual(next, defaults);
+        const cameraSummaryEl = root.querySelector(`#settings-camera-${prefix}-summary`);
+        if (cameraSummaryEl) cameraSummaryEl.textContent = formatCameraCurveReadout(next);
+        const cameraBadgeEl = root.querySelector(`#settings-camera-${prefix}-badge`);
+        if (cameraBadgeEl) {
+          cameraBadgeEl.textContent = isDefault ? 'Default' : 'Custom';
+          cameraBadgeEl.classList.toggle('is-synced', !isDefault);
+        }
         const svgSlot = root.querySelector(`#debug-${prefix}-curve-svg`);
         if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(next);
         const resetBtn = root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`) as HTMLButtonElement | null;
-        if (resetBtn) resetBtn.disabled = curvesEqual(next, defaults);
+        if (resetBtn) resetBtn.disabled = isDefault;
         onChange?.(next);
       };
       for (const suffix of ['aggressiveness', 'peak', 'duration']) {

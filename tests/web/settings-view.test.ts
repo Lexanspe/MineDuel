@@ -413,9 +413,50 @@ describe('SettingsViewController', () => {
     });
     const onHtml = onCtrl.render(makeSnapshot());
     expect(onHtml).not.toMatch(/id="settings-debug-panel"[^>]*hidden/);
-    expect(onHtml).toContain('Solo Camera Curve Lab');
-    expect(onHtml).toContain('Solo Opening Camera Zoom/Pan');
-    expect(onHtml).toContain('Solo Endgame / Win Camera Motion');
+
+    // Board tab is split into Appearance, Gameplay/Controls, Camera, and standalone bottom Debug in order.
+    const idxAppearance = onHtml.indexOf('data-settings-section="appearance"');
+    const idxGameplay = onHtml.indexOf('data-settings-section="gameplay"');
+    const idxCamera = onHtml.indexOf('data-settings-section="camera"');
+    const idxDebug = onHtml.indexOf('data-settings-section="debug"');
+    const idxAudio = onHtml.indexOf('data-settings-panel="audio"');
+    expect(idxAppearance).toBeGreaterThan(-1);
+    expect(idxGameplay).toBeGreaterThan(idxAppearance);
+    expect(idxCamera).toBeGreaterThan(idxGameplay);
+    expect(idxDebug).toBeGreaterThan(idxCamera);
+    expect(idxAudio).toBeGreaterThan(idxDebug);
+
+    const appearanceHtml = onHtml.slice(idxAppearance, idxGameplay);
+    const gameplayHtml = onHtml.slice(idxGameplay, idxCamera);
+    const cameraHtml = onHtml.slice(idxCamera, idxDebug);
+    const debugHtml = onHtml.slice(idxDebug, idxAudio);
+
+    expect(appearanceHtml).toContain('>Appearance</h2>');
+    expect(appearanceHtml).toContain('id="btn-settings-theme-classic"');
+    expect(appearanceHtml).toContain('id="settings-board-preview"');
+    expect(appearanceHtml).toContain('id="btn-settings-number-colored"');
+    expect(appearanceHtml).not.toContain('id="btn-settings-debug-mode"');
+
+    expect(gameplayHtml).toContain('>Gameplay / Controls</h2>');
+    expect(gameplayHtml).toContain('id="btn-settings-anim"');
+    expect(gameplayHtml).toContain('id="btn-settings-chord"');
+    expect(gameplayHtml).toContain('id="btn-settings-touch-hover"');
+    expect(gameplayHtml).not.toContain('id="btn-settings-debug-mode"');
+
+    expect(cameraHtml).toContain('>Camera</h2>');
+    expect(cameraHtml).toContain('id="settings-camera-opening-summary"');
+    expect(cameraHtml).toContain('id="settings-camera-win-summary"');
+    expect(cameraHtml).toContain('k=3.1 · peak 35% · 750ms');
+    expect(cameraHtml).toContain('k=4.5 · peak 65% · 1850ms');
+    expect(cameraHtml).not.toContain('id="btn-settings-debug-mode"');
+    expect(cameraHtml).not.toContain('id="settings-debug-panel"');
+
+    expect(debugHtml).toContain('>Debug</h2>');
+    expect(debugHtml).toContain('id="btn-settings-debug-mode"');
+    expect(debugHtml).toContain('id="settings-debug-panel"');
+    expect(debugHtml).toContain('Solo Camera Curve Lab');
+    expect(debugHtml).toContain('Solo Opening Camera Zoom/Pan');
+    expect(debugHtml).toContain('Solo Endgame / Win Camera Motion');
     // Old flag/tile previews must be removed.
     expect(onHtml).not.toContain('debug-win-preview-strip');
     expect(onHtml).not.toContain('debug-opening-preview-grid');
@@ -441,7 +482,7 @@ describe('SettingsViewController', () => {
       'settings-debug-opening-peak',
       'settings-debug-opening-duration',
     ]) {
-      expect(onHtml).toContain(`id="${id}"`);
+      expect(debugHtml).toContain(`id="${id}"`);
     }
     expect(onHtml).toContain('k=4.5 · peak 65% · 1850ms');
     expect(onHtml).toContain('k=3.1 · peak 35% · 750ms');

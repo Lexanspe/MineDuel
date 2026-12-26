@@ -5968,6 +5968,42 @@ select {
   display: none;
 }
 
+.settings-board-sections {
+  gap: 12px;
+}
+
+.settings-info-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  flex-wrap: wrap;
+}
+
+.settings-info-row:first-child {
+  padding-top: 2px;
+}
+
+.settings-info-row:last-child {
+  padding-bottom: 2px;
+}
+
+.settings-info-row + .settings-info-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.settings-info-value {
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .settings-scope-tag,
 .settings-inline-tag {
   display: inline-flex;
