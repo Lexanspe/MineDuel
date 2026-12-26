@@ -106,6 +106,7 @@ export class AuthBarController {
     const indicator = root.querySelector('#online-players-indicator') as HTMLElement | null;
     if (!indicator) return;
     const countEl = root.querySelector('#online-players-count') as HTMLElement | null;
+    indicator.classList?.toggle('is-queued-pulse', snap.queueMode !== null && this._isAnimationsEnabled());
     if (snap.onlineCount === null) {
       indicator.hidden = true;
       indicator.setAttribute('aria-label', '');
@@ -251,7 +252,7 @@ export class AuthBarController {
               <span class="brand-title">MineDuel</span>
             </button>
             <span
-              class="online-indicator"
+              class="online-indicator${snap.queueMode !== null && this._isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
               id="online-players-indicator"
               aria-label="${escapeHtml(onlineAria)}"
               title="${escapeHtml(onlineAria)}"

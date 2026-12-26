@@ -5652,8 +5652,7 @@ select {
   font-weight: 700;
 }
 
-.queue-dock-eta,
-.queue-dock-online {
+.queue-dock-eta {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5662,16 +5661,46 @@ select {
   white-space: nowrap;
 }
 
-.queue-dock-eta[hidden],
-.queue-dock-online[hidden] {
+.queue-dock-eta[hidden] {
   display: none;
 }
 
-.queue-online-count {
+.online-indicator-count,
+#play-online-count {
   display: inline-block;
-  color: var(--text);
-  font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes online-queue-dot-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes online-queue-text-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.online-indicator.is-queued-pulse .online-indicator-dot,
+.play-online-indicator.is-queued-pulse .online-indicator-dot {
+  animation: online-queue-dot-breathe 2.6s ease-in-out infinite;
+}
+
+.online-indicator.is-queued-pulse .online-indicator-text,
+.play-online-indicator.is-queued-pulse {
+  animation: online-queue-text-breathe 2.6s ease-in-out infinite;
 }
 
 @keyframes queue-count-roll-up {
@@ -5705,6 +5734,10 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .online-indicator.is-queued-pulse .online-indicator-dot,
+  .play-online-indicator.is-queued-pulse .online-indicator-dot,
+  .online-indicator.is-queued-pulse .online-indicator-text,
+  .play-online-indicator.is-queued-pulse,
   .queue-count-up,
   .queue-count-down {
     animation: none;

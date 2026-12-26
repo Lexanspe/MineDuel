@@ -793,7 +793,9 @@ describe('Queue ETA display & online count roll animation', () => {
     const noEtaHtml = lobby.render(queuedNoEta);
     expect(noEtaHtml).toMatch(/id="queue-eta"[^>]*hidden/);
     expect(noEtaHtml).not.toContain('Estimating');
-    expect(noEtaHtml).toContain('id="queue-online-count">4</span>');
+    expect(noEtaHtml).not.toContain('queue-online-indicator');
+    expect(noEtaHtml).not.toContain('queue-online-count');
+    expect(noEtaHtml).toMatch(/play-online-indicator is-queued-pulse/);
 
     const queuedWithEta: ClientSnapshot = {
       ...queuedNoEta,
@@ -806,32 +808,36 @@ describe('Queue ETA display & online count roll animation', () => {
     expect(lobby.getRenderKey(queuedWithEta)).toBe(lobby.getRenderKey(queuedNoEta));
 
     const etaEl = { hidden: true, textContent: '' };
-    const qIndicator = { hidden: true, setAttribute: () => {} };
-    const qCountEl = Object.assign(makeFakeElement(), { textContent: '' });
+    const playIndicator = Object.assign(makeFakeElement(), { hidden: true });
+    const playCountEl = Object.assign(makeFakeElement(), { textContent: '' });
     const fakeRoot = {
       querySelector: (sel: string) =>
         sel === '#queue-eta'
           ? etaEl
-          : sel === '#queue-online-indicator'
-            ? qIndicator
-            : sel === '#queue-online-count'
-              ? qCountEl
+          : sel === '#play-online-indicator'
+            ? playIndicator
+            : sel === '#play-online-count'
+              ? playCountEl
               : null,
     } as unknown as HTMLElement;
 
     lobby.patchQueueDock(fakeRoot, queuedNoEta);
     expect(etaEl.hidden).toBe(true);
-    expect(qCountEl.textContent).toBe('4');
+    expect(playCountEl.textContent).toBe('4');
+    expect(playIndicator.classList.contains('is-queued-pulse')).toBe(true);
 
     lobby.patchQueueDock(fakeRoot, { ...queuedWithEta, onlineCount: 6 });
     expect(etaEl.hidden).toBe(false);
     expect(etaEl.textContent).toBe('Est. wait ~25s');
-    expect(qCountEl.textContent).toBe('6');
-    expect(qCountEl.classList.contains('queue-count-up')).toBe(true);
+    expect(playCountEl.textContent).toBe('6');
+    expect(playCountEl.classList.contains('queue-count-up')).toBe(true);
 
     lobby.patchOnlineCount(fakeRoot, { ...queuedWithEta, onlineCount: 5 });
-    expect(qCountEl.textContent).toBe('5');
-    expect(qCountEl.classList.contains('queue-count-down')).toBe(true);
-    expect(qCountEl.classList.contains('queue-count-up')).toBe(false);
+    expect(playCountEl.textContent).toBe('5');
+    expect(playCountEl.classList.contains('queue-count-down')).toBe(true);
+    expect(playCountEl.classList.contains('queue-count-up')).toBe(false);
+
+    lobby.patchOnlineCount(fakeRoot, { ...queuedWithEta, queueMode: null, onlineCount: 5 });
+    expect(playIndicator.classList.contains('is-queued-pulse')).toBe(false);
   });
 });

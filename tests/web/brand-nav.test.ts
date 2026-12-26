@@ -395,6 +395,41 @@ describe('AuthBarController online players indicator', () => {
     expect(indicatorAttrs.get('title')).toBe('');
   });
 
+  it('pulses the top-left online indicator subtly only while actively queued with animations enabled', () => {
+    const authBar = makeAuthBar();
+    expect(authBar.render(makeSnapshot({ onlineCount: 3, queueMode: null }))).not.toContain('is-queued-pulse');
+    expect(authBar.render(makeSnapshot({ onlineCount: 3, queueMode: 'no_guess' }))).toContain('class="online-indicator is-queued-pulse"');
+
+    const classes = new Set<string>();
+    const indicator = {
+      hidden: false,
+      setAttribute: () => {},
+      classList: {
+        toggle: (cls: string, force?: boolean) => {
+          const next = force ?? !classes.has(cls);
+          if (next) classes.add(cls);
+          else classes.delete(cls);
+          return next;
+        },
+        contains: (cls: string) => classes.has(cls),
+      },
+    };
+    const countEl = { textContent: '' };
+    const root = {
+      querySelector: (selector: string) =>
+        selector === '#online-players-indicator'
+          ? indicator
+          : selector === '#online-players-count'
+            ? countEl
+            : null,
+    } as unknown as HTMLElement;
+
+    authBar.patchOnlineCount(root, makeSnapshot({ onlineCount: 4, queueMode: 'no_guess' }));
+    expect(classes.has('is-queued-pulse')).toBe(true);
+    authBar.patchOnlineCount(root, makeSnapshot({ onlineCount: 4, queueMode: null }));
+    expect(classes.has('is-queued-pulse')).toBe(false);
+  });
+
   it('shows disconnect-only connection status in .topbar-left and keeps single Sign In button when signed out', () => {
     const authBar = makeAuthBar();
 
