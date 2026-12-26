@@ -12,7 +12,7 @@ import {
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../../apps/web/src/canvas/boardInput';
 
 describe('boardCamera focal-point zoom, centering, and overscroll', () => {
-  it('centers boards initially at 100% and allows overscroll panning without losing the board', () => {
+  it('centers boards initially at 100% and lets any edge reach the viewport center', () => {
     const bounds = {
       viewportWidth: 360,
       viewportHeight: 500,
@@ -22,18 +22,15 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
     const cam = centerCamera(1, bounds);
     expect(cam).toEqual({ zoom: 1, panX: 20, panY: 90 });
 
-    const padX = computeOverscrollPad(bounds.viewportWidth);
-    const padY = computeOverscrollPad(bounds.viewportHeight);
-
     // Small drag at 100% zoom moves freely instead of snapping back to center.
     const nudged = panCamera(cam, -30, 25, bounds);
     expect(nudged).toEqual({ zoom: 1, panX: -10, panY: 115 });
 
-    // Large drag clamps cleanly to ±pad overscroll bounds around center.
+    // Large drag clamps cleanly when the board edge reaches the viewport center.
     const minClamped = panCamera(cam, -500, -500, bounds);
-    expect(minClamped).toEqual({ zoom: 1, panX: 20 - padX, panY: 90 - padY });
+    expect(minClamped).toEqual({ zoom: 1, panX: 180 - 320, panY: 250 - 320 });
     const maxClamped = panCamera(cam, 500, 500, bounds);
-    expect(maxClamped).toEqual({ zoom: 1, panX: 20 + padX, panY: 90 + padY });
+    expect(maxClamped).toEqual({ zoom: 1, panX: 180, panY: 250 });
   });
 
   it('keeps the exact board point anchored under the pinch midpoint during zoom and simultaneous pan', () => {
@@ -57,7 +54,7 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
     expect((targetY - next.panY) / next.zoom).toBeCloseTo(boardAnchorY, 4);
   });
 
-  it('clamps minimum zoom strictly to 1.0 and max zoom to 3.5', () => {
+  it('clamps minimum zoom strictly to 1.0 and max zoom to 8.0', () => {
     const bounds = {
       viewportWidth: 360,
       viewportHeight: 420,
@@ -65,18 +62,18 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
       boardHeight: 320,
     };
     expect(BOARD_MIN_ZOOM).toBe(1);
-    expect(BOARD_MAX_ZOOM).toBe(3.5);
+    expect(BOARD_MAX_ZOOM).toBe(8);
 
     const low = clampCamera({ zoom: 0.4, panX: 0, panY: 0 }, bounds);
     expect(low.zoom).toBe(1);
     expect(low.panX).toBe(0);
     expect(low.panY).toBe(0);
 
-    const high = clampCamera({ zoom: 9, panX: 0, panY: 0 }, bounds);
-    expect(high.zoom).toBe(3.5);
+    const high = clampCamera({ zoom: 12, panX: 0, panY: 0 }, bounds);
+    expect(high.zoom).toBe(8);
   });
 
-  it('permits 44-64px overscroll padding around edges while preventing off-screen loss', () => {
+  it('allows any corner of a zoomed board to pan all the way to the viewport center', () => {
     const pad = computeOverscrollPad(400);
     expect(pad).toBeGreaterThanOrEqual(OVERSCROLL_MIN_PX);
     expect(pad).toBeLessThanOrEqual(OVERSCROLL_MAX_PX);
@@ -89,13 +86,15 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
     };
     const start = centerCamera(2, bounds); // scaled 640x640
 
+    // Top-left corner (0, 0) reaches viewport center (200, 200).
     const topLeft = panCamera(start, 9999, 9999, bounds);
-    expect(topLeft.panX).toBe(pad);
-    expect(topLeft.panY).toBe(pad);
+    expect(topLeft.panX).toBe(200);
+    expect(topLeft.panY).toBe(200);
 
+    // Bottom-right corner (640, 640) reaches viewport center (200, 200).
     const bottomRight = panCamera(start, -9999, -9999, bounds);
-    expect(bottomRight.panX).toBe(400 - 640 - pad);
-    expect(bottomRight.panY).toBe(400 - 640 - pad);
+    expect(bottomRight.panX).toBe(200 - 640);
+    expect(bottomRight.panY).toBe(200 - 640);
   });
 
   it('re-centers centered boards and keeps panned offsets anchored on viewport resize', () => {

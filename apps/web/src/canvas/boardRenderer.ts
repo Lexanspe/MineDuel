@@ -681,6 +681,75 @@ export class BoardRenderer {
     this.cameraAnimRafId = requestAnimationFrame(step);
   }
 
+  /**
+   * Subtle Solo-only opening camera glide that gently zooms in and pans toward
+   * the first clicked cell. Cancelled automatically on any user camera interaction.
+   */
+  animateOpeningFocus(
+    cell: Point,
+    options?: { targetZoom?: number; durationMs?: number },
+  ): void {
+    if (!this.interactive || !this.lastData || !this.anim.isEnabled()) return;
+    this.cancelCameraAnimation();
+    const bounds = this.getBounds();
+    const start = { ...this.camera };
+    const targetZoom = Math.max(start.zoom, options?.targetZoom ?? 1.14);
+    const cellCenterX = (cell.x + 0.5) * this.cellSize * this.fitScale;
+    const cellCenterY = (cell.y + 0.5) * this.cellSize * this.fitScale;
+    const centered = centerCamera(targetZoom, bounds);
+    const focusPanX = bounds.viewportWidth / 2 - cellCenterX * targetZoom;
+    const focusPanY = bounds.viewportHeight / 2 - cellCenterY * targetZoom;
+    const blend = 0.55;
+    const target = clampCamera(
+      {
+        zoom: targetZoom,
+        panX: centered.panX + (focusPanX - centered.panX) * blend,
+        panY: centered.panY + (focusPanY - centered.panY) * blend,
+      },
+      bounds,
+    );
+
+    const unchanged =
+      Math.abs(start.zoom - target.zoom) < 0.001 &&
+      Math.abs(start.panX - target.panX) < 0.5 &&
+      Math.abs(start.panY - target.panY) < 0.5;
+    if (unchanged) return;
+
+    const durationMs = options?.durationMs ?? 520;
+    if (durationMs <= 0 || typeof requestAnimationFrame !== 'function') {
+      this.camera = target;
+      this.applyCameraTransform();
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+      this.rerenderLast();
+      return;
+    }
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+      const eased = this.easeInOutCubicLocal(t);
+      this.camera = {
+        zoom: start.zoom + (target.zoom - start.zoom) * eased,
+        panX: start.panX + (target.panX - start.panX) * eased,
+        panY: start.panY + (target.panY - start.panY) * eased,
+      };
+      this.applyCameraTransform();
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+      if (t >= 1) {
+        this.cameraAnimRafId = null;
+        this.camera = target;
+        this.applyCameraTransform();
+        this.callbacks.onZoomChange?.(this.camera.zoom);
+        if (this.lastData && !this.touch.isMultiTouchGesture()) {
+          this.rerenderLast();
+        }
+        return;
+      }
+      this.cameraAnimRafId = requestAnimationFrame(step);
+    };
+    this.cameraAnimRafId = requestAnimationFrame(step);
+  }
+
   private onSafariGesture: EventListener = (ev) => {
     ev.preventDefault();
   };
@@ -1387,7 +1456,7 @@ export class BoardRenderer {
       if (this.touch.isMultiTouchGesture()) {
         renderDpr = this.rasterDpr || rawDpr;
       } else {
-        const desiredDpr = Math.min(3, rawDpr * Math.min(2, this.camera.zoom));
+        const desiredDpr = Math.min(3.5, rawDpr * Math.min(3, this.camera.zoom));
         renderDpr = Math.max(1, Math.min(desiredDpr, 3200 / Math.max(1, cssW, cssH)));
         this.rasterDpr = renderDpr;
       }
@@ -1778,6 +1847,13 @@ export class BoardRenderer {
   private easeOutCubicLocal(t: number): number {
     const inv = 1 - Math.max(0, Math.min(1, t));
     return 1 - inv * inv * inv;
+  }
+
+  private easeInOutCubicLocal(t: number): number {
+    const clamped = Math.max(0, Math.min(1, t));
+    return clamped < 0.5
+      ? 4 * clamped * clamped * clamped
+      : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
   }
 
   private drawRoundedRectPath(

@@ -6,7 +6,7 @@ export type BoardAction = 'reveal' | 'flag' | 'chord' | 'none';
 export const TOUCH_LONG_PRESS_MS = 210;
 export const TOUCH_DRAG_THRESHOLD_PX = 10;
 export const BOARD_MIN_ZOOM = 1;
-export const BOARD_MAX_ZOOM = 3.5;
+export const BOARD_MAX_ZOOM = 8;
 
 /**
  * Resolves the primary action (Tap / Left-click) according to input mode.

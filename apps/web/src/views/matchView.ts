@@ -761,6 +761,7 @@ export class MatchViewController {
           : 'ROUND LOST';
     const outcomeReason = formatHumanOutcomeReason(r, myId);
 
+    const isClassicMode = m.mode === 'classic';
     const rows = r.stats
       .map((s) => {
         const pInfo = m.players.find((pl) => pl.userId === s.userId);
@@ -772,7 +773,7 @@ export class MatchViewController {
         <tr>
           <td>${nameHtml}<div class="muted mono" style="font-size:10.5px">${s.status}</div></td>
           <td class="mono">${formatTimeMs(s.elapsedMs, 2)}</td>
-          <td class="mono" style="color:${s.penaltyMs > 0 ? 'var(--danger)' : 'var(--text-muted)'}">+${(s.penaltyMs / 1000).toFixed(0)}s (${s.mistakeCount})</td>
+          ${isClassicMode ? `<td class="mono" style="color:${s.penaltyMs > 0 ? 'var(--danger)' : 'var(--text-muted)'}">+${(s.penaltyMs / 1000).toFixed(0)}s (${s.mistakeCount})</td>` : ''}
           <td class="mono"><strong>${formatTimeMs(s.finalTimeMs, 2)}</strong></td>
           <td class="mono">${s.threeBvPerSec.toFixed(2)}</td>
           <td class="mono">${s.efficiency.toFixed(1)}%</td>
@@ -826,7 +827,7 @@ export class MatchViewController {
               <table class="table">
                 <thead>
                   <tr>
-                    <th>Player</th><th>Time</th><th>Penalty</th><th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th>
+                    <th>Player</th><th>Time</th>${isClassicMode ? '<th>Penalty</th>' : ''}<th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th>
                   </tr>
                 </thead>
                 <tbody>${rows}</tbody>

@@ -913,4 +913,35 @@ describe('Client-side Singleplayer engine & storage', () => {
     r2.click('#btn-solo-play');
     expect(soloFresh.isPlaying()).toBe(true);
   });
+
+  it('omits Mistakes from Replay meta text in No-Guess mode and includes it in Classic mode', () => {
+    const ngSession = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'ng-meta-seed',
+    });
+    solveAllSafe(ngSession, 1000);
+    const ngReplay = soloRunToStoredReplay(ngSession.toRunRecord(1000), 'Alice');
+
+    const clSession = new SoloGameSession({
+      mode: 'classic',
+      boardConfig: { width: 9, height: 9, mines: 10 },
+      seed: 'cl-meta-seed',
+    });
+    solveAllSafe(clSession, 1000);
+    const clReplay = soloRunToStoredReplay(clSession.toRunRecord(1000), 'Alice');
+
+    const ctrl = new ReplayViewController({} as GameClient, () => {}, () => {}, () => false);
+    const buildFrame = (ctrl as unknown as {
+      buildPlayerFrame: (userId: string) => { metaText: string };
+    }).buildPlayerFrame.bind(ctrl);
+
+    ctrl.loadLocalReplay(ngReplay);
+    const ngMeta = buildFrame(ngReplay.players[0]!.userId).metaText;
+    expect(ngMeta).not.toContain('Mistakes');
+
+    ctrl.loadLocalReplay(clReplay);
+    const clMeta = buildFrame(clReplay.players[0]!.userId).metaText;
+    expect(clMeta).toContain('Mistakes');
+  });
 });

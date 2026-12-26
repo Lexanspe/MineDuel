@@ -47,15 +47,15 @@ describe('boardInput Reveal/Flag swap and touch helpers', () => {
     expect(isTouchDrag(-12, 3)).toBe(true);
   });
 
-  it('clamps zoom strictly to [100%, 350%] and computes proportional pinch zoom safely', () => {
+  it('clamps zoom strictly to [100%, 800%] and computes proportional pinch zoom safely', () => {
     expect(BOARD_MIN_ZOOM).toBe(1);
-    expect(BOARD_MAX_ZOOM).toBe(3.5);
+    expect(BOARD_MAX_ZOOM).toBe(8);
     expect(clampZoom(0.2)).toBe(1);
     expect(clampZoom(0.75)).toBe(1);
-    expect(clampZoom(5)).toBe(BOARD_MAX_ZOOM);
+    expect(clampZoom(9)).toBe(BOARD_MAX_ZOOM);
     expect(clampZoom(Number.NaN)).toBe(1);
     expect(computePinchZoom(1, 100, 150)).toBe(1.5);
-    expect(computePinchZoom(2, 100, 200)).toBe(BOARD_MAX_ZOOM);
+    expect(computePinchZoom(4, 100, 300)).toBe(BOARD_MAX_ZOOM);
     expect(computePinchZoom(1, 100, 20)).toBe(1);
     expect(computePinchZoom(1.5, 100, 50)).toBe(1);
     expect(computePinchZoom(1.25, 0, 100)).toBe(1.25);
@@ -73,7 +73,7 @@ describe('boardInput Reveal/Flag swap and touch helpers', () => {
     const pageZoom = computeWheelZoom(1, -1, 2);
     expect(pageZoom).toBeGreaterThan(lineZoom);
 
-    // Clamp strictly to [1, 3.5] and ignore 0 / non-finite deltas.
+    // Clamp strictly to [1, 8] and ignore 0 / non-finite deltas.
     expect(computeWheelZoom(BOARD_MAX_ZOOM, -500)).toBe(BOARD_MAX_ZOOM);
     expect(computeWheelZoom(BOARD_MIN_ZOOM, 500)).toBe(BOARD_MIN_ZOOM);
     expect(computeWheelZoom(1.5, 0)).toBe(1.5);

@@ -475,7 +475,10 @@ export class ReplayViewController {
       values,
       autoFlagMines: atEnd && isCleared ? replay.mines : undefined,
       minesOverlay: atEnd && !isCleared ? replay.mines : undefined,
-      metaText: `${snap.state.revealedSafeCount}/${board.totalSafeCells} safe · Flags ${snap.state.flagCount} · Mistakes ${snap.state.mistakeCount}`,
+      metaText:
+        replay.mode === 'classic'
+          ? `${snap.state.revealedSafeCount}/${board.totalSafeCells} safe · Flags ${snap.state.flagCount} · Mistakes ${snap.state.mistakeCount}`
+          : `${snap.state.revealedSafeCount}/${board.totalSafeCells} safe · Flags ${snap.state.flagCount}`,
     };
   }
 

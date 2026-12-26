@@ -10,6 +10,7 @@ export interface ActiveCellAnimation {
   readonly startedAtMs: number;
   readonly durationMs: number;
   readonly delayMs?: number;
+  readonly easing?: 'out' | 'inOut';
 }
 
 export interface SampledCellAnimation {
@@ -55,6 +56,10 @@ const CLEAN_FLAG_REMOVE_DURATION_MS = 140;
 const CLEAN_MULTI_REVEAL_MAX_DELAY_MS = 45;
 const FIRST_WAVE_REVEAL_DURATION_MS = 220;
 const FIRST_WAVE_MAX_DELAY_MS = 140;
+const FIRST_WAVE_DIST_MS = 16;
+const SOLO_FIRST_WAVE_REVEAL_DURATION_MS = 340;
+const SOLO_FIRST_WAVE_MAX_DELAY_MS = 280;
+const SOLO_FIRST_WAVE_DIST_MS = 28;
 const MINE_CELL_DURATION_MS = 260;
 const MINE_SHAKE_DURATION_MS = 180;
 const MINE_FLASH_DURATION_MS = 220;
@@ -112,6 +117,26 @@ export function getChaseUrgency(
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
   return 1 - inv * inv * inv;
+}
+
+export function easeInOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped < 0.5
+    ? 4 * clamped * clamped * clamped
+    : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+}
+
+/**
+ * Inverse of easeInOutCubic: maps uniform flag index fraction u in [0, 1] to
+ * normalized delay time t in [0, 1] so the cascade rate du/dt follows a bell-shaped
+ * ease-in-out velocity curve (slow start, peak speed in the middle, smooth deceleration).
+ */
+export function inverseEaseInOutCubic(u: number): number {
+  const clamped = Math.max(0, Math.min(1, u));
+  if (clamped < 0.5) {
+    return 0.5 * Math.cbrt(2 * clamped);
+  }
+  return 1 - 0.5 * Math.cbrt(2 * (1 - clamped));
 }
 
 /**
@@ -263,16 +288,21 @@ export class BoardAnimationController {
     this.hasManualRevealWave = false;
     if (!this.enabled || width <= 0) return;
 
+    const isSolo = this.pacing === 'solo';
+    const waveDurationMs = isSolo ? SOLO_FIRST_WAVE_REVEAL_DURATION_MS : FIRST_WAVE_REVEAL_DURATION_MS;
+    const waveMaxDelayMs = isSolo ? SOLO_FIRST_WAVE_MAX_DELAY_MS : FIRST_WAVE_MAX_DELAY_MS;
+    const waveDistMs = isSolo ? SOLO_FIRST_WAVE_DIST_MS : FIRST_WAVE_DIST_MS;
+
     for (let i = 0; i < cells.length; i++) {
       if (cells[i] !== 'revealed') continue;
       const x = i % width;
       const y = Math.floor(i / width);
       const dist = Math.hypot(x - origin.x, y - origin.y);
-      const delayMs = leadDelayMs + Math.min(FIRST_WAVE_MAX_DELAY_MS, Math.round(dist * 16));
+      const delayMs = leadDelayMs + Math.min(waveMaxDelayMs, Math.round(dist * waveDistMs));
       this.cellAnims.set(i, {
         type: 'reveal',
         startedAtMs: nowMs,
-        durationMs: FIRST_WAVE_REVEAL_DURATION_MS,
+        durationMs: waveDurationMs,
         delayMs,
       });
     }
@@ -300,12 +330,14 @@ export class BoardAnimationController {
   private applyWinFlagStagger(flagIndices: readonly number[], nowMs: number): void {
     const count = flagIndices.length;
     if (count === 0) return;
+    const isSolo = this.pacing === 'solo';
     if (count === 1) {
       this.cellAnims.set(flagIndices[0]!, {
         type: 'flag_place',
         startedAtMs: nowMs,
         durationMs: WIN_AUTO_FLAG_MAX_DURATION_MS,
         delayMs: WIN_AUTO_FLAG_SINGLE_DELAY_MS,
+        easing: isSolo ? 'inOut' : 'out',
       });
       return;
     }
@@ -328,12 +360,14 @@ export class BoardAnimationController {
     const maxDelayMs = Math.max(400, WIN_AUTO_FLAG_TOTAL_MS - flagDurationMs);
     for (let i = 0; i < count; i++) {
       const idx = sorted[i]!;
-      const delayMs = Math.round((i / (count - 1)) * maxDelayMs);
+      const frac = i / (count - 1);
+      const delayMs = Math.round((isSolo ? inverseEaseInOutCubic(frac) : frac) * maxDelayMs);
       this.cellAnims.set(idx, {
         type: 'flag_place',
         startedAtMs: nowMs,
         durationMs: flagDurationMs,
         delayMs,
+        easing: isSolo ? 'inOut' : 'out',
       });
     }
   }
@@ -548,17 +582,21 @@ export class BoardAnimationController {
         this.pendingRevealOrigin = null;
         if (!this.hasManualRevealWave && origin !== null) {
           this.hasManualRevealWave = true;
+          const isSolo = this.pacing === 'solo';
+          const waveDurationMs = isSolo ? SOLO_FIRST_WAVE_REVEAL_DURATION_MS : FIRST_WAVE_REVEAL_DURATION_MS;
+          const waveMaxDelayMs = isSolo ? SOLO_FIRST_WAVE_MAX_DELAY_MS : FIRST_WAVE_MAX_DELAY_MS;
+          const waveDistMs = isSolo ? SOLO_FIRST_WAVE_DIST_MS : FIRST_WAVE_DIST_MS;
           for (const idx of newlyRevealed) {
             const x = idx % width;
             const y = Math.floor(idx / width);
             const delayMs = Math.min(
-              FIRST_WAVE_MAX_DELAY_MS,
-              Math.round(Math.hypot(x - origin.x, y - origin.y) * 16),
+              waveMaxDelayMs,
+              Math.round(Math.hypot(x - origin.x, y - origin.y) * waveDistMs),
             );
             this.cellAnims.set(idx, {
               type: 'reveal',
               startedAtMs: nowMs,
-              durationMs: FIRST_WAVE_REVEAL_DURATION_MS,
+              durationMs: waveDurationMs,
               delayMs,
             });
           }
@@ -682,7 +720,7 @@ export class BoardAnimationController {
     return {
       type: anim.type,
       raw,
-      progress: easeOutCubic(raw),
+      progress: anim.easing === 'inOut' ? easeInOutCubic(raw) : easeOutCubic(raw),
     };
   }
 

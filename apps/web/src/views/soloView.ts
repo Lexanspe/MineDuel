@@ -615,6 +615,7 @@ export class SoloViewController {
         onReveal: (x, y) => {
           if (!this.session) return;
           this.sound?.unlock();
+          const wasAwaitingFirstClick = this.session.isAwaitingFirstClick();
           const out = this.session.reveal(x, y);
           if (out.changed) {
             if (out.event) {
@@ -624,6 +625,9 @@ export class SoloViewController {
               this.sound?.play('win');
             }
             this.afterAction(root);
+            if (wasAwaitingFirstClick && !out.won && !out.fatalMineHit) {
+              this.renderer?.animateOpeningFocus({ x, y });
+            }
           }
         },
         onFlag: (x, y) => {

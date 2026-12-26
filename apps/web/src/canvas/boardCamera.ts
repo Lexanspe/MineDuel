@@ -25,34 +25,22 @@ export function computeOverscrollPad(viewportSize: number): number {
 }
 
 /**
- * Computes allowed pan bounds along an axis, always including overscroll padding
- * (even at 100% zoom when the board fits inside the viewport) while keeping a
- * minimum portion of the board visible so it can never be dragged off-screen.
+ * Computes allowed pan bounds along an axis so any edge or corner of the board
+ * can be panned all the way to the center of the viewport at any active zoom level,
+ * while preventing the board from being dragged completely past center off-screen.
  */
 export function getCameraAxisBounds(
   scaledBoardSize: number,
   viewportSize: number,
-  overscrollPad: number,
+  _overscrollPad = 0,
 ): { readonly minPan: number; readonly maxPan: number } {
   if (viewportSize <= 0 || scaledBoardSize <= 0) {
     return { minPan: 0, maxPan: 0 };
   }
-  const pad = Math.min(overscrollPad, Math.floor(viewportSize * 0.35));
-  const minVisible = Math.min(scaledBoardSize, Math.max(64, Math.floor(viewportSize * 0.35)));
-  const hardMin = minVisible - scaledBoardSize;
-  const hardMax = viewportSize - minVisible;
-
-  if (scaledBoardSize > viewportSize) {
-    return {
-      minPan: Math.max(hardMin, viewportSize - scaledBoardSize - pad),
-      maxPan: Math.min(hardMax, pad),
-    };
-  }
-
-  const center = (viewportSize - scaledBoardSize) / 2;
+  const halfViewport = viewportSize / 2;
   return {
-    minPan: Math.max(hardMin, center - pad),
-    maxPan: Math.min(hardMax, center + pad),
+    minPan: halfViewport - scaledBoardSize,
+    maxPan: halfViewport,
   };
 }
 

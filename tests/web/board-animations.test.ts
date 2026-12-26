@@ -7,7 +7,9 @@ import {
   WIN_AUTO_FLAG_TOTAL_MS,
   computeChaseDrainRatio,
   createConfettiSpecs,
+  easeInOutCubic,
   getChaseUrgency,
+  inverseEaseInOutCubic,
   sampleEloTick,
   sampleMineSweepCell,
 } from '../../apps/web/src/canvas/boardAnimations';
@@ -465,5 +467,76 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(solo.getCellAnim(0, 3965)).toBeNull();
     expect(solo.getMineBlast(4100)).not.toBeNull();
     expect(solo.getMineBlast(4165)).toBeNull();
+  });
+
+  it('uses slower opening wave strictly in Solo pacing while keeping Multiplayer defaults unchanged', () => {
+    const solo = new BoardAnimationController({ pacing: 'solo' });
+    const mp = new BoardAnimationController();
+    const cells = new Array<PublicCellState>(100).fill('revealed');
+
+    solo.triggerOpeningWave('solo_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
+    mp.triggerOpeningWave('mp_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
+
+    // Origin cell: default lasts 220ms, Solo lasts 340ms.
+    expect(mp.getCellAnim(0, 1215)?.type).toBe('reveal');
+    expect(mp.getCellAnim(0, 1225)).toBeNull();
+    expect(solo.getCellAnim(0, 1300)?.type).toBe('reveal');
+    expect(solo.getCellAnim(0, 1345)).toBeNull();
+
+    // Far corner (9, 9): default finishes by 140+220=360ms, Solo continues through 280+340=620ms.
+    expect(mp.getCellAnim(99, 1370)).toBeNull();
+    expect(solo.getCellAnim(99, 1270)?.waiting).toBe(true);
+    expect(solo.getCellAnim(99, 1590)?.type).toBe('reveal');
+    expect(solo.getCellAnim(99, 1625)).toBeNull();
+  });
+
+  it('applies bell-shaped ease-in-out speed curve to Solo win auto-flags while keeping MP linear', () => {
+    expect(inverseEaseInOutCubic(0)).toBe(0);
+    expect(inverseEaseInOutCubic(0.5)).toBeCloseTo(0.5, 5);
+    expect(inverseEaseInOutCubic(1)).toBe(1);
+    expect(easeInOutCubic(inverseEaseInOutCubic(0.25))).toBeCloseTo(0.25, 5);
+    expect(easeInOutCubic(inverseEaseInOutCubic(0.75))).toBeCloseTo(0.75, 5);
+
+    const n = 21;
+    const before = new Array<PublicCellState>(n).fill('hidden');
+    const after = new Array<PublicCellState>(n).fill('flagged');
+
+    const solo = new BoardAnimationController({ pacing: 'solo' });
+    solo.syncBoard('s_curve', before, 1000, n);
+    solo.triggerRoundFinish('win', 1000);
+    solo.syncBoard('s_curve', after, 1000, n);
+
+    const soloMap = (solo as unknown as { cellAnims: Map<number, { delayMs?: number; easing?: string }> }).cellAnims;
+    const d0 = soloMap.get(0)?.delayMs ?? 0;
+    const d1 = soloMap.get(1)?.delayMs ?? 0;
+    const dMidA = soloMap.get(10)?.delayMs ?? 0;
+    const dMidB = soloMap.get(11)?.delayMs ?? 0;
+    const dPrevLast = soloMap.get(19)?.delayMs ?? 0;
+    const dLast = soloMap.get(20)?.delayMs ?? 0;
+
+    // Bell-shaped velocity curve: middle gap is strictly smaller (faster) than start & end gaps.
+    expect(dMidB - dMidA).toBeLessThan(d1 - d0);
+    expect(dMidB - dMidA).toBeLessThan(dLast - dPrevLast);
+    expect(Math.abs((d1 - d0) - (dLast - dPrevLast))).toBeLessThanOrEqual(2);
+    expect(soloMap.get(0)?.easing).toBe('inOut');
+
+    // Individual Solo win auto-flag uses easeInOutCubic (slower early progress than easeOutCubic).
+    const earlySample = solo.getCellAnim(0, 1000 + d0 + 80);
+    expect(earlySample?.waiting).toBeUndefined();
+    const expectedEaseInOut = easeInOutCubic(earlySample!.raw);
+    expect(earlySample!.progress).toBeCloseTo(expectedEaseInOut, 4);
+
+    // Multiplayer remains linear stagger with easeOutCubic.
+    const mp = new BoardAnimationController();
+    mp.syncBoard('m_curve', before, 1000, n);
+    mp.triggerRoundFinish('win', 1000);
+    mp.syncBoard('m_curve', after, 1000, n);
+    const mpMap = (mp as unknown as { cellAnims: Map<number, { delayMs?: number; easing?: string }> }).cellAnims;
+    const m0 = mpMap.get(0)?.delayMs ?? 0;
+    const m1 = mpMap.get(1)?.delayMs ?? 0;
+    const mMidA = mpMap.get(10)?.delayMs ?? 0;
+    const mMidB = mpMap.get(11)?.delayMs ?? 0;
+    expect(Math.abs((mMidB - mMidA) - (m1 - m0))).toBeLessThanOrEqual(2);
+    expect(mpMap.get(0)?.easing).toBe('out');
   });
 });
