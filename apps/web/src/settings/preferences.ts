@@ -44,14 +44,14 @@ export const SOLO_WIN_CURVE_MAX_PEAK_PCT = 100;
 export const SOLO_CURVE_MIN_DURATION_MS = 250;
 export const SOLO_CURVE_MAX_DURATION_MS = 3000;
 export const DEFAULT_SOLO_WIN_CURVE: SoloAnimationCurveConfig = {
-  aggressiveness: 2.2,
+  aggressiveness: 3.0,
   peakPositionPct: 50,
-  durationMs: 1300,
+  durationMs: 1000,
 };
 export const DEFAULT_SOLO_OPENING_CURVE: SoloAnimationCurveConfig = {
-  aggressiveness: 2.6,
+  aggressiveness: 3.0,
   peakPositionPct: 50,
-  durationMs: 950,
+  durationMs: 1000,
 };
 export const DEFAULT_BOARD_COLORS: BoardColors = {
   unrevealed: null,

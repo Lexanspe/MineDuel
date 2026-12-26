@@ -78,6 +78,11 @@ const LONG_PRESS_CUE_MS = 220;
 
 // Shared smooth win auto-flag wave (~1.3s total across both Solo and Multiplayer).
 export const WIN_AUTO_FLAG_TOTAL_MS = 1300;
+const SOLO_AUTO_FLAG_CURVE: SoloAnimationCurveConfig = {
+  aggressiveness: 2.2,
+  peakPositionPct: 50,
+  durationMs: WIN_AUTO_FLAG_TOTAL_MS,
+};
 const WIN_AUTO_FLAG_MIN_DURATION_MS = 260;
 const WIN_AUTO_FLAG_MAX_DURATION_MS = 440;
 const WIN_AUTO_FLAG_SINGLE_DELAY_MS = 80;
@@ -451,7 +456,7 @@ export class BoardAnimationController {
       const idx = sorted[i]!;
       const frac = i / (count - 1);
       const delayMs = Math.round(
-        (isSolo ? inverseSoloCurve(frac, DEFAULT_SOLO_WIN_CURVE) : frac) * maxDelayMs,
+        (isSolo ? inverseSoloCurve(frac, SOLO_AUTO_FLAG_CURVE) : frac) * maxDelayMs,
       );
       this.cellAnims.set(idx, {
         type: 'flag_place',
@@ -810,7 +815,7 @@ export class BoardAnimationController {
       anim.easing === 'opening'
         ? easeInOutCubic(raw)
         : anim.easing === 'soloWin'
-          ? evalSoloCurve(raw, DEFAULT_SOLO_WIN_CURVE)
+          ? evalSoloCurve(raw, SOLO_AUTO_FLAG_CURVE)
           : easeOutCubic(raw);
     return {
       type: anim.type,

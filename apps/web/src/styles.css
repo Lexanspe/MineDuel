@@ -6712,11 +6712,11 @@ select {
 
 .settings-tabs-sticky {
   position: sticky;
-  top: var(--shell-header-height);
+  top: calc(var(--shell-header-height) - 2px);
   z-index: 25;
   background: var(--bg);
-  padding: 6px 0 8px;
-  margin: -6px 0 -4px;
+  padding: 8px 2px 8px;
+  margin: -8px -2px -4px;
 }
 
 @media (max-width: 768px) {

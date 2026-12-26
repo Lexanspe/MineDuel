@@ -467,6 +467,16 @@ describe('SettingsViewController', () => {
     expect(loadDebugMode()).toBe(false);
     saveDebugMode(true);
     expect(loadDebugMode()).toBe(true);
+    expect(DEFAULT_SOLO_OPENING_CURVE).toEqual({
+      aggressiveness: 3,
+      peakPositionPct: 50,
+      durationMs: 1000,
+    });
+    expect(DEFAULT_SOLO_WIN_CURVE).toEqual({
+      aggressiveness: 3,
+      peakPositionPct: 50,
+      durationMs: 1000,
+    });
     expect(loadSoloWinCurve()).toEqual(DEFAULT_SOLO_WIN_CURVE);
     expect(loadSoloOpeningCurve()).toEqual(DEFAULT_SOLO_OPENING_CURVE);
     saveSoloWinCurve({ aggressiveness: 99, peakPositionPct: -10, durationMs: 9999 });
