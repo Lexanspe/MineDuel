@@ -23,7 +23,7 @@ import {
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
-import { isEditableEventTarget, isImeComposingKeyEvent } from './inputGuard';
+import { isEditableEventTarget, isImeComposingKeyEvent, isTextEntryEventTarget } from './inputGuard';
 import { copyTextToClipboard } from './roomView';
 
 /**
@@ -101,6 +101,31 @@ export function resolveSeriesTabDot(
 
 const INSPECT_ZOOM_STEP = 1.35;
 
+export const REPLAY_SPEED_MIN = 0.25;
+export const REPLAY_SPEED_MAX = 4;
+export const REPLAY_SPEED_STEP = 0.25;
+
+export function snapReplaySpeed(raw: number): number {
+  if (!Number.isFinite(raw)) return 1;
+  const clamped = Math.max(REPLAY_SPEED_MIN, Math.min(REPLAY_SPEED_MAX, raw));
+  const snapped = Math.round(clamped / REPLAY_SPEED_STEP) * REPLAY_SPEED_STEP;
+  return Number(Math.max(REPLAY_SPEED_MIN, Math.min(REPLAY_SPEED_MAX, snapped)).toFixed(2));
+}
+
+export function formatReplaySpeed(speed: number): string {
+  const s = snapReplaySpeed(speed);
+  return `${Number(s.toFixed(2))}x`;
+}
+
+const REPLAY_ICON_PLAY =
+  '<svg class="replay-btn-icon replay-play-icon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><polygon points="2.5,1.5 10.5,6 2.5,10.5"/></svg>';
+const REPLAY_ICON_PAUSE =
+  '<svg class="replay-btn-icon replay-pause-icon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="1.5" width="3" height="9" rx="0.6"/><rect x="7" y="1.5" width="3" height="9" rx="0.6"/></svg>';
+
+function renderReplayPlayButtonContent(playing: boolean): string {
+  return `${playing ? REPLAY_ICON_PAUSE : REPLAY_ICON_PLAY}<span>${playing ? 'Pause' : 'Play'}</span>`;
+}
+
 export class ReplayViewController {
   private replay: StoredReplay | null = null;
   private board: MineBoard | null = null;
@@ -128,6 +153,7 @@ export class ReplayViewController {
   private inspectPlayerIdx: number | null = null;
   private inspectRenderer: BoardRenderer | null = null;
   private inspectKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private replayKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -146,6 +172,7 @@ export class ReplayViewController {
     private readonly onInspectOpen?: () => void,
     private readonly onInspectClose?: () => void,
     private readonly onSeriesRoundChange?: (replayId: string, seriesReplayIds: readonly string[]) => void,
+    private readonly isExternalModalOpen?: () => boolean,
   ) {}
 
   hasReplay(): boolean {
@@ -190,6 +217,13 @@ export class ReplayViewController {
       this.copySeedTimer = null;
     }
     this.copiedSeed = false;
+  }
+
+  private unbindReplayKeydown(): void {
+    if (this.replayKeydownHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.replayKeydownHandler);
+    }
+    this.replayKeydownHandler = null;
   }
 
   private closeInspectState(): void {
@@ -321,6 +355,7 @@ export class ReplayViewController {
 
   async load(replayId: string, seriesReplayIds?: readonly string[]): Promise<void> {
     this.stop();
+    this.unbindReplayKeydown();
     this.closeInspectState();
     this.clearCopySeedTimer();
     this.detailsOpen = false;
@@ -395,6 +430,7 @@ export class ReplayViewController {
     seedCtx?: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point },
   ): void {
     this.stop();
+    this.unbindReplayKeydown();
     this.closeInspectState();
     this.clearCopySeedTimer();
     this.detailsOpen = false;
@@ -433,6 +469,7 @@ export class ReplayViewController {
 
   destroy(): void {
     this.stop();
+    this.unbindReplayKeydown();
     this.closeInspectState();
     this.clearCopySeedTimer();
     this.loadSeq++;
@@ -548,7 +585,7 @@ export class ReplayViewController {
   private syncPlaybackControls(root: HTMLElement): void {
     const controls = root.querySelector('.replay-controls');
     controls?.classList.toggle('is-playing', this.playing);
-    const playHtml = `${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}`;
+    const playHtml = renderReplayPlayButtonContent(this.playing);
     const playBtn = root.querySelector('#btn-replay-play');
     if (playBtn) {
       playBtn.classList.toggle('is-playing', this.playing);
@@ -559,10 +596,16 @@ export class ReplayViewController {
       inspectPlayBtn.classList.toggle('is-playing', this.playing);
       inspectPlayBtn.innerHTML = playHtml;
     }
-    root.querySelectorAll<HTMLElement>('[data-replay-speed]').forEach((btn) => {
-      const sp = Number(btn.dataset.replaySpeed);
-      btn.classList.toggle('active', sp === this.speed);
-    });
+    const speedLabel = formatReplaySpeed(this.speed);
+    const speedSlider = root.querySelector('#replay-speed-slider') as HTMLInputElement | null;
+    if (speedSlider) {
+      speedSlider.value = String(this.speed);
+      speedSlider.setAttribute('aria-valuetext', speedLabel);
+    }
+    const speedVal = root.querySelector('#replay-speed-value');
+    if (speedVal) {
+      speedVal.textContent = speedLabel;
+    }
   }
 
   private syncFocusUi(root: HTMLElement): void {
@@ -764,17 +807,24 @@ export class ReplayViewController {
 
         <div class="play-card replay-stage-card">
           <div class="replay-controls${this.playing ? ' is-playing' : ''}">
-            <button class="btn btn-primary btn-sm${this.playing ? ' is-playing' : ''}" id="btn-replay-play">${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}</button>
+            <button class="btn btn-primary btn-sm replay-play-btn${this.playing ? ' is-playing' : ''}" id="btn-replay-play">${renderReplayPlayButtonContent(this.playing)}</button>
             <button class="btn btn-sm" id="btn-replay-restart">Restart</button>
             <input type="range" id="replay-scrubber" min="0" max="${Math.max(1, Math.round(this.durationMs))}" value="${Math.round(this.currentOffsetMs)}" />
             <span class="mono" id="replay-time" style="font-size:12.5px">${formatTimeMs(this.currentOffsetMs, 2)} / ${formatTimeMs(this.durationMs, 2)}</span>
-            <div class="tabs speed-tabs" role="group" aria-label="Playback speed">
-              ${[0.5, 1, 2, 4]
-                .map(
-                  (sp) =>
-                    `<button class="tab-btn${this.speed === sp ? ' active' : ''}" type="button" data-replay-speed="${sp}">${sp}x</button>`,
-                )
-                .join('')}
+            <div class="replay-speed-control" role="group" aria-label="Playback speed">
+              <label class="replay-speed-label muted" for="replay-speed-slider">Speed</label>
+              <input
+                type="range"
+                class="replay-speed-slider"
+                id="replay-speed-slider"
+                min="${REPLAY_SPEED_MIN}"
+                max="${REPLAY_SPEED_MAX}"
+                step="${REPLAY_SPEED_STEP}"
+                value="${this.speed}"
+                aria-label="Playback speed"
+                aria-valuetext="${formatReplaySpeed(this.speed)}"
+              />
+              <span class="mono replay-speed-value" id="replay-speed-value">${formatReplaySpeed(this.speed)}</span>
             </div>
           </div>
           ${focusSwitcherHtml}
@@ -859,7 +909,7 @@ export class ReplayViewController {
             <canvas id="replay-inspect-canvas"></canvas>
           </div>
           <div class="replay-inspect-footer">
-            <button type="button" class="btn btn-primary btn-sm${this.playing ? ' is-playing' : ''}" id="btn-replay-inspect-play">${this.playing ? '<span class="replay-live-dot" aria-hidden="true"></span>Pause' : 'Play'}</button>
+            <button type="button" class="btn btn-primary btn-sm replay-play-btn${this.playing ? ' is-playing' : ''}" id="btn-replay-inspect-play">${renderReplayPlayButtonContent(this.playing)}</button>
             <input type="range" id="replay-inspect-scrubber" min="0" max="${Math.max(1, Math.round(this.durationMs))}" value="${Math.round(this.currentOffsetMs)}" aria-label="Replay timeline" />
             <span class="mono replay-inspect-time" id="replay-inspect-time">${formatTimeMs(this.currentOffsetMs, 2)} / ${formatTimeMs(this.durationMs, 2)}</span>
           </div>
@@ -870,6 +920,7 @@ export class ReplayViewController {
 
   bind(root: HTMLElement): void {
     this.boundRoot = root;
+    this.unbindReplayKeydown();
     this.renderers.forEach((r) => r.destroy());
     this.renderers = [];
     this.closeInspectState();
@@ -1033,13 +1084,30 @@ export class ReplayViewController {
     bindScrubber(root.querySelector('#replay-scrubber'));
     bindScrubber(root.querySelector('#replay-inspect-scrubber'));
 
-    root.querySelectorAll<HTMLElement>('[data-replay-speed]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.speed = Number(btn.dataset.replaySpeed) || 1;
-        this.syncPlaybackControls(root);
-        triggerAnimClass(btn, 'copy-snap', this.isAnimationsEnabled());
-      });
+    root.querySelector('#replay-speed-slider')?.addEventListener('input', (ev) => {
+      this.speed = snapReplaySpeed(Number((ev.target as HTMLInputElement).value));
+      this.syncPlaybackControls(root);
     });
+
+    if (typeof window !== 'undefined') {
+      this.replayKeydownHandler = (ev: KeyboardEvent) => {
+        if (ev.code !== 'Space' && ev.key !== ' ') return;
+        if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        if (isTextEntryEventTarget(ev.target) || isImeComposingKeyEvent(ev)) return;
+        if (this.isExternalModalOpen?.()) return;
+        const target = ev.target as { closest?: (sel: string) => unknown } | null;
+        if (target && typeof target.closest === 'function' && target.closest('.modal-backdrop')) {
+          return;
+        }
+        ev.preventDefault();
+        const triggerBtn =
+          this.inspectPlayerIdx !== null
+            ? root.querySelector('#btn-replay-inspect-play')
+            : root.querySelector('#btn-replay-play');
+        togglePlay(triggerBtn);
+      };
+      window.addEventListener('keydown', this.replayKeydownHandler);
+    }
 
     if (this.playing) {
       this.startPlaybackLoop(root);

@@ -1388,6 +1388,7 @@ const replayView = new ReplayViewController(
   (replayId, seriesReplayIds) => {
     router.replace({ view: 'replay', replayId, seriesReplayIds });
   },
+  () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {

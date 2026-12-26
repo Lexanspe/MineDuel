@@ -11,6 +11,7 @@ import {
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
+import { bindWheelNumberInputs } from './wheelNumberInput';
 
 const ROOM_CODE_COPIED_MS = 1600;
 
@@ -63,6 +64,7 @@ export class RoomViewController {
   private draftH = 16;
   private draftM = 40;
   private boardError = '';
+  private disposeWheelInputs: (() => void) | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -76,6 +78,8 @@ export class RoomViewController {
   }
 
   destroy(): void {
+    this.disposeWheelInputs?.();
+    this.disposeWheelInputs = null;
     this.copyCodeEpoch += 1;
     this.copyLinkEpoch += 1;
     if (this.copyLinkTimer) {
@@ -282,6 +286,8 @@ export class RoomViewController {
   }
 
   bind(root: HTMLElement): void {
+    this.disposeWheelInputs?.();
+    this.disposeWheelInputs = null;
     const room = this.client.getSnapshot().room;
     if (!room) return;
 
@@ -455,6 +461,27 @@ export class RoomViewController {
         }
       });
     }
+
+    this.disposeWheelInputs = bindWheelNumberInputs({
+      widthInput: root.querySelector('#room-width') as HTMLInputElement | null,
+      heightInput: root.querySelector('#room-height') as HTMLInputElement | null,
+      minesInput: root.querySelector('#room-mines') as HTMLInputElement | null,
+      getValues: () => ({
+        width: this.draftW,
+        height: this.draftH,
+        mines: this.draftM,
+        mode: this.client.getSnapshot().room?.config.mode ?? room.config.mode,
+      }),
+      onChange: (next) => {
+        this.draftW = next.width;
+        this.draftH = next.height;
+        this.draftM = next.mines;
+        this.boardError = '';
+        syncBoardError();
+        syncMineBoundsUi();
+        syncApplyDirty();
+      },
+    });
   }
 
   private syncCopyLinkUi(root: HTMLElement, copied: boolean, animate: boolean): void {

@@ -14,7 +14,7 @@ export interface ActiveCellAnimation {
   readonly startedAtMs: number;
   readonly durationMs: number;
   readonly delayMs?: number;
-  readonly easing?: 'out' | 'opening' | 'soloWin';
+  readonly easing?: 'out' | 'opening' | 'soloWin' | 'soft';
 }
 
 export interface SampledCellAnimation {
@@ -57,7 +57,12 @@ const FLAG_REMOVE_DURATION_MS = 90;
 const CLEAN_REVEAL_DURATION_MS = 170;
 const CLEAN_FLAG_PLACE_DURATION_MS = 155;
 const CLEAN_FLAG_REMOVE_DURATION_MS = 140;
-const CLEAN_MULTI_REVEAL_MAX_DELAY_MS = 45;
+export const FLOOD_FILL_MIN_CELLS = 4;
+const FLOOD_FILL_REVEAL_DURATION_MS = 220;
+const FLOOD_FILL_DIST_MS = 22;
+const FLOOD_FILL_MAX_DELAY_MS = 180;
+const SMALL_MULTI_REVEAL_DIST_MS = 8;
+const SMALL_MULTI_REVEAL_MAX_DELAY_MS = 28;
 const FIRST_WAVE_REVEAL_DURATION_MS = 220;
 const FIRST_WAVE_MAX_DELAY_MS = 140;
 const FIRST_WAVE_DIST_MS = 16;
@@ -126,6 +131,11 @@ export function getChaseUrgency(
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
   return 1 - inv * inv * inv;
+}
+
+function easeInOutQuad(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped < 0.5 ? 2 * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 2) / 2;
 }
 
 export function easeInOutCubic(t: number): number {
@@ -694,7 +704,7 @@ export class BoardAnimationController {
               easing: isSolo ? 'opening' : 'out',
             });
           }
-        } else if (isClean) {
+        } else {
           let cx = 0;
           let cy = 0;
           if (origin !== null) {
@@ -710,21 +720,32 @@ export class BoardAnimationController {
             cx = sumX / newlyRevealed.length;
             cy = sumY / newlyRevealed.length;
           }
-          for (const idx of newlyRevealed) {
-            const x = idx % width;
-            const y = Math.floor(idx / width);
-            const delayMs = Math.min(
-              CLEAN_MULTI_REVEAL_MAX_DELAY_MS,
-              Math.round(Math.hypot(x - cx, y - cy) * 8),
-            );
-            if (delayMs > 0) {
-              this.cellAnims.set(idx, {
-                type: 'reveal',
-                startedAtMs: nowMs,
-                durationMs: revealDuration,
-                delayMs,
-              });
-            }
+
+          let minDist = Infinity;
+          const dists = new Array<number>(newlyRevealed.length);
+          for (let i = 0; i < newlyRevealed.length; i++) {
+            const idx = newlyRevealed[i]!;
+            const d = Math.hypot((idx % width) - cx, Math.floor(idx / width) - cy);
+            dists[i] = d;
+            if (d < minDist) minDist = d;
+          }
+
+          const isFloodFill = newlyRevealed.length >= FLOOD_FILL_MIN_CELLS;
+          const durMs = isFloodFill ? FLOOD_FILL_REVEAL_DURATION_MS : revealDuration;
+          const distMs = isFloodFill ? FLOOD_FILL_DIST_MS : SMALL_MULTI_REVEAL_DIST_MS;
+          const maxDelayMs = isFloodFill ? FLOOD_FILL_MAX_DELAY_MS : SMALL_MULTI_REVEAL_MAX_DELAY_MS;
+          const easing = isFloodFill ? 'soft' : 'out';
+
+          for (let i = 0; i < newlyRevealed.length; i++) {
+            const idx = newlyRevealed[i]!;
+            const delayMs = Math.min(maxDelayMs, Math.round((dists[i]! - minDist) * distMs));
+            this.cellAnims.set(idx, {
+              type: 'reveal',
+              startedAtMs: nowMs,
+              durationMs: durMs,
+              delayMs,
+              easing,
+            });
           }
         }
       } else if (newlyRevealed.length > 0) {
@@ -816,7 +837,9 @@ export class BoardAnimationController {
         ? easeInOutCubic(raw)
         : anim.easing === 'soloWin'
           ? evalSoloCurve(raw, SOLO_AUTO_FLAG_CURVE)
-          : easeOutCubic(raw);
+          : anim.easing === 'soft'
+            ? easeInOutQuad(raw)
+            : easeOutCubic(raw);
     return {
       type: anim.type,
       raw,

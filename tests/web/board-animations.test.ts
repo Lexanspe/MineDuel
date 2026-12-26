@@ -4,6 +4,7 @@ import type { PublicCellState } from '@minesweeper/protocol';
 import {
   BoardAnimationController,
   CHASE_URGENCY_MS,
+  FLOOD_FILL_MIN_CELLS,
   WIN_AUTO_FLAG_TOTAL_MS,
   computeChaseDrainRatio,
   createConfettiSpecs,
@@ -297,27 +298,78 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(ctrl.getCellAnim(1, 1520)?.type).toBe('flag_remove');
     expect(ctrl.getCellAnim(1, 1541)).toBeNull();
 
-    // Multi-cell reveal wave on a 10-wide strip caps stagger <= 45ms so total settle <= 215ms.
+    // Multi-cell flood-fill wave (>= 4 cells) radiates softly outward with easeInOutQuad, capped <= 400ms.
     const rowHidden = new Array<PublicCellState>(10).fill('hidden');
     const rowRevealed = new Array<PublicCellState>(10).fill('revealed');
     ctrl.syncBoard('c_wave', rowHidden, 2000, 10);
     ctrl.syncBoard('c_wave', rowRevealed, 2010, 10);
 
-    // Center cell starts immediately; outer edge starts in brief waiting phase.
+    // Center cell starts immediately; outer edge waits briefly (capped <= 180ms).
     expect(ctrl.getCellAnim(4, 2015)?.waiting).toBeUndefined();
     expect(ctrl.getCellAnim(0, 2015)?.waiting).toBe(true);
-    // Past max delay (45ms), outer cell is actively animating.
-    expect(ctrl.getCellAnim(0, 2060)?.waiting).toBeUndefined();
-    expect(ctrl.getCellAnim(0, 2060)?.type).toBe('reveal');
-    // Entire wave settles cleanly by 215ms.
-    expect(ctrl.hasActive(2230)).toBe(false);
+    // Past max delay (180ms), outer cell is actively animating.
+    expect(ctrl.getCellAnim(0, 2120)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(0, 2120)?.type).toBe('reveal');
+    // Entire wave settles cleanly by 400ms (180ms delay + 220ms duration).
+    expect(ctrl.hasActive(2420)).toBe(false);
 
     // Disabling animations clears and suppresses Clean animations too.
-    ctrl.syncBoard('c_wave', rowHidden, 2300, 10);
-    ctrl.syncBoard('c_wave', rowRevealed, 2310, 10);
+    ctrl.syncBoard('c_wave', rowHidden, 2500, 10);
+    ctrl.syncBoard('c_wave', rowRevealed, 2510, 10);
     ctrl.setEnabled(false);
-    expect(ctrl.hasActive(2315)).toBe(false);
-    expect(ctrl.getCellAnim(0, 2315)).toBeNull();
+    expect(ctrl.hasActive(2515)).toBe(false);
+    expect(ctrl.getCellAnim(0, 2515)).toBeNull();
+  });
+
+  it('animates mid-game flood-fill reveals softly in both Classic and Clean while keeping single clicks fast', () => {
+    expect(FLOOD_FILL_MIN_CELLS).toBe(4);
+    for (const style of ['classic', 'clean'] as const) {
+      const ctrl = new BoardAnimationController();
+      ctrl.setStyle(style);
+
+      const total = 100;
+      const hidden = new Array<PublicCellState>(total).fill('hidden');
+      const afterOpening = hidden.slice();
+      afterOpening[0] = 'revealed';
+      afterOpening[1] = 'revealed';
+
+      // Initial baseline + first manual wave completes so next multi-cell reveal is mid-game.
+      ctrl.syncBoard(`ff_${style}`, hidden, 1000, 10);
+      ctrl.setNextRevealOrigin({ x: 0, y: 0 });
+      ctrl.syncBoard(`ff_${style}`, afterOpening, 1010, 10);
+
+      // Single mid-game reveal stays snappy (100ms Classic / 170ms Clean).
+      const afterSingle = afterOpening.slice();
+      afterSingle[2] = 'revealed';
+      ctrl.setNextRevealOrigin({ x: 2, y: 0 });
+      ctrl.syncBoard(`ff_${style}`, afterSingle, 2000, 10);
+      const singleEndMs = style === 'classic' ? 100 : 170;
+      expect(ctrl.getCellAnim(2, 2000 + singleEndMs - 10)?.type).toBe('reveal');
+      expect(ctrl.getCellAnim(2, 2000 + singleEndMs + 5)).toBeNull();
+
+      // Mid-game flood-fill (9 cells) from clicked origin (5, 5) ripples outward softly <= 400ms.
+      const afterFlood = afterSingle.slice();
+      for (let y = 4; y <= 6; y++) {
+        for (let x = 4; x <= 6; x++) {
+          afterFlood[y * 10 + x] = 'revealed';
+        }
+      }
+      ctrl.setNextRevealOrigin({ x: 5, y: 5 });
+      ctrl.syncBoard(`ff_${style}`, afterFlood, 3000, 10);
+
+      const centerEarly = ctrl.getCellAnim(55, 3010);
+      const cornerEarly = ctrl.getCellAnim(44, 3010);
+      expect(centerEarly?.type).toBe('reveal');
+      expect(centerEarly?.waiting).toBeUndefined();
+      expect(cornerEarly?.waiting).toBe(true);
+
+      // Soft easeInOutQuad check at 25% raw progress: 2 * 0.25^2 = 0.125 (gentler than easeOutCubic 0.578).
+      const centerQuarter = ctrl.getCellAnim(55, 3055);
+      expect(centerQuarter?.progress).toBeCloseTo(0.125, 3);
+
+      // Entire flood-fill settles within 400ms.
+      expect(ctrl.hasActive(3410)).toBe(false);
+    }
   });
 
   it('animates opening and first-tap radial reveal waves outward from the origin in both themes', () => {

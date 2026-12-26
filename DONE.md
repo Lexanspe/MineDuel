@@ -4,6 +4,12 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Replay speed slider** — Replaced the 4 fixed speed buttons with a stepped `0.25x–4x` slider (`#replay-speed-slider`, `0.25x` increments) with clean float-free labels and seamless mid-playback speed changes.
+- [x] **Replay Spacebar shortcut** — Added `Space` play/pause toggle across normal Replay and fullscreen Inspect views with scroll prevention and text-input/IME/modal guards.
+- [x] **Replay pause icon** — Replaced the square stop indicator with matching inline SVG play triangle and two-bar pause (`||`) icons.
+- [x] **Soft mid-game flood-fill reveal** — Added an outward radial `easeInOutQuad` ripple (capped `<= 400ms`, zero camera movement) for multi-cell reveals (`>= 4` cells) across Classic and Clean themes.
+- [x] **Custom board scroll input** — Added mouse-wheel incrementing/decrementing with dynamic mines clamping and temporary boundary toasts on Custom Room and Solo custom Width/Height/Mines fields.
+
 - [x] **Profile animation flicker fix** — Removed duplicate `view-enter` class inside `ProfileViewController` and added `getRenderKey`/`patch` surgical DOM updates for stats scope, Elo chart mode, and match history filters.
 - [x] **Camera parameters strictly in Debug Mode** — Removed `k`/peak/duration readouts and debug hints from the user-facing Settings Camera card so all camera tuning controls live strictly inside `Debug Mode`.
 - [x] **Curated color presets (PC & Mobile)** — Added 6 explicit hex `BOARD_COLOR_PRESETS` (`Default`, `Slate`, `Forest`, `Sandstone`, `Midnight`, `Parchment`) with split-tone swatches and active highlight in Settings on both desktop and mobile.

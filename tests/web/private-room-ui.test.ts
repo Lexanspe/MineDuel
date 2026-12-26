@@ -3,6 +3,11 @@ import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { RoomSnapshot } from '@minesweeper/protocol';
 import { LobbyViewController } from '../../apps/web/src/views/lobbyView';
 import { RoomViewController, copyTextToClipboard } from '../../apps/web/src/views/roomView';
+import {
+  WHEEL_BOUND_TOAST_MS,
+  bindWheelNumberInputs,
+  stepBoundedInteger,
+} from '../../apps/web/src/views/wheelNumberInput';
 
 function makeRoom(overrides: Partial<RoomSnapshot> = {}): RoomSnapshot {
   return {
@@ -629,5 +634,131 @@ describe('Private Room code Copy button', () => {
     expect(codeBadge.classList.contains('is-copied')).toBe(false);
     expect(copyBtn.innerHTML).toBe('');
     expect(roomView.render(snap)).not.toContain('is-copied');
+  });
+});
+
+describe('Custom board mouse-wheel input adjustment', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('steps bounded integers cleanly and flags min/max hits', () => {
+    expect(stepBoundedInteger(16, 1, 5, 40)).toEqual({ value: 17, hitBound: null });
+    expect(stepBoundedInteger(16, -1, 5, 40)).toEqual({ value: 15, hitBound: null });
+    expect(stepBoundedInteger(5, -1, 5, 40)).toEqual({ value: 5, hitBound: 'min' });
+    expect(stepBoundedInteger(40, 1, 5, 40)).toEqual({ value: 40, hitBound: 'max' });
+    expect(stepBoundedInteger(NaN, 1, 5, 40)).toEqual({ value: 6, hitBound: null });
+  });
+
+  it('prevents page scroll, clamps mines dynamically, and shows temporary boundary toast', () => {
+    vi.useFakeTimers();
+
+    const makeToastEl = () => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        className: '',
+        textContent: '',
+        hidden: false,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        classList: {
+          add: (...tokens: string[]) => tokens.forEach((t) => classes.add(t)),
+          remove: (...tokens: string[]) => tokens.forEach((t) => classes.delete(t)),
+          contains: (t: string) => classes.has(t),
+        },
+      };
+    };
+
+    type FakeToast = ReturnType<typeof makeToastEl>;
+
+    const makeWheelField = (initialValue: number) => {
+      let toast: FakeToast | null = null;
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const field = {
+        querySelector: (sel: string) => (sel === '.field-wheel-toast' ? toast : null),
+        appendChild: (node: FakeToast) => {
+          toast = node;
+        },
+      };
+      const input = {
+        value: String(initialValue),
+        closest: (sel: string) => (sel === '.field' ? field : null),
+        addEventListener: (k: string, fn: (ev: unknown) => void) => {
+          const list = listeners.get(k) ?? [];
+          list.push(fn);
+          listeners.set(k, list);
+        },
+        removeEventListener: (k: string, fn: (ev: unknown) => void) => {
+          listeners.set(k, (listeners.get(k) ?? []).filter((f) => f !== fn));
+        },
+        wheel: (deltaY: number) => {
+          const preventDefault = vi.fn();
+          for (const fn of listeners.get('wheel') ?? []) {
+            fn({ deltaY, preventDefault });
+          }
+          return preventDefault;
+        },
+        getToast: () => toast,
+      };
+      return input;
+    };
+
+    vi.stubGlobal('document', {
+      createElement: () => makeToastEl(),
+    });
+
+    const state = { width: 10, height: 10, mines: 28, mode: 'no_guess' as const };
+    const wInput = makeWheelField(state.width);
+    const hInput = makeWheelField(state.height);
+    const mInput = makeWheelField(state.mines);
+    const onChange = vi.fn((next: { width: number; height: number; mines: number }) => {
+      state.width = next.width;
+      state.height = next.height;
+      state.mines = next.mines;
+    });
+
+    const dispose = bindWheelNumberInputs({
+      widthInput: wInput as unknown as HTMLInputElement,
+      heightInput: hInput as unknown as HTMLInputElement,
+      minesInput: mInput as unknown as HTMLInputElement,
+      getValues: () => state,
+      onChange,
+    });
+
+    // Scroll down on width shrinks board (10x10 -> 9x10) and clamps mines down to new No-Guess max (25).
+    expect(wInput.wheel(100)).toHaveBeenCalledTimes(1);
+    expect(state.width).toBe(9);
+    expect(state.mines).toBe(25);
+    expect(wInput.value).toBe('9');
+    expect(mInput.value).toBe('25');
+
+    // Scroll up on mines at max bound keeps value clamped and shows temporary boundary toast.
+    expect(mInput.wheel(-100)).toHaveBeenCalledTimes(1);
+    expect(state.mines).toBe(25);
+    expect(mInput.getToast()?.hidden).toBe(false);
+    expect(mInput.getToast()?.textContent).toBe('Max mines: 25');
+
+    // Toast fades and hides cleanly after WHEEL_BOUND_TOAST_MS.
+    vi.advanceTimersByTime(WHEEL_BOUND_TOAST_MS);
+    expect(mInput.getToast()?.hidden).toBe(true);
+
+    // Scroll down on height down to min (5) and past min shows "Min height is 5".
+    state.height = 5;
+    hInput.value = '5';
+    expect(hInput.wheel(100)).toHaveBeenCalledTimes(1);
+    expect(state.height).toBe(5);
+    expect(hInput.getToast()?.hidden).toBe(false);
+    expect(hInput.getToast()?.textContent).toBe('Min height is 5');
+
+    // Scroll up on width at max (40) shows "Max width is 40".
+    state.width = 40;
+    wInput.value = '40';
+    expect(wInput.wheel(-100)).toHaveBeenCalledTimes(1);
+    expect(wInput.getToast()?.hidden).toBe(false);
+    expect(wInput.getToast()?.textContent).toBe('Max width is 40');
+
+    dispose();
   });
 });

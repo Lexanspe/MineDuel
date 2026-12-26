@@ -43,6 +43,7 @@ import {
   playResultTransition,
   shouldAnimateResultTransition,
 } from './resultTransition';
+import { bindWheelNumberInputs } from './wheelNumberInput';
 
 const CLEAN_ICON_BACK =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
@@ -107,6 +108,7 @@ export class SoloViewController {
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private resultDismissTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanupResultTransition: (() => void) | null = null;
+  private disposeWheelInputs: (() => void) | null = null;
   private boundRoot: HTMLElement | null = null;
   private lifecycleBound = false;
 
@@ -483,6 +485,8 @@ export class SoloViewController {
   }
 
   destroy(): void {
+    this.disposeWheelInputs?.();
+    this.disposeWheelInputs = null;
     this.pauseActiveTimer();
     this.stopLoop();
     this.clearTimers();
@@ -1236,6 +1240,8 @@ export class SoloViewController {
 
   bind(root: HTMLElement): void {
     void this.onBackToLobby;
+    this.disposeWheelInputs?.();
+    this.disposeWheelInputs = null;
     if (this.subView === 'menu') {
       root.querySelectorAll<HTMLElement>('[data-solo-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1270,6 +1276,24 @@ export class SoloViewController {
       root.querySelector('#solo-custom-width')?.addEventListener('change', (ev) => onCustomChange('w', ev));
       root.querySelector('#solo-custom-height')?.addEventListener('change', (ev) => onCustomChange('h', ev));
       root.querySelector('#solo-custom-mines')?.addEventListener('change', (ev) => onCustomChange('m', ev));
+      this.disposeWheelInputs = bindWheelNumberInputs({
+        widthInput: root.querySelector('#solo-custom-width') as HTMLInputElement | null,
+        heightInput: root.querySelector('#solo-custom-height') as HTMLInputElement | null,
+        minesInput: root.querySelector('#solo-custom-mines') as HTMLInputElement | null,
+        getValues: () => ({
+          width: this.customWidth,
+          height: this.customHeight,
+          mines: this.customMines,
+          mode: this.mode,
+        }),
+        onChange: (next) => {
+          this.customWidth = next.width;
+          this.customHeight = next.height;
+          this.customMines = next.mines;
+          this.setupError = '';
+          this.patchMenu(root);
+        },
+      });
       root.querySelector('#btn-solo-resume')?.addEventListener('click', () => {
         this.resumeSavedRun();
       });
