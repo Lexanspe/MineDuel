@@ -282,13 +282,14 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect((hostHtml.match(/>Host</g) ?? [])).toHaveLength(1);
     expect(hostHtml).toContain('>Online</span>');
 
-    // Selecting Custom reveals compact 3-col inputs with Apply Custom Board disabled until dirty
+    // Selecting Custom reveals compact 3-col inputs with Apply Custom Board disabled until dirty and error hidden
     roomView.setCustomModeOpen(true);
     const customHtml = roomView.render(makeSnapshot('u_host', room));
     expect(customHtml).toContain('id="room-width"');
     expect(customHtml).toContain('id="room-height"');
     expect(customHtml).toContain('id="room-mines"');
     expect(customHtml).toMatch(/id="btn-apply-board"[^>]*disabled/);
+    expect(customHtml).toMatch(/id="room-board-error"[^>]*hidden/);
 
     // Guest sees read-only summary
     const guestHtml = roomView.render(makeSnapshot('u_guest', room));

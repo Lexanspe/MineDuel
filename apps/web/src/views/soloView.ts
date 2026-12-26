@@ -100,6 +100,7 @@ export class SoloViewController {
   private pendingPlayEnterAnim = false;
   private resultDismissed = false;
   private resultCardReady = false;
+  private endgameMinesReady = false;
   private confirmingDiscardSaved = false;
   private skipOpeningWave = false;
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -251,6 +252,7 @@ export class SoloViewController {
     this.lastResultKey = '';
     this.resultDismissed = false;
     this.resultCardReady = false;
+    this.endgameMinesReady = false;
     this.confirmingDiscardSaved = false;
     this.skipOpeningWave = true;
     this.pendingPlayEnterAnim = this.isAnimationsEnabled();
@@ -430,6 +432,7 @@ export class SoloViewController {
     this.lastResultKey = '';
     this.resultDismissed = false;
     this.resultCardReady = false;
+    this.endgameMinesReady = false;
     this.pendingPlayEnterAnim = this.isAnimationsEnabled();
     this.session = new SoloGameSession({
       mode: this.mode,
@@ -523,29 +526,38 @@ export class SoloViewController {
 
       const animate = shouldAnimateResultTransition(this.isAnimationsEnabled());
       const winCurve = outcome === 'win' ? loadSoloWinCurve() : null;
-      if (winCurve) {
-        this.renderer?.animateToCenter(
-          1,
-          animate ? winCurve.durationMs : 0,
-          (t) => evalSoloCurve(t, winCurve),
-        );
-      } else {
-        this.renderer?.animateToCenter(1, animate ? SOLO_SETTLE_CAMERA_MS : 0);
-      }
       if (animate) {
         this.resultCardReady = false;
+        this.endgameMinesReady = false;
+        this.renderer?.setCameraInputLocked(true);
+        if (winCurve) {
+          this.renderer?.animateToCenter(
+            1,
+            winCurve.durationMs,
+            (t) => evalSoloCurve(t, winCurve),
+            { lockInput: false },
+          );
+        } else {
+          this.renderer?.animateToCenter(1, SOLO_SETTLE_CAMERA_MS, undefined, { lockInput: false });
+        }
         if (this.resultRevealTimer !== null) clearTimeout(this.resultRevealTimer);
         const resultDelayMs = winCurve
           ? Math.max(450, winCurve.durationMs + 250)
           : SOLO_LOSS_RESULT_DELAY_MS;
         this.resultRevealTimer = setTimeout(() => {
           this.resultRevealTimer = null;
+          this.endgameMinesReady = true;
           this.resultCardReady = true;
+          this.renderer?.setCameraInputLocked(false);
+          this.paintFrame(root);
           this.patchResultSlot(root);
         }, resultDelayMs);
         this.syncPostGameBar(root);
         return;
       }
+      this.renderer?.animateToCenter(1, 0);
+      this.renderer?.setCameraInputLocked(false);
+      this.endgameMinesReady = true;
       this.resultCardReady = true;
     }
     this.patchResultSlot(root);
@@ -715,7 +727,9 @@ export class SoloViewController {
     const canvas = root.querySelector('#solo-board-canvas') as HTMLCanvasElement | null;
     if (canvas) {
       this.ensureRenderer(canvas, root);
-      this.renderer?.render(this.session.getRenderData(this.showMinesAfterEnd, perfNow));
+      this.renderer?.render(
+        this.session.getRenderData(this.showMinesAfterEnd && this.endgameMinesReady, perfNow),
+      );
     }
 
     const tapPrompt = root.querySelector('#solo-tap-prompt') as HTMLElement | null;
@@ -999,9 +1013,10 @@ export class SoloViewController {
       }
     }
 
-    const errEl = root.querySelector('#solo-setup-error');
+    const errEl = root.querySelector('#solo-setup-error') as HTMLElement | null;
     if (errEl) {
       errEl.textContent = this.setupError;
+      errEl.hidden = !this.setupError;
       errEl.classList.toggle('is-hidden', !this.setupError);
     }
 
@@ -1068,7 +1083,7 @@ export class SoloViewController {
         <div class="solo-menu-grid">
           <div class="card stack">
             <h2 class="card-title"><span>Setup</span></h2>
-            <div class="toast-error${this.setupError ? '' : ' is-hidden'}" id="solo-setup-error" style="margin-bottom:0">${escapeHtml(this.setupError)}</div>
+            <div class="toast-error${this.setupError ? '' : ' is-hidden'}" id="solo-setup-error" style="margin-bottom:0"${this.setupError ? '' : ' hidden'}>${escapeHtml(this.setupError)}</div>
             <div class="profile-filter-group">
               <div class="profile-filter-label mono">Difficulty</div>
               <div class="solo-preset-grid" role="group" aria-label="Difficulty preset">

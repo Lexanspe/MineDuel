@@ -266,7 +266,7 @@ export class MatchViewController {
   private rafId: number | null = null;
   private leftClickChord = loadLeftClickChord();
   private showMinesAfterRound = true;
-  private userToggledShowMinesRoundKey: string | null = null;
+  private endgameMinesRevealedRoundKey: string | null = null;
   private inputMode: BoardInputMode = loadInputMode();
   private boardZoom = 1;
   private mobileDetailsOpen = false;
@@ -365,21 +365,12 @@ export class MatchViewController {
     return m.matchEnded === null && m.phase !== 'ENDED';
   }
 
-  private shouldShowMinesOverlay(m: ActiveMatchView, myId: string): boolean {
+  private shouldShowMinesOverlay(m: ActiveMatchView, _myId: string): boolean {
     const isCleared =
       m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells);
     if (isCleared) return false;
     const roundKey = `${m.matchId}:${m.roundNumber}`;
-    if (this.userToggledShowMinesRoundKey === roundKey) {
-      return this.showMinesAfterRound;
-    }
-    const r = m.lastRoundEnded;
-    if (
-      r &&
-      r.roundNumber === m.roundNumber &&
-      r.winnerUserId === myId &&
-      (r.reason === 'OPPONENT_HIT_MINE' || r.reason === 'FORFEIT')
-    ) {
+    if (this.endgameMinesRevealedRoundKey !== roundKey) {
       return false;
     }
     return this.showMinesAfterRound;
@@ -507,6 +498,7 @@ export class MatchViewController {
       this.resultRevealTimer = null;
     }
     this.delayedResultRoundKey = null;
+    this.renderer?.setCameraInputLocked(false);
   }
 
   destroy(): void {
@@ -544,7 +536,7 @@ export class MatchViewController {
     this.lastMistakeCount = 0;
     this.lastResultKey = '';
     this.lastEloKey = '';
-    this.userToggledShowMinesRoundKey = null;
+    this.endgameMinesRevealedRoundKey = null;
     this.finishedRoundKey = null;
     this.animatedResultReplayId = null;
     this.animatedEloMatchId = null;
@@ -906,10 +898,6 @@ export class MatchViewController {
     });
     slot.querySelector('#chk-show-mines')?.addEventListener('change', (ev) => {
       const checked = (ev.target as HTMLInputElement).checked;
-      const cur = this.client.getSnapshot().match;
-      if (cur) {
-        this.userToggledShowMinesRoundKey = `${cur.matchId}:${cur.roundNumber}`;
-      }
       this.showMinesAfterRound = checked;
       (ev.target as HTMLElement).closest('.toggle-pill')?.classList.toggle('is-checked', checked);
       this.paintFrame(root);
@@ -1032,7 +1020,7 @@ export class MatchViewController {
       this.lastMistakeCount = m.mistakeCount;
       this.outcomeDismissedKey = null;
       this.resultStatsOpen = false;
-      this.userToggledShowMinesRoundKey = null;
+      this.endgameMinesRevealedRoundKey = null;
       this.prevRoundNumber = m.roundNumber;
     }
 
@@ -1122,39 +1110,47 @@ export class MatchViewController {
         this.boardAnim.triggerRoundFinish(outcome, performance.now());
         if (outcome === 'win') {
           this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-finish-win');
-          this.renderer?.animateToCenter(1, shouldAnimateResultTransition(anim) ? 650 : 0);
           if (this.winConfettiRoundKey !== finKey) {
             this.winConfettiRoundKey = finKey;
             this.spawnWinConfetti(root);
           }
-          // Let the win auto-flag wave or green opponent-mine banner + camera zoom-out finish before showing the result card.
-          if (
-            shouldAnimateResultTransition(anim) &&
-            (m.status === 'FINISHED' || m.lastRoundEnded.reason === 'OPPONENT_HIT_MINE')
-          ) {
-            this.clearResultRevealTimer();
-            this.delayedResultRoundKey = finKey;
-            this.resultRevealTimer = setTimeout(
-              () => {
-                this.resultRevealTimer = null;
-                this.delayedResultRoundKey = null;
-                const latest = this.client.getSnapshot();
-                if (latest.match) {
-                  this.patchResultSlot(root, latest);
-                }
-              },
-              m.status === 'FINISHED' ? 1150 : 700,
-            );
-          }
         } else if (outcome === 'loss' || m.status === 'LOST_MINE') {
-          this.clearResultRevealTimer();
           this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-blast-loss');
+        }
+
+        const animate = shouldAnimateResultTransition(anim);
+        const isClearedNow =
+          m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells);
+        if (animate) {
+          this.clearResultRevealTimer();
+          this.endgameMinesRevealedRoundKey = null;
+          this.renderer?.setCameraInputLocked(true);
+          this.renderer?.animateToCenter(1, 650, undefined, { lockInput: false });
+          this.delayedResultRoundKey = finKey;
+          this.resultRevealTimer = setTimeout(
+            () => {
+              this.resultRevealTimer = null;
+              this.delayedResultRoundKey = null;
+              this.endgameMinesRevealedRoundKey = finKey;
+              this.renderer?.setCameraInputLocked(false);
+              const latest = this.client.getSnapshot();
+              if (latest.match) {
+                this.patchResultSlot(root, latest);
+                this.paintFrame(root);
+              }
+            },
+            isClearedNow ? 1150 : 680,
+          );
         } else {
           this.clearResultRevealTimer();
+          this.endgameMinesRevealedRoundKey = finKey;
+          this.renderer?.animateToCenter(1, 0);
+          this.renderer?.setCameraInputLocked(false);
         }
       }
     } else {
       this.finishedRoundKey = null;
+      this.endgameMinesRevealedRoundKey = null;
       this.clearResultRevealTimer();
     }
 
@@ -1679,6 +1675,7 @@ export class MatchViewController {
     this.lastResultKey = '';
     this.lastEloKey = '';
     this.finishedRoundKey = m.lastRoundEnded ? `${m.matchId}:${m.lastRoundEnded.roundNumber}` : null;
+    this.endgameMinesRevealedRoundKey = this.finishedRoundKey;
     this.animatedResultReplayId = m.lastRoundEnded ? m.lastRoundEnded.replayId : null;
     this.animatedEloMatchId = m.matchEnded ? m.matchId : null;
     this.eloAnim = null;

@@ -380,19 +380,33 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(unrankedHtml).toContain('>Forfeit</span>');
     expect(html).toContain('class="clean-icon-btn" id="btn-match-clean-exit" aria-label="Exit match"');
 
-    // Opponent mine hit suppresses automatic mine flash / Show Mines default for the winner.
+    // Mines stay hidden while the endgame camera animation is playing, then reveal afterward for inspection.
     const oppHitWinCtrl = new MatchViewController(fakeClient, () => {}, () => {}, () => true);
     const oppHitWinMatch = makeMatch({
       phase: 'ENDED',
       status: 'WON',
       lastRoundEnded: makeRoundEnded('u1', 'OPPONENT_HIT_MINE', true),
     });
-    const shouldShow = (
-      oppHitWinCtrl as unknown as {
-        shouldShowMinesOverlay: (m: ActiveMatchView, myId: string) => boolean;
-      }
-    ).shouldShowMinesOverlay(oppHitWinMatch, 'u1');
-    expect(shouldShow).toBe(false);
+    const checkShowMines = (ctrlRef: MatchViewController, matchRef: ActiveMatchView, myId: string) =>
+      (
+        ctrlRef as unknown as {
+          shouldShowMinesOverlay: (m: ActiveMatchView, id: string) => boolean;
+        }
+      ).shouldShowMinesOverlay(matchRef, myId);
+    expect(checkShowMines(oppHitWinCtrl, oppHitWinMatch, 'u1')).toBe(false);
+
+    (oppHitWinCtrl as unknown as { endgameMinesRevealedRoundKey: string | null }).endgameMinesRevealedRoundKey =
+      `${oppHitWinMatch.matchId}:${oppHitWinMatch.roundNumber}`;
+    expect(checkShowMines(oppHitWinCtrl, oppHitWinMatch, 'u1')).toBe(true);
+
+    // Cleared win keeps mines auto-flagged (never shown as mine icons) even after animation completes.
+    const clearedWinMatch = makeMatch({
+      phase: 'ENDED',
+      status: 'FINISHED',
+      lastRoundEnded: makeRoundEnded('u1', 'SOLVED_FIRST', true),
+    });
+    expect(checkShowMines(oppHitWinCtrl, clearedWinMatch, 'u1')).toBe(false);
+
     const oppHitBannerHtml = oppHitWinCtrl.render(makeSnap(oppHitWinMatch));
     expect(oppHitBannerHtml).toContain('class="board-outcome-banner is-visible tone-win"');
     expect(oppHitBannerHtml).toContain('Opponent hit a mine');

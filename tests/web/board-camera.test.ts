@@ -11,6 +11,7 @@ import {
   zoomCameraAtPoint,
 } from '../../apps/web/src/canvas/boardCamera';
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../../apps/web/src/canvas/boardInput';
+import { BoardRenderer } from '../../apps/web/src/canvas/boardRenderer';
 
 describe('boardCamera focal-point zoom, centering, and overscroll', () => {
   it('centers boards initially at 100% and lets any edge reach the viewport center', () => {
@@ -169,5 +170,81 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
     expect(computeOpeningFocusZoom(300, 400, 80, 1)).toBe(BOARD_MIN_ZOOM);
     expect(computeOpeningFocusZoom(2000, 1600, 6, 1)).toBe(BOARD_MAX_ZOOM);
     expect(computeOpeningFocusZoom(0, 0, 24, 1)).toBe(1);
+  });
+
+  it('locks camera pan and zoom during endgame animation and unlocks afterward for inspection', () => {
+    const noop = () => {};
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const makeEmitter = () => ({
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener: noop,
+    });
+    const vp = {
+      ...makeEmitter(),
+      clientWidth: 400,
+      clientHeight: 400,
+      style: { cursor: '', transform: '', transformOrigin: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+    };
+    const canvas = {
+      ...makeEmitter(),
+      parentElement: vp,
+      classList: { add: noop, remove: noop, toggle: () => false },
+      width: 320,
+      height: 320,
+      style: { width: '320px', height: '320px', cursor: '', transform: '', transformOrigin: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 320 }),
+      getContext: () =>
+        new Proxy(
+          { measureText: () => ({ width: 8 }) },
+          { get: (t, p) => (p in t ? (t as Record<PropertyKey, unknown>)[p] : noop), set: () => true },
+        ),
+    } as unknown as HTMLCanvasElement;
+    const origWindow = globalThis.window;
+    globalThis.window = {
+      devicePixelRatio: 1,
+      innerWidth: 1200,
+      ...makeEmitter(),
+    } as unknown as Window & typeof globalThis;
+
+    try {
+      const renderer = new BoardRenderer(canvas, {
+        interactive: true,
+        desktopCameraControls: true,
+        callbacks: { isInputEnabled: () => false },
+      });
+      renderer.render({
+        boardKey: 'lock-test',
+        width: 4,
+        height: 4,
+        cells: new Array(16).fill('hidden'),
+        values: new Int8Array(16).fill(-1),
+      });
+
+      renderer.setCameraInputLocked(true);
+      expect(renderer.isCameraInputLocked()).toBe(true);
+      renderer.setZoom(3, { center: true });
+      expect(renderer.getZoom()).toBe(1);
+
+      let wheelPrevented = false;
+      const wheelHandlers = listeners.get('wheel') ?? [];
+      for (const h of wheelHandlers) {
+        h({ deltaY: -120, deltaMode: 0, ctrlKey: false, clientX: 200, clientY: 200, preventDefault: () => { wheelPrevented = true; } });
+      }
+      expect(wheelPrevented).toBe(true);
+      expect(renderer.getZoom()).toBe(1);
+
+      renderer.setCameraInputLocked(false);
+      expect(renderer.isCameraInputLocked()).toBe(false);
+      renderer.setZoom(2.5, { center: true });
+      expect(renderer.getZoom()).toBe(2.5);
+      renderer.destroy();
+    } finally {
+      globalThis.window = origWindow;
+    }
   });
 });

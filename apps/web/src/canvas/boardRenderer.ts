@@ -363,6 +363,7 @@ export class BoardRenderer {
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
   private wheelRenderTimer: ReturnType<typeof setTimeout> | null = null;
   private cameraAnimRafId: number | null = null;
+  private cameraInputLocked = false;
   private middlePanning = false;
   private middlePanLastX = 0;
   private middlePanLastY = 0;
@@ -508,8 +509,21 @@ export class BoardRenderer {
     this.canvas.style.transform = `translate3d(${this.camera.panX.toFixed(2)}px, ${this.camera.panY.toFixed(2)}px, 0) scale(${(this.camera.zoom * this.fitScale).toFixed(4)})`;
   }
 
+  setCameraInputLocked(locked: boolean): void {
+    this.cameraInputLocked = locked;
+    if (locked) {
+      this.stopMiddlePan();
+      this.touch.reset();
+      this.clearWheelRenderTimer();
+    }
+  }
+
+  isCameraInputLocked(): boolean {
+    return this.cameraInputLocked;
+  }
+
   setZoom(nextZoom: number, options?: { center?: boolean }): void {
-    if (!this.interactive) return;
+    if (!this.interactive || this.cameraInputLocked) return;
     this.cancelCameraAnimation();
     const prevZoom = this.camera.zoom;
     const bounds = this.getBounds();
@@ -546,9 +560,14 @@ export class BoardRenderer {
     fitScale?: number;
     targetZoom?: number;
     prevViewportTop?: number;
+    lockInput?: boolean;
   }): void {
-    if (!this.interactive || !this.lastData) return;
+    if (!this.interactive || !this.lastData) {
+      if (options?.lockInput) this.setCameraInputLocked(false);
+      return;
+    }
     this.cancelCameraAnimation();
+    if (options?.lockInput) this.setCameraInputLocked(true);
 
     const nextFit = Math.max(0.5, Math.min(1, options?.fitScale ?? 1));
     const targetZoom = options?.targetZoom ?? this.camera.zoom;
@@ -595,6 +614,7 @@ export class BoardRenderer {
       if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
         this.callbacks.onZoomChange?.(this.camera.zoom);
       }
+      if (options?.lockInput) this.setCameraInputLocked(false);
       this.rerenderLast();
       return;
     }
@@ -621,6 +641,7 @@ export class BoardRenderer {
         this.fitScale = nextFit;
         this.camera = targetCam;
         this.applyCameraTransform();
+        if (options?.lockInput) this.setCameraInputLocked(false);
         if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
           this.callbacks.onZoomChange?.(this.camera.zoom);
         }
@@ -638,9 +659,15 @@ export class BoardRenderer {
     targetZoom = 1,
     durationMs = 280,
     easingFn?: (t: number) => number,
+    options?: { lockInput?: boolean; onComplete?: () => void },
   ): void {
-    if (!this.interactive || !this.lastData) return;
+    if (!this.interactive || !this.lastData) {
+      if (options?.lockInput) this.setCameraInputLocked(false);
+      options?.onComplete?.();
+      return;
+    }
     this.cancelCameraAnimation();
+    if (options?.lockInput) this.setCameraInputLocked(true);
     const bounds = this.getBounds();
     const target = centerCamera(targetZoom, bounds);
     const start = { ...this.camera };
@@ -648,7 +675,11 @@ export class BoardRenderer {
       Math.abs(start.zoom - target.zoom) < 0.001 &&
       Math.abs(start.panX - target.panX) < 0.5 &&
       Math.abs(start.panY - target.panY) < 0.5;
-    if (unchanged) return;
+    if (unchanged) {
+      if (options?.lockInput) this.setCameraInputLocked(false);
+      options?.onComplete?.();
+      return;
+    }
 
     if (
       !this.anim.isEnabled() ||
@@ -658,7 +689,9 @@ export class BoardRenderer {
       this.camera = target;
       this.applyCameraTransform();
       this.callbacks.onZoomChange?.(this.camera.zoom);
+      if (options?.lockInput) this.setCameraInputLocked(false);
       this.rerenderLast();
+      options?.onComplete?.();
       return;
     }
 
@@ -690,9 +723,11 @@ export class BoardRenderer {
         this.camera = target;
         this.applyCameraTransform();
         this.callbacks.onZoomChange?.(this.camera.zoom);
+        if (options?.lockInput) this.setCameraInputLocked(false);
         if (this.lastData && !this.touch.isMultiTouchGesture()) {
           this.rerenderLast();
         }
+        options?.onComplete?.();
         return;
       }
       this.cameraAnimRafId = requestAnimationFrame(step);
@@ -817,6 +852,10 @@ export class BoardRenderer {
 
   private onWheel = (ev: WheelEvent): void => {
     if (!this.interactive) return;
+    if (this.cameraInputLocked) {
+      ev.preventDefault();
+      return;
+    }
     if (this.desktopCameraControls) {
       if (!this.lastData || ev.deltaY === 0) return;
       ev.preventDefault();
@@ -851,6 +890,10 @@ export class BoardRenderer {
   private onViewportMouseDown = (ev: MouseEvent): void => {
     const isPanButton = ev.button === 1 || (this.panOnLeftDrag && ev.button === 0);
     if (!isPanButton || !this.lastData) return;
+    if (this.cameraInputLocked) {
+      ev.preventDefault();
+      return;
+    }
     ev.preventDefault();
     this.cancelCameraAnimation();
     this.middlePanning = true;
@@ -869,6 +912,10 @@ export class BoardRenderer {
 
   private onWindowMouseMove = (ev: MouseEvent): void => {
     if (!this.middlePanning) return;
+    if (this.cameraInputLocked) {
+      this.stopMiddlePan();
+      return;
+    }
     const panMask = this.panOnLeftDrag ? 5 : 4;
     if ((ev.buttons & panMask) === 0) {
       this.stopMiddlePan();
@@ -961,6 +1008,7 @@ export class BoardRenderer {
     this.clearWheelRenderTimer();
     this.cancelCameraAnimation();
     this.stopMiddlePan();
+    this.cameraInputLocked = false;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (!this.interactive) return;
@@ -1181,6 +1229,10 @@ export class BoardRenderer {
 
   private onTouchStart = (ev: TouchEvent): void => {
     this.lastTouchAtMs = performance.now();
+    if (this.cameraInputLocked) {
+      ev.preventDefault();
+      return;
+    }
     this.cancelCameraAnimation();
     this.hoverCell = null;
     this.clearTouchHoverTimer();
@@ -1302,6 +1354,10 @@ export class BoardRenderer {
 
   private onTouchMove = (ev: TouchEvent): void => {
     this.lastTouchAtMs = performance.now();
+    if (this.cameraInputLocked) {
+      ev.preventDefault();
+      return;
+    }
     const res = this.touch.onTouchMove(
       this.toTouchSamples(ev.touches),
       this.camera,
@@ -1360,6 +1416,10 @@ export class BoardRenderer {
 
   private handleTouchEndOrCancel(ev: TouchEvent, isCancel: boolean): void {
     this.lastTouchAtMs = performance.now();
+    if (this.cameraInputLocked) {
+      this.touch.reset();
+      return;
+    }
     this.clearTouchHoverTimer();
     const cellPt = this.touchStartCell;
     const hadTouchHighlight = this.chordPreviewCenter !== null || this.touchHoverCell !== null;

@@ -108,7 +108,7 @@ export function playResultTransition(options: {
 
   if (!animate) {
     appShell?.classList.remove('result-transitioning');
-    renderer?.syncViewportLayout({ animateMs: 0, fitScale, targetZoom });
+    renderer?.syncViewportLayout({ animateMs: 0, fitScale, targetZoom, lockInput: false });
     return () => {};
   }
 
@@ -120,6 +120,7 @@ export function playResultTransition(options: {
     fitScale,
     targetZoom,
     prevViewportTop: before.viewportTop ?? undefined,
+    lockInput: true,
   });
 
   const controlsBar = root.querySelector('.board-controls-bar') as HTMLElement | null;

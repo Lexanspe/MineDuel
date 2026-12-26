@@ -262,7 +262,7 @@ export class RoomViewController {
                             <input class="input mono" type="number" id="room-mines" min="${mineBounds.minMines}" max="${mineBounds.maxMines}" value="${this.draftM}" />
                           </div>
                         </div>
-                        <div class="toast-error${this.boardError ? '' : ' is-hidden'}" id="room-board-error" style="margin-bottom:0">${escapeHtml(this.boardError)}</div>
+                        <div class="toast-error${this.boardError ? '' : ' is-hidden'}" id="room-board-error" style="margin-bottom:0"${this.boardError ? '' : ' hidden'}>${escapeHtml(this.boardError)}</div>
                         <button class="btn btn-sm room-apply-btn" type="button" id="btn-apply-board"${isCustomDirty ? '' : ' disabled'}>Apply Custom Board</button>
                       </div>
                     `
@@ -393,9 +393,10 @@ export class RoomViewController {
     };
 
     const syncBoardError = () => {
-      const errEl = root.querySelector('#room-board-error');
+      const errEl = root.querySelector('#room-board-error') as HTMLElement | null;
       if (errEl) {
         errEl.textContent = this.boardError;
+        errEl.hidden = !this.boardError;
         errEl.classList.toggle('is-hidden', !this.boardError);
       }
     };
