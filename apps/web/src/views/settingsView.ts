@@ -456,7 +456,7 @@ export class SettingsViewController {
             ${showBackBtn ? `<button type="button" class="btn btn-sm" id="btn-settings-back-lobby">${escapeHtml(backLabel)}</button>` : ''}
             <div>
               <h1 class="settings-title">Settings</h1>
-              <div class="muted settings-subtitle">Appearance, gameplay controls, camera, audio, and account.</div>
+              <div class="muted settings-subtitle">Appearance, gameplay controls, audio, and account.</div>
             </div>
           </div>
         </div>
@@ -612,30 +612,6 @@ export class SettingsViewController {
                   <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (cancels while panning).</div>
                 </div>
                 ${renderSwitchButton('btn-settings-touch-hover', touchHoverOn, 'Touch Hover Highlight')}
-              </div>
-            </div>
-          </section>
-
-          <section class="play-card settings-section" id="settings-section-camera" data-settings-section="camera">
-            <div class="play-card-head">
-              <h2 class="play-card-title" id="settings-camera-heading">Camera</h2>
-              <span class="settings-scope-tag">Device</span>
-            </div>
-
-            <div class="settings-info-list">
-              <div class="settings-info-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Zoom &amp; Pan</div>
-                  <div class="muted settings-toggle-desc">Pinch or scroll wheel to zoom up to 800%; single-finger or middle-click drag to pan.</div>
-                </div>
-                <span class="mono muted settings-info-value">100%–800%</span>
-              </div>
-
-              <div class="settings-info-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Solo Auto-Focus</div>
-                  <div class="muted settings-toggle-desc">Smoothly frames your first reveal in Solo (~6×10 mobile, ~30×15 desktop) and zooms back out on completion.</div>
-                </div>
               </div>
             </div>
           </section>

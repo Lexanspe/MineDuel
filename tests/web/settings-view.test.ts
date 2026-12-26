@@ -416,21 +416,20 @@ describe('SettingsViewController', () => {
     const onHtml = onCtrl.render(makeSnapshot());
     expect(onHtml).not.toMatch(/id="settings-debug-panel"[^>]*hidden/);
 
-    // Board tab is split into Appearance, Gameplay/Controls, Camera, and standalone bottom Debug in order.
+    // Board tab is split into Appearance, Gameplay/Controls, and standalone bottom Debug in order (static Camera card removed).
     const idxAppearance = onHtml.indexOf('data-settings-section="appearance"');
     const idxGameplay = onHtml.indexOf('data-settings-section="gameplay"');
-    const idxCamera = onHtml.indexOf('data-settings-section="camera"');
     const idxDebug = onHtml.indexOf('data-settings-section="debug"');
     const idxAudio = onHtml.indexOf('data-settings-panel="audio"');
     expect(idxAppearance).toBeGreaterThan(-1);
     expect(idxGameplay).toBeGreaterThan(idxAppearance);
-    expect(idxCamera).toBeGreaterThan(idxGameplay);
-    expect(idxDebug).toBeGreaterThan(idxCamera);
+    expect(idxDebug).toBeGreaterThan(idxGameplay);
     expect(idxAudio).toBeGreaterThan(idxDebug);
+    expect(onHtml).not.toContain('data-settings-section="camera"');
+    expect(onHtml).not.toContain('id="settings-section-camera"');
 
     const appearanceHtml = onHtml.slice(idxAppearance, idxGameplay);
-    const gameplayHtml = onHtml.slice(idxGameplay, idxCamera);
-    const cameraHtml = onHtml.slice(idxCamera, idxDebug);
+    const gameplayHtml = onHtml.slice(idxGameplay, idxDebug);
     const debugHtml = onHtml.slice(idxDebug, idxAudio);
 
     expect(appearanceHtml).toContain('>Appearance</h2>');
@@ -455,16 +454,6 @@ describe('SettingsViewController', () => {
     expect(matchBoardColorPreset({ unrevealed: '#3D4652', revealed: '#22272E' })).toBe('slate');
     expect(matchBoardColorPreset({ unrevealed: '#123456', revealed: '#654321' })).toBeNull();
     expect(DEFAULT_SOUND_VOLUME).toBe(0.5);
-
-    expect(cameraHtml).toContain('>Camera</h2>');
-    expect(cameraHtml).toContain('Zoom &amp; Pan');
-    expect(cameraHtml).toContain('Solo Auto-Focus');
-    expect(cameraHtml).not.toContain('k=');
-    expect(cameraHtml).not.toContain('peak ');
-    expect(cameraHtml).not.toContain('id="settings-camera-opening-summary"');
-    expect(cameraHtml).not.toContain('id="settings-camera-win-summary"');
-    expect(cameraHtml).not.toContain('id="btn-settings-debug-mode"');
-    expect(cameraHtml).not.toContain('id="settings-debug-panel"');
 
     expect(debugHtml).toContain('>Debug</h2>');
     expect(debugHtml).toContain('id="btn-settings-debug-mode"');
