@@ -2,6 +2,7 @@ import type { Point, PublicCellState } from '@minesweeper/protocol';
 import {
   loadBoardColors,
   loadNumberColorMode,
+  loadSoloOpeningCurve,
   loadTouchHoverHighlight,
   normalizeHexColor,
   type BoardColors,
@@ -744,7 +745,7 @@ export class BoardRenderer {
       Math.min(desiredDpr, 3200 / Math.max(1, this.baseBoardW, this.baseBoardH)),
     );
 
-    const openingCurve = this.anim.getSoloOpeningCurve();
+    const openingCurve = loadSoloOpeningCurve();
     const durationMs = options?.durationMs ?? openingCurve.durationMs;
     const ease = options?.easingFn ?? ((t: number) => evalSoloCurve(t, openingCurve));
     if (durationMs <= 0 || typeof requestAnimationFrame !== 'function') {

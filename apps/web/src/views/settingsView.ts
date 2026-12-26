@@ -6,7 +6,6 @@ import {
   evalSoloCurve,
   evalSoloCurveVelocity,
   formatSoloCurveSummary,
-  inverseSoloCurve,
 } from '../canvas/boardAnimations';
 import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
 import {
@@ -102,11 +101,49 @@ export function getSettingsBackLabel(ctx: SettingsBackContext): string {
   return '← Lobby';
 }
 
-const DEBUG_FLAG_ICON_SVG =
-  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3h2v18H5V3zm2 1h12l-3.2 4.5L19 13H7V4z"/></svg>';
+const DEBUG_CAMERA_COLS = 8;
+const DEBUG_CAMERA_ROWS = 5;
+const DEBUG_CAMERA_BOARD_W = 112;
+const DEBUG_CAMERA_BOARD_H = 70;
+const DEBUG_CAMERA_DEFAULT_VP_W = 168;
+const DEBUG_CAMERA_DEFAULT_VP_H = 86;
+const DEBUG_CAMERA_TARGET_COL = 5;
+const DEBUG_CAMERA_TARGET_ROW = 1;
+const DEBUG_CAMERA_TARGET_IDX = DEBUG_CAMERA_TARGET_ROW * DEBUG_CAMERA_COLS + DEBUG_CAMERA_TARGET_COL;
+const DEBUG_CAMERA_TARGET_X = 1 + DEBUG_CAMERA_TARGET_COL * 14 + 6;
+const DEBUG_CAMERA_TARGET_Y = 1 + DEBUG_CAMERA_TARGET_ROW * 14 + 6;
+const DEBUG_CAMERA_ZOOM_OUT = 1.0;
+const DEBUG_CAMERA_ZOOM_IN = 2.6;
+const DEBUG_CAMERA_REVEALED_INDICES = new Set([
+  4, 5, 6,
+  11, 12, 14,
+  18, 19, 20, 21, 22,
+  26, 27, 28,
+]);
 
-const DEBUG_WIN_TILE_COUNT = 12;
-const DEBUG_OPENING_GRID_SIZE = 5;
+function renderDebugCameraBoardHtml(): string {
+  return Array.from({ length: DEBUG_CAMERA_COLS * DEBUG_CAMERA_ROWS }, (_, i) => {
+    const cls =
+      i === DEBUG_CAMERA_TARGET_IDX
+        ? 'debug-camera-cell is-target'
+        : DEBUG_CAMERA_REVEALED_INDICES.has(i)
+          ? 'debug-camera-cell is-revealed'
+          : 'debug-camera-cell';
+    return `<div class="${cls}"></div>`;
+  }).join('');
+}
+
+function cameraPreviewTransform(
+  vpW: number,
+  vpH: number,
+  zoom: number,
+  boardX: number,
+  boardY: number,
+): string {
+  const panX = vpW / 2 - boardX * zoom;
+  const panY = vpH / 2 - boardY * zoom;
+  return `translate(${panX.toFixed(2)}px, ${panY.toFixed(2)}px) scale(${zoom.toFixed(4)})`;
+}
 
 function curvesEqual(a: SoloAnimationCurveConfig, b: SoloAnimationCurveConfig): boolean {
   return (
@@ -563,7 +600,7 @@ export class SettingsViewController {
             <div class="settings-toggle-row">
               <div class="settings-toggle-meta">
                 <div class="settings-toggle-title">Debug Mode <span class="settings-inline-tag">Device</span></div>
-                <div class="muted settings-toggle-desc">Show developer tuning controls for Solo animations.</div>
+                <div class="muted settings-toggle-desc">Show developer tuning controls for Solo camera zoom &amp; pan curves.</div>
               </div>
               ${renderSwitchButton('btn-settings-debug-mode', debugModeOn, 'Debug Mode')}
             </div>
@@ -571,7 +608,7 @@ export class SettingsViewController {
 
           <div class="settings-debug-panel" id="settings-debug-panel"${debugModeOn ? '' : ' hidden'}>
             <div class="settings-debug-head">
-              <div class="settings-toggle-title">Animation Curve Lab <span class="settings-inline-tag">Debug</span></div>
+              <div class="settings-toggle-title">Solo Camera Curve Lab <span class="settings-inline-tag">Debug</span></div>
               <button
                 type="button"
                 class="btn btn-sm settings-color-reset"
@@ -580,79 +617,9 @@ export class SettingsViewController {
               >Reset All Defaults</button>
             </div>
 
-            <div class="settings-debug-section" data-debug-section="win">
-              <div class="settings-debug-head">
-                <div class="settings-group-label">Solo Win Auto-Flag Animation</div>
-                <div class="settings-debug-section-actions">
-                  <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-win">Preview</button>
-                  <button
-                    type="button"
-                    class="btn btn-sm settings-color-reset"
-                    id="btn-settings-reset-solo-win-curve"
-                    ${isDefaultWinCurve ? 'disabled' : ''}
-                  >Reset</button>
-                </div>
-              </div>
-              <div class="settings-debug-preview-row">
-                <div id="debug-win-curve-svg">${renderDebugCurveSvg(soloWinCurve)}</div>
-                <div class="debug-win-strip" id="debug-win-preview-strip" aria-label="Solo win auto-flag preview">
-                  ${Array.from({ length: DEBUG_WIN_TILE_COUNT }, (_, i) => `<div class="debug-win-tile" data-debug-win-tile="${i}">${DEBUG_FLAG_ICON_SVG}</div>`).join('')}
-                </div>
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
-                  <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-win-aggressiveness"
-                  type="range"
-                  min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
-                  max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
-                  step="0.1"
-                  value="${soloWinCurve.aggressiveness.toFixed(1)}"
-                  aria-label="Solo win auto-flag curve aggressiveness"
-                />
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
-                  <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-win-peak"
-                  type="range"
-                  min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
-                  max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
-                  step="1"
-                  value="${soloWinCurve.peakPositionPct}"
-                  aria-label="Solo win auto-flag curve peak position"
-                />
-              </div>
-              <div class="settings-debug-slider-row">
-                <div class="settings-debug-slider-head">
-                  <label class="settings-group-label" for="settings-debug-win-duration">Duration</label>
-                  <span class="mono settings-debug-val" id="settings-debug-win-duration-val">${soloWinCurve.durationMs}ms</span>
-                </div>
-                <input
-                  class="settings-volume-slider"
-                  id="settings-debug-win-duration"
-                  type="range"
-                  min="${SOLO_CURVE_MIN_DURATION_MS}"
-                  max="${SOLO_CURVE_MAX_DURATION_MS}"
-                  step="50"
-                  value="${soloWinCurve.durationMs}"
-                  aria-label="Solo win auto-flag duration"
-                />
-              </div>
-              <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloCurveSummary(soloWinCurve))}</div>
-            </div>
-
             <div class="settings-debug-section" data-debug-section="opening">
               <div class="settings-debug-head">
-                <div class="settings-group-label">Solo Opening Reveal Animation</div>
+                <div class="settings-group-label">Solo Opening Camera Zoom/Pan</div>
                 <div class="settings-debug-section-actions">
                   <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-opening">Preview</button>
                   <button
@@ -665,10 +632,11 @@ export class SettingsViewController {
               </div>
               <div class="settings-debug-preview-row">
                 <div id="debug-opening-curve-svg">${renderDebugCurveSvg(soloOpeningCurve)}</div>
-                <div class="debug-opening-stage" aria-label="Solo opening reveal preview">
-                  <div class="debug-opening-grid" id="debug-opening-preview-grid">
-                    ${Array.from({ length: DEBUG_OPENING_GRID_SIZE * DEBUG_OPENING_GRID_SIZE }, (_, i) => `<div class="debug-opening-cell" data-debug-open-cell="${i}"></div>`).join('')}
+                <div class="debug-camera-viewport" id="debug-opening-camera-stage" aria-label="Solo opening camera zoom and pan preview">
+                  <div class="debug-camera-board" id="debug-opening-camera-board" style="transform:${cameraPreviewTransform(DEBUG_CAMERA_DEFAULT_VP_W, DEBUG_CAMERA_DEFAULT_VP_H, DEBUG_CAMERA_ZOOM_OUT, DEBUG_CAMERA_BOARD_W / 2, DEBUG_CAMERA_BOARD_H / 2)}">
+                    ${renderDebugCameraBoardHtml()}
                   </div>
+                  <span class="mono debug-camera-zoom-badge" id="debug-opening-camera-zoom">100%</span>
                 </div>
               </div>
               <div class="settings-debug-slider-row">
@@ -684,7 +652,7 @@ export class SettingsViewController {
                   max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
                   step="0.1"
                   value="${soloOpeningCurve.aggressiveness.toFixed(1)}"
-                  aria-label="Solo opening reveal curve aggressiveness"
+                  aria-label="Solo opening camera curve aggressiveness"
                 />
               </div>
               <div class="settings-debug-slider-row">
@@ -700,7 +668,7 @@ export class SettingsViewController {
                   max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
                   step="1"
                   value="${soloOpeningCurve.peakPositionPct}"
-                  aria-label="Solo opening reveal curve peak position"
+                  aria-label="Solo opening camera curve peak position"
                 />
               </div>
               <div class="settings-debug-slider-row">
@@ -716,10 +684,83 @@ export class SettingsViewController {
                   max="${SOLO_CURVE_MAX_DURATION_MS}"
                   step="50"
                   value="${soloOpeningCurve.durationMs}"
-                  aria-label="Solo opening reveal duration"
+                  aria-label="Solo opening camera duration"
                 />
               </div>
               <div class="mono muted settings-debug-summary" id="settings-debug-opening-curve-summary">${escapeHtml(formatSoloCurveSummary(soloOpeningCurve))}</div>
+            </div>
+
+            <div class="settings-debug-section" data-debug-section="win">
+              <div class="settings-debug-head">
+                <div class="settings-group-label">Solo Endgame / Win Camera Motion</div>
+                <div class="settings-debug-section-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-win">Preview</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm settings-color-reset"
+                    id="btn-settings-reset-solo-win-curve"
+                    ${isDefaultWinCurve ? 'disabled' : ''}
+                  >Reset</button>
+                </div>
+              </div>
+              <div class="settings-debug-preview-row">
+                <div id="debug-win-curve-svg">${renderDebugCurveSvg(soloWinCurve)}</div>
+                <div class="debug-camera-viewport" id="debug-win-camera-stage" aria-label="Solo endgame win camera zoom and pan preview">
+                  <div class="debug-camera-board" id="debug-win-camera-board" style="transform:${cameraPreviewTransform(DEBUG_CAMERA_DEFAULT_VP_W, DEBUG_CAMERA_DEFAULT_VP_H, DEBUG_CAMERA_ZOOM_IN, DEBUG_CAMERA_TARGET_X, DEBUG_CAMERA_TARGET_Y)}">
+                    ${renderDebugCameraBoardHtml()}
+                  </div>
+                  <span class="mono debug-camera-zoom-badge" id="debug-win-camera-zoom">260%</span>
+                </div>
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
+                  <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-win-aggressiveness"
+                  type="range"
+                  min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
+                  max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
+                  step="0.1"
+                  value="${soloWinCurve.aggressiveness.toFixed(1)}"
+                  aria-label="Solo endgame win camera curve aggressiveness"
+                />
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
+                  <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-win-peak"
+                  type="range"
+                  min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
+                  max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
+                  step="1"
+                  value="${soloWinCurve.peakPositionPct}"
+                  aria-label="Solo endgame win camera curve peak position"
+                />
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-win-duration">Duration</label>
+                  <span class="mono settings-debug-val" id="settings-debug-win-duration-val">${soloWinCurve.durationMs}ms</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-win-duration"
+                  type="range"
+                  min="${SOLO_CURVE_MIN_DURATION_MS}"
+                  max="${SOLO_CURVE_MAX_DURATION_MS}"
+                  step="50"
+                  value="${soloWinCurve.durationMs}"
+                  aria-label="Solo endgame win camera duration"
+                />
+              </div>
+              <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloCurveSummary(soloWinCurve))}</div>
             </div>
           </div>
         </section>
@@ -954,6 +995,7 @@ export class SettingsViewController {
     };
     patchCurveSection('win', soloWinCurve, isDefaultWinCurve);
     patchCurveSection('opening', soloOpeningCurve, isDefaultOpeningCurve);
+    this.syncCameraPreviewRestPoses(root);
 
     const visSlot = root.querySelector('#settings-visibility-slot');
     if (visSlot) {
@@ -1152,11 +1194,12 @@ export class SettingsViewController {
     });
 
     root.querySelector('#btn-debug-preview-win')?.addEventListener('click', () => {
-      this.runWinPreview(root);
+      this.runCameraPreview(root, 'win');
     });
     root.querySelector('#btn-debug-preview-opening')?.addEventListener('click', () => {
-      this.runOpeningPreview(root);
+      this.runCameraPreview(root, 'opening');
     });
+    this.syncCameraPreviewRestPoses(root);
 
     root.querySelector('#btn-settings-visibility')?.addEventListener('click', () => {
       this.opts.onToggleProfileVisibility();
@@ -1171,106 +1214,104 @@ export class SettingsViewController {
     });
   }
 
-  private runWinPreview(root: HTMLElement): void {
-    if (this.winPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.winPreviewRafId);
-      this.winPreviewRafId = null;
+  private applyCameraPreviewPose(
+    stage: HTMLElement,
+    board: HTMLElement,
+    badge: HTMLElement | null,
+    zoom: number,
+    boardX: number,
+    boardY: number,
+  ): void {
+    const vpW = stage.clientWidth || DEBUG_CAMERA_DEFAULT_VP_W;
+    const vpH = stage.clientHeight || DEBUG_CAMERA_DEFAULT_VP_H;
+    board.style.transform = cameraPreviewTransform(vpW, vpH, zoom, boardX, boardY);
+    if (badge) {
+      badge.textContent = `${Math.round(zoom * 100)}%`;
     }
-    const curve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
-    const tiles = Array.from(root.querySelectorAll<HTMLElement>('[data-debug-win-tile]'));
-    const svgSlot = root.querySelector('#debug-win-curve-svg');
-    if (tiles.length === 0 || typeof requestAnimationFrame !== 'function') return;
-
-    const totalMs = curve.durationMs;
-    const itemDurMs = Math.max(120, Math.min(Math.round(totalMs * 0.34), 440));
-    const maxDelayMs = Math.max(0, totalMs - itemDurMs);
-    const delays = tiles.map((_, i) =>
-      Math.round(inverseSoloCurve(tiles.length > 1 ? i / (tiles.length - 1) : 0, curve) * maxDelayMs),
-    );
-    for (const tile of tiles) {
-      tile.classList.remove('is-flagged');
-      const icon = tile.querySelector('svg') as SVGElement | null;
-      if (icon) {
-        icon.style.opacity = '0';
-        icon.style.transform = 'scale(0.5)';
-      }
-    }
-
-    const startMs = performance.now();
-    const step = (now: number) => {
-      const elapsed = now - startMs;
-      const overallT = Math.min(1, Math.max(0, elapsed / totalMs));
-      if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve, overallT < 1 ? overallT : undefined);
-      tiles.forEach((tile, i) => {
-        const delay = delays[i]!;
-        const icon = tile.querySelector('svg') as SVGElement | null;
-        if (elapsed < delay) return;
-        tile.classList.add('is-flagged');
-        const raw = Math.min(1, (elapsed - delay) / itemDurMs);
-        const p = evalSoloCurve(raw, curve);
-        if (icon) {
-          const scale = 0.58 + 0.42 * p + 0.1 * Math.sin(p * Math.PI);
-          icon.style.opacity = String(Math.min(1, 0.15 + p * 0.85));
-          icon.style.transform = `scale(${scale.toFixed(3)})`;
-        }
-      });
-      if (elapsed >= totalMs) {
-        this.winPreviewRafId = null;
-        return;
-      }
-      this.winPreviewRafId = requestAnimationFrame(step);
-    };
-    this.winPreviewRafId = requestAnimationFrame(step);
   }
 
-  private runOpeningPreview(root: HTMLElement): void {
-    if (this.openingPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.openingPreviewRafId);
-      this.openingPreviewRafId = null;
+  private syncCameraPreviewRestPoses(root: HTMLElement): void {
+    if (this.openingPreviewRafId === null) {
+      const stage = root.querySelector('#debug-opening-camera-stage') as HTMLElement | null;
+      const board = root.querySelector('#debug-opening-camera-board') as HTMLElement | null;
+      const badge = root.querySelector('#debug-opening-camera-zoom') as HTMLElement | null;
+      if (stage && board) {
+        this.applyCameraPreviewPose(
+          stage,
+          board,
+          badge,
+          DEBUG_CAMERA_ZOOM_OUT,
+          DEBUG_CAMERA_BOARD_W / 2,
+          DEBUG_CAMERA_BOARD_H / 2,
+        );
+      }
     }
-    const curve = normalizeSoloOpeningCurve(
-      this.opts.getSoloOpeningCurve?.() ?? DEFAULT_SOLO_OPENING_CURVE,
-    );
-    const cells = Array.from(root.querySelectorAll<HTMLElement>('[data-debug-open-cell]'));
-    const svgSlot = root.querySelector('#debug-opening-curve-svg');
-    if (cells.length === 0 || typeof requestAnimationFrame !== 'function') return;
+    if (this.winPreviewRafId === null) {
+      const stage = root.querySelector('#debug-win-camera-stage') as HTMLElement | null;
+      const board = root.querySelector('#debug-win-camera-board') as HTMLElement | null;
+      const badge = root.querySelector('#debug-win-camera-zoom') as HTMLElement | null;
+      if (stage && board) {
+        this.applyCameraPreviewPose(
+          stage,
+          board,
+          badge,
+          DEBUG_CAMERA_ZOOM_IN,
+          DEBUG_CAMERA_TARGET_X,
+          DEBUG_CAMERA_TARGET_Y,
+        );
+      }
+    }
+  }
 
-    const totalMs = curve.durationMs;
-    const itemDurMs = Math.max(140, Math.round(totalMs * 0.45));
-    const maxDelayMs = Math.max(0, totalMs - itemDurMs);
-    const center = Math.floor(DEBUG_OPENING_GRID_SIZE / 2);
-    const maxDist = Math.hypot(center, center);
-    const delays = cells.map((_, i) => {
-      const x = i % DEBUG_OPENING_GRID_SIZE;
-      const y = Math.floor(i / DEBUG_OPENING_GRID_SIZE);
-      const frac = maxDist > 0 ? Math.hypot(x - center, y - center) / maxDist : 0;
-      return Math.round(inverseSoloCurve(frac, curve) * maxDelayMs);
-    });
-    for (const cell of cells) {
-      cell.style.backgroundColor = '#35332f';
-      cell.style.transform = 'scale(1)';
+  private runCameraPreview(root: HTMLElement, kind: 'opening' | 'win'): void {
+    const existingRaf = kind === 'opening' ? this.openingPreviewRafId : this.winPreviewRafId;
+    if (existingRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(existingRaf);
     }
+    if (kind === 'opening') this.openingPreviewRafId = null;
+    else this.winPreviewRafId = null;
+
+    const stage = root.querySelector(`#debug-${kind}-camera-stage`) as HTMLElement | null;
+    const board = root.querySelector(`#debug-${kind}-camera-board`) as HTMLElement | null;
+    const badge = root.querySelector(`#debug-${kind}-camera-zoom`) as HTMLElement | null;
+    const svgSlot = root.querySelector(`#debug-${kind}-curve-svg`);
+    if (!stage || !board || typeof requestAnimationFrame !== 'function') return;
+
+    const curve =
+      kind === 'opening'
+        ? normalizeSoloOpeningCurve(this.opts.getSoloOpeningCurve?.() ?? DEFAULT_SOLO_OPENING_CURVE)
+        : normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
+
+    const startZoom = kind === 'opening' ? DEBUG_CAMERA_ZOOM_OUT : DEBUG_CAMERA_ZOOM_IN;
+    const targetZoom = kind === 'opening' ? DEBUG_CAMERA_ZOOM_IN : DEBUG_CAMERA_ZOOM_OUT;
+    const startBoardX = kind === 'opening' ? DEBUG_CAMERA_BOARD_W / 2 : DEBUG_CAMERA_TARGET_X;
+    const startBoardY = kind === 'opening' ? DEBUG_CAMERA_BOARD_H / 2 : DEBUG_CAMERA_TARGET_Y;
+    const targetBoardX = kind === 'opening' ? DEBUG_CAMERA_TARGET_X : DEBUG_CAMERA_BOARD_W / 2;
+    const targetBoardY = kind === 'opening' ? DEBUG_CAMERA_TARGET_Y : DEBUG_CAMERA_BOARD_H / 2;
+    const zoomRatio = targetZoom / startZoom;
+
+    this.applyCameraPreviewPose(stage, board, badge, startZoom, startBoardX, startBoardY);
 
     const startMs = performance.now();
     const step = (now: number) => {
-      const elapsed = now - startMs;
-      const overallT = Math.min(1, Math.max(0, elapsed / totalMs));
-      if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve, overallT < 1 ? overallT : undefined);
-      cells.forEach((cell, i) => {
-        const delay = delays[i]!;
-        if (elapsed < delay) return;
-        const raw = Math.min(1, (elapsed - delay) / itemDurMs);
-        const p = evalSoloCurve(raw, curve);
-        cell.style.backgroundColor = p > 0.2 ? '#22211e' : '#35332f';
-        const scale = 0.52 + 0.48 * p;
-        cell.style.transform = `scale(${scale.toFixed(3)})`;
-      });
-      if (elapsed >= totalMs) {
-        this.openingPreviewRafId = null;
+      const t = Math.min(1, Math.max(0, (now - startMs) / curve.durationMs));
+      const eased = evalSoloCurve(t, curve);
+      const curZoom = startZoom * Math.pow(zoomRatio, eased);
+      const curBoardX = startBoardX + (targetBoardX - startBoardX) * eased;
+      const curBoardY = startBoardY + (targetBoardY - startBoardY) * eased;
+      this.applyCameraPreviewPose(stage, board, badge, curZoom, curBoardX, curBoardY);
+      if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve, t < 1 ? t : undefined);
+      if (t >= 1) {
+        if (kind === 'opening') this.openingPreviewRafId = null;
+        else this.winPreviewRafId = null;
         return;
       }
-      this.openingPreviewRafId = requestAnimationFrame(step);
+      const rafId = requestAnimationFrame(step);
+      if (kind === 'opening') this.openingPreviewRafId = rafId;
+      else this.winPreviewRafId = rafId;
     };
-    this.openingPreviewRafId = requestAnimationFrame(step);
+    const rafId = requestAnimationFrame(step);
+    if (kind === 'opening') this.openingPreviewRafId = rafId;
+    else this.winPreviewRafId = rafId;
   }
 }

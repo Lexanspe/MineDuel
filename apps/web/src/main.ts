@@ -1153,7 +1153,6 @@ const settingsView = new SettingsViewController({
   onChangeSoloWinCurve: (curve) => {
     soloWinCurve = normalizeSoloWinCurve(curve);
     saveSoloWinCurve(soloWinCurve);
-    soloView.setSoloWinCurve(soloWinCurve);
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }
@@ -1161,7 +1160,6 @@ const settingsView = new SettingsViewController({
   onResetSoloWinCurve: () => {
     soloWinCurve = { ...DEFAULT_SOLO_WIN_CURVE };
     saveSoloWinCurve(soloWinCurve);
-    soloView.setSoloWinCurve(soloWinCurve);
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }
@@ -1169,7 +1167,6 @@ const settingsView = new SettingsViewController({
   onChangeSoloOpeningCurve: (curve) => {
     soloOpeningCurve = normalizeSoloOpeningCurve(curve);
     saveSoloOpeningCurve(soloOpeningCurve);
-    soloView.setSoloOpeningCurve(soloOpeningCurve);
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }
@@ -1177,7 +1174,6 @@ const settingsView = new SettingsViewController({
   onResetSoloOpeningCurve: () => {
     soloOpeningCurve = { ...DEFAULT_SOLO_OPENING_CURVE };
     saveSoloOpeningCurve(soloOpeningCurve);
-    soloView.setSoloOpeningCurve(soloOpeningCurve);
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }

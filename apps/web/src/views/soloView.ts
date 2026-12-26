@@ -25,8 +25,6 @@ import {
   type BoardColors,
   type BoardInputMode,
   type NumberColorMode,
-  type SoloAnimationCurveConfig,
-  type SoloWinCurveConfig,
   type UiTheme,
 } from '../settings/preferences';
 import {
@@ -72,11 +70,7 @@ export const SOLO_WIN_RESULT_DELAY_MS = 1650;
 export const SOLO_LOSS_RESULT_DELAY_MS = 1750;
 
 export class SoloViewController {
-  private readonly boardAnim = new BoardAnimationController({
-    pacing: 'solo',
-    soloWinCurve: loadSoloWinCurve(),
-    soloOpeningCurve: loadSoloOpeningCurve(),
-  });
+  private readonly boardAnim = new BoardAnimationController({ pacing: 'solo' });
   private renderer: BoardRenderer | null = null;
   private boundCanvas: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
@@ -171,14 +165,6 @@ export class SoloViewController {
 
   setTouchHoverEnabled(enabled: boolean): void {
     this.renderer?.setTouchHoverEnabled(enabled);
-  }
-
-  setSoloWinCurve(curve: SoloWinCurveConfig): void {
-    this.boardAnim.setSoloWinCurve(curve);
-  }
-
-  setSoloOpeningCurve(curve: SoloAnimationCurveConfig): void {
-    this.boardAnim.setSoloOpeningCurve(curve);
   }
 
   setLeftClickChord(enabled: boolean): void {
@@ -542,19 +528,22 @@ export class SoloViewController {
       }
 
       const animate = shouldAnimateResultTransition(this.isAnimationsEnabled());
-      const winCurve = this.boardAnim.getSoloWinCurve();
-      this.renderer?.animateToCenter(
-        1,
-        animate ? Math.min(winCurve.durationMs, 1800) : 0,
-        (t) => evalSoloCurve(t, winCurve),
-      );
+      const winCurve = outcome === 'win' ? loadSoloWinCurve() : null;
+      if (winCurve) {
+        this.renderer?.animateToCenter(
+          1,
+          animate ? winCurve.durationMs : 0,
+          (t) => evalSoloCurve(t, winCurve),
+        );
+      } else {
+        this.renderer?.animateToCenter(1, animate ? SOLO_SETTLE_CAMERA_MS : 0);
+      }
       if (animate) {
         this.resultCardReady = false;
         if (this.resultRevealTimer !== null) clearTimeout(this.resultRevealTimer);
-        const resultDelayMs =
-          outcome === 'win'
-            ? Math.max(450, winCurve.durationMs + 250)
-            : SOLO_LOSS_RESULT_DELAY_MS;
+        const resultDelayMs = winCurve
+          ? Math.max(450, winCurve.durationMs + 250)
+          : SOLO_LOSS_RESULT_DELAY_MS;
         this.resultRevealTimer = setTimeout(() => {
           this.resultRevealTimer = null;
           this.resultCardReady = true;
@@ -650,7 +639,7 @@ export class SoloViewController {
             }
             this.afterAction(root);
             if (wasAwaitingFirstClick && !out.won && !out.fatalMineHit) {
-              const openCurve = this.boardAnim.getSoloOpeningCurve();
+              const openCurve = loadSoloOpeningCurve();
               this.renderer?.animateOpeningFocus({ x, y }, {
                 durationMs: openCurve.durationMs,
                 easingFn: (t) => evalSoloCurve(t, openCurve),

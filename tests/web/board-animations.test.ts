@@ -7,6 +7,7 @@ import {
   WIN_AUTO_FLAG_TOTAL_MS,
   computeChaseDrainRatio,
   createConfettiSpecs,
+  easeInOutCubic,
   evalSoloCurve,
   evalSoloCurveVelocity,
   evalSoloWinCurve,
@@ -473,42 +474,38 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(solo.getMineBlast(4165)).toBeNull();
   });
 
-  it('drives Solo Opening Reveal dynamically from soloOpeningCurve independently of Solo Win curve', () => {
+  it('keeps Solo Opening Reveal on fixed defaults independently of camera debug curves and exports shared curve math', () => {
     const openingCurve = { aggressiveness: 3.4, peakPositionPct: 30, durationMs: 800 };
-    const solo = new BoardAnimationController({
-      pacing: 'solo',
-      soloWinCurve: { aggressiveness: 7.5, peakPositionPct: 80, durationMs: 2400 },
-      soloOpeningCurve: openingCurve,
-    });
+    const solo = new BoardAnimationController({ pacing: 'solo' });
     const mp = new BoardAnimationController();
     const cells = new Array<PublicCellState>(100).fill('revealed');
 
     solo.triggerOpeningWave('solo_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
     mp.triggerOpeningWave('mp_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
 
-    // Origin cell: MP stays 220ms; Solo uses waveDurationMs = round(800 * 0.45) = 360ms with soloOpeningCurve.
+    // Origin cell: MP stays 220ms; Solo stays on fixed 460ms easeInOutCubic opening cascade.
     expect(mp.getCellAnim(0, 1215)?.type).toBe('reveal');
     expect(mp.getCellAnim(0, 1225)).toBeNull();
     const soloEarly = solo.getCellAnim(0, 1000 + 120);
     expect(soloEarly?.type).toBe('reveal');
-    expect(soloEarly!.progress).toBeCloseTo(evalSoloCurve(soloEarly!.raw, openingCurve), 4);
-    expect(solo.getCellAnim(0, 1355)?.type).toBe('reveal');
-    expect(solo.getCellAnim(0, 1365)).toBeNull();
+    expect(soloEarly!.progress).toBeCloseTo(easeInOutCubic(soloEarly!.raw), 4);
+    expect(solo.getCellAnim(0, 1455)?.type).toBe('reveal');
+    expect(solo.getCellAnim(0, 1465)).toBeNull();
 
-    // Far corner (9, 9): MP finishes by 140+220=360ms; Solo finishes right at openingCurve.durationMs (800ms).
+    // Far corner (9, 9): MP finishes by 140+220=360ms; Solo caps delay at 520ms -> ends at 980ms.
     expect(mp.getCellAnim(99, 1370)).toBeNull();
-    expect(solo.getCellAnim(99, 1430)?.waiting).toBe(true);
-    expect(solo.getCellAnim(99, 1790)?.type).toBe('reveal');
-    expect(solo.getCellAnim(99, 1805)).toBeNull();
+    expect(solo.getCellAnim(99, 1500)?.waiting).toBe(true);
+    expect(solo.getCellAnim(99, 1970)?.type).toBe('reveal');
+    expect(solo.getCellAnim(99, 1985)).toBeNull();
 
-    // Velocity peaks precisely at peakPositionPct.
+    // Shared camera curve math: velocity peaks precisely at peakPositionPct.
     expect(evalSoloCurveVelocity(0.3, openingCurve)).toBeCloseTo(1, 5);
     expect(evalSoloCurveVelocity(0.1, openingCurve)).toBeLessThan(0.5);
     expect(evalSoloCurveVelocity(0.8, openingCurve)).toBeLessThan(0.5);
     expect(evalSoloCurve(inverseSoloCurve(0.4, openingCurve), openingCurve)).toBeCloseTo(0.4, 5);
   });
 
-  it('uses softened ~30/60/30 default curve on Solo win auto-flags and respects Debug aggressiveness/peak sliders', () => {
+  it('uses softened ~30/60/30 fixed default curve on Solo win auto-flags and supports configurable camera curve math', () => {
     const defaultCurve = { aggressiveness: 2.2, peakPositionPct: 50, durationMs: 1300 };
     expect(inverseSoloWinCurve(0, defaultCurve)).toBe(0);
     expect(inverseSoloWinCurve(0.5, defaultCurve)).toBeCloseTo(0.5, 5);
@@ -546,46 +543,21 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(Math.abs((d1 - d0) - (dLast - dPrevLast))).toBeLessThanOrEqual(2);
     expect(soloMap.get(0)?.easing).toBe('soloWin');
 
-    // Individual Solo win auto-flag uses evalSoloWinCurve.
+    // Individual Solo win auto-flag stays on fixed WIN_AUTO_FLAG_TOTAL_MS with DEFAULT_SOLO_WIN_CURVE.
     const earlySample = solo.getCellAnim(0, 1000 + d0 + 100);
     expect(earlySample?.waiting).toBeUndefined();
     expect(earlySample!.progress).toBeCloseTo(evalSoloWinCurve(earlySample!.raw, defaultCurve), 4);
+    expect(solo.getCellAnim(20, 1000 + WIN_AUTO_FLAG_TOTAL_MS - 50)?.type).toBe('flag_place');
+    expect(solo.getCellAnim(20, 1000 + WIN_AUTO_FLAG_TOTAL_MS + 10)).toBeNull();
 
-    // Custom durationMs dynamically scales total win auto-flag length.
-    const slowSolo = new BoardAnimationController({
-      pacing: 'solo',
-      soloWinCurve: { aggressiveness: 2.2, peakPositionPct: 50, durationMs: 2400 },
-    });
-    slowSolo.syncBoard('s_slow', before, 1000, n);
-    slowSolo.triggerRoundFinish('win', 1000);
-    slowSolo.syncBoard('s_slow', after, 1000, n);
-    expect(slowSolo.getCellAnim(20, 1000 + 2350)?.type).toBe('flag_place');
-    expect(slowSolo.getCellAnim(20, 1000 + 2410)).toBeNull();
+    // Camera curve math: shifting peakPositionPct shifts where velocity peaks cleanly.
+    const earlyPeak = { aggressiveness: 3.5, peakPositionPct: 20, durationMs: 1300 };
+    expect(evalSoloCurveVelocity(0.2, earlyPeak)).toBeCloseTo(1, 5);
+    expect(evalSoloCurveVelocity(0.8, earlyPeak)).toBeLessThan(0.2);
 
-    // Shifting peakPositionPct to 20% compresses early spacing; 80% compresses late spacing.
-    const earlyPeak = new BoardAnimationController({
-      pacing: 'solo',
-      soloWinCurve: { aggressiveness: 3.5, peakPositionPct: 20, durationMs: 1300 },
-    });
-    earlyPeak.syncBoard('ep', before, 1000, n);
-    earlyPeak.triggerRoundFinish('win', 1000);
-    earlyPeak.syncBoard('ep', after, 1000, n);
-    const epMap = (earlyPeak as unknown as { cellAnims: Map<number, { delayMs?: number }> }).cellAnims;
-    const epEarlyGap = (epMap.get(4)?.delayMs ?? 0) - (epMap.get(3)?.delayMs ?? 0);
-    const epLateGap = (epMap.get(17)?.delayMs ?? 0) - (epMap.get(16)?.delayMs ?? 0);
-    expect(epEarlyGap).toBeLessThan(epLateGap);
-
-    const latePeak = new BoardAnimationController({
-      pacing: 'solo',
-      soloWinCurve: { aggressiveness: 3.5, peakPositionPct: 80, durationMs: 1300 },
-    });
-    latePeak.syncBoard('lp', before, 1000, n);
-    latePeak.triggerRoundFinish('win', 1000);
-    latePeak.syncBoard('lp', after, 1000, n);
-    const lpMap = (latePeak as unknown as { cellAnims: Map<number, { delayMs?: number }> }).cellAnims;
-    const lpEarlyGap = (lpMap.get(4)?.delayMs ?? 0) - (lpMap.get(3)?.delayMs ?? 0);
-    const lpLateGap = (lpMap.get(17)?.delayMs ?? 0) - (lpMap.get(16)?.delayMs ?? 0);
-    expect(lpLateGap).toBeLessThan(lpEarlyGap);
+    const latePeak = { aggressiveness: 3.5, peakPositionPct: 80, durationMs: 1300 };
+    expect(evalSoloCurveVelocity(0.8, latePeak)).toBeCloseTo(1, 5);
+    expect(evalSoloCurveVelocity(0.2, latePeak)).toBeLessThan(0.2);
 
     // Multiplayer remains linear stagger with easeOutCubic.
     const mp = new BoardAnimationController();

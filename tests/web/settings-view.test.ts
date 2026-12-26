@@ -413,20 +413,30 @@ describe('SettingsViewController', () => {
     });
     const onHtml = onCtrl.render(makeSnapshot());
     expect(onHtml).not.toMatch(/id="settings-debug-panel"[^>]*hidden/);
-    // Both subsections with all 6 sliders, Preview buttons, SVG speed graphs, and Reset buttons.
+    expect(onHtml).toContain('Solo Camera Curve Lab');
+    expect(onHtml).toContain('Solo Opening Camera Zoom/Pan');
+    expect(onHtml).toContain('Solo Endgame / Win Camera Motion');
+    // Old flag/tile previews must be removed.
+    expect(onHtml).not.toContain('debug-win-preview-strip');
+    expect(onHtml).not.toContain('debug-opening-preview-grid');
+    // Both subsections with all 6 sliders, camera preview viewports, Preview buttons, SVG speed graphs, and Reset buttons.
     for (const id of [
       'btn-settings-reset-debug-all',
       'btn-debug-preview-win',
       'btn-settings-reset-solo-win-curve',
       'debug-win-curve-svg',
-      'debug-win-preview-strip',
+      'debug-win-camera-stage',
+      'debug-win-camera-board',
+      'debug-win-camera-zoom',
       'settings-debug-win-aggressiveness',
       'settings-debug-win-peak',
       'settings-debug-win-duration',
       'btn-debug-preview-opening',
       'btn-settings-reset-solo-opening-curve',
       'debug-opening-curve-svg',
-      'debug-opening-preview-grid',
+      'debug-opening-camera-stage',
+      'debug-opening-camera-board',
+      'debug-opening-camera-zoom',
       'settings-debug-opening-aggressiveness',
       'settings-debug-opening-peak',
       'settings-debug-opening-duration',
