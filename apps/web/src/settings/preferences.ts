@@ -12,6 +12,8 @@ const BOARD_COLOR_UNREVEALED_STORAGE_KEY = 'ms_comp_board_color_unrevealed';
 const BOARD_COLOR_REVEALED_STORAGE_KEY = 'ms_comp_board_color_revealed';
 const NUMBER_COLOR_MODE_STORAGE_KEY = 'ms_comp_number_color_mode';
 const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
+const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
+const SOLO_WIN_CURVE_STORAGE_KEY = 'ms_comp_solo_win_curve';
 
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
@@ -22,9 +24,23 @@ export interface BoardColors {
   readonly revealed: string | null;
 }
 
+export interface SoloWinCurveConfig {
+  readonly aggressiveness: number;
+  readonly peakPositionPct: number;
+}
+
 export const DEFAULT_UI_THEME: UiTheme = 'classic';
 export const DEFAULT_NUMBER_COLOR_MODE: NumberColorMode = 'colored';
 export const DEFAULT_TOUCH_HOVER_HIGHLIGHT = true;
+export const DEFAULT_DEBUG_MODE = false;
+export const SOLO_WIN_CURVE_MIN_AGGRESSIVENESS = 1;
+export const SOLO_WIN_CURVE_MAX_AGGRESSIVENESS = 8;
+export const SOLO_WIN_CURVE_MIN_PEAK_PCT = 0;
+export const SOLO_WIN_CURVE_MAX_PEAK_PCT = 100;
+export const DEFAULT_SOLO_WIN_CURVE: SoloWinCurveConfig = {
+  aggressiveness: 2.2,
+  peakPositionPct: 50,
+};
 export const DEFAULT_BOARD_COLORS: BoardColors = {
   unrevealed: null,
   revealed: null,
@@ -250,6 +266,67 @@ export function loadTouchHoverHighlight(): boolean {
 export function saveTouchHoverHighlight(enabled: boolean): void {
   try {
     window.localStorage.setItem(TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function normalizeSoloWinCurve(
+  raw: Partial<SoloWinCurveConfig> | null | undefined,
+): SoloWinCurveConfig {
+  const rawAgg = typeof raw?.aggressiveness === 'number' ? raw.aggressiveness : DEFAULT_SOLO_WIN_CURVE.aggressiveness;
+  const rawPeak = typeof raw?.peakPositionPct === 'number' ? raw.peakPositionPct : DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+  const agg = Number.isFinite(rawAgg)
+    ? Math.max(
+        SOLO_WIN_CURVE_MIN_AGGRESSIVENESS,
+        Math.min(SOLO_WIN_CURVE_MAX_AGGRESSIVENESS, Math.round(rawAgg * 10) / 10),
+      )
+    : DEFAULT_SOLO_WIN_CURVE.aggressiveness;
+  const peak = Number.isFinite(rawPeak)
+    ? Math.max(
+        SOLO_WIN_CURVE_MIN_PEAK_PCT,
+        Math.min(SOLO_WIN_CURVE_MAX_PEAK_PCT, Math.round(rawPeak)),
+      )
+    : DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+  return { aggressiveness: agg, peakPositionPct: peak };
+}
+
+export function loadDebugMode(): boolean {
+  try {
+    const stored = window.localStorage.getItem(DEBUG_MODE_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_DEBUG_MODE;
+}
+
+export function saveDebugMode(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(DEBUG_MODE_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadSoloWinCurve(): SoloWinCurveConfig {
+  try {
+    const raw = window.localStorage.getItem(SOLO_WIN_CURVE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SoloWinCurveConfig>;
+      return normalizeSoloWinCurve(parsed);
+    }
+  } catch {
+    // ignore storage/parse errors
+  }
+  return DEFAULT_SOLO_WIN_CURVE;
+}
+
+export function saveSoloWinCurve(curve: SoloWinCurveConfig): void {
+  const normalized = normalizeSoloWinCurve(curve);
+  try {
+    window.localStorage.setItem(SOLO_WIN_CURVE_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // ignore storage access errors
   }

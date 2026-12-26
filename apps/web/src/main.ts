@@ -3,24 +3,31 @@ import type { UserSettings } from '@minesweeper/protocol';
 import { createBrowserSocket, createBrowserStorage } from './adapters/browserTransport';
 import { SoundEngine } from './audio/soundEngine';
 import {
+  DEFAULT_SOLO_WIN_CURVE,
   loadAnimationsEnabled,
   loadBoardColors,
+  loadDebugMode,
   loadLeftClickChord,
   loadNumberColorMode,
+  loadSoloWinCurve,
   loadSoundPreset,
   loadSoundVolume,
   loadTouchHoverHighlight,
   loadUiTheme,
+  normalizeSoloWinCurve,
   saveAnimationsEnabled,
   saveBoardColors,
+  saveDebugMode,
   saveLeftClickChord,
   saveNumberColorMode,
+  saveSoloWinCurve,
   saveSoundPreset,
   saveSoundVolume,
   saveTouchHoverHighlight,
   saveUiTheme,
   type BoardColors,
   type NumberColorMode,
+  type SoloWinCurveConfig,
   type UiTheme,
 } from './settings/preferences';
 import './styles.css';
@@ -109,6 +116,8 @@ let uiTheme: UiTheme = loadUiTheme();
 let boardColors: BoardColors = loadBoardColors();
 let numberColorMode: NumberColorMode = loadNumberColorMode();
 let touchHoverEnabled = loadTouchHoverHighlight();
+let debugModeEnabled = loadDebugMode();
+let soloWinCurve: SoloWinCurveConfig = loadSoloWinCurve();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1101,6 +1110,8 @@ const settingsView = new SettingsViewController({
   getBoardColors: () => boardColors,
   getNumberColorMode: () => numberColorMode,
   isTouchHoverEnabled: () => touchHoverEnabled,
+  isDebugModeEnabled: () => debugModeEnabled,
+  getSoloWinCurve: () => soloWinCurve,
   onChangeSoundPreset: (preset) => {
     saveSoundPreset(preset);
     soundEngine.setPreset(preset);
@@ -1125,6 +1136,29 @@ const settingsView = new SettingsViewController({
   onChangeBoardColors: (colors) => setBoardColors(colors),
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
   onToggleTouchHover: toggleTouchHover,
+  onToggleDebugMode: () => {
+    debugModeEnabled = !debugModeEnabled;
+    saveDebugMode(debugModeEnabled);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onChangeSoloWinCurve: (curve) => {
+    soloWinCurve = normalizeSoloWinCurve(curve);
+    saveSoloWinCurve(soloWinCurve);
+    soloView.setSoloWinCurve(soloWinCurve);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onResetSoloWinCurve: () => {
+    soloWinCurve = { ...DEFAULT_SOLO_WIN_CURVE };
+    saveSoloWinCurve(soloWinCurve);
+    soloView.setSoloWinCurve(soloWinCurve);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
   onToggleAnimations: toggleAnimations,
   onToggleLeftClickChord: () => applyLocalLeftClickChord(!leftClickChord, true),
   onToggleProfileVisibility: () => {

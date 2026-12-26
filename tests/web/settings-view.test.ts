@@ -13,7 +13,16 @@ import {
   FeedbackModalController,
   MAX_FEEDBACK_LENGTH,
 } from '../../apps/web/src/views/feedbackModal';
-import type { BoardColors } from '../../apps/web/src/settings/preferences';
+import {
+  DEFAULT_SOLO_WIN_CURVE,
+  loadDebugMode,
+  loadSoloWinCurve,
+  normalizeSoloWinCurve,
+  saveDebugMode,
+  saveSoloWinCurve,
+  type BoardColors,
+  type SoloWinCurveConfig,
+} from '../../apps/web/src/settings/preferences';
 
 function makeSnapshot(userOverrides?: Partial<NonNullable<ClientSnapshot['user']>> | null): ClientSnapshot {
   return {
@@ -358,6 +367,73 @@ describe('SettingsViewController', () => {
     }
 
     renderer.destroy();
+  });
+
+  it('keeps Debug Mode OFF by default and shows Solo Win Auto-Flag curve controls only when ON with persistence', () => {
+    const sound = new SoundEngine({ preset: 'off', volume: 0, contextFactory: () => null });
+    const offCtrl = new SettingsViewController({
+      sound,
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      isDebugModeEnabled: () => false,
+      getSoloWinCurve: () => DEFAULT_SOLO_WIN_CURVE,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    });
+    const offHtml = offCtrl.render(makeSnapshot());
+    expect(offHtml).toContain('id="btn-settings-debug-mode"');
+    expect(offHtml).toMatch(/id="settings-debug-panel"[^>]*hidden/);
+
+    const customCurve: SoloWinCurveConfig = { aggressiveness: 4.5, peakPositionPct: 65 };
+    const onCtrl = new SettingsViewController({
+      sound,
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      isDebugModeEnabled: () => true,
+      getSoloWinCurve: () => customCurve,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    });
+    const onHtml = onCtrl.render(makeSnapshot());
+    expect(onHtml).not.toMatch(/id="settings-debug-panel"[^>]*hidden/);
+    expect(onHtml).toContain('id="settings-debug-win-aggressiveness"');
+    expect(onHtml).toContain('id="settings-debug-win-peak"');
+    expect(onHtml).toContain('id="btn-settings-reset-solo-win-curve"');
+    expect(onHtml).toContain('>4.5</span>');
+    expect(onHtml).toContain('>65%</span>');
+    expect(onHtml).toContain('k=4.5 · peak 65%');
+
+    // LocalStorage persistence & clamping.
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+    expect(loadDebugMode()).toBe(false);
+    saveDebugMode(true);
+    expect(loadDebugMode()).toBe(true);
+    expect(loadSoloWinCurve()).toEqual(DEFAULT_SOLO_WIN_CURVE);
+    saveSoloWinCurve({ aggressiveness: 99, peakPositionPct: -10 });
+    expect(loadSoloWinCurve()).toEqual({ aggressiveness: 8, peakPositionPct: 0 });
+    expect(normalizeSoloWinCurve({ aggressiveness: Number.NaN, peakPositionPct: 120 })).toEqual({
+      aggressiveness: DEFAULT_SOLO_WIN_CURVE.aggressiveness,
+      peakPositionPct: 100,
+    });
   });
 
   afterEach(() => {

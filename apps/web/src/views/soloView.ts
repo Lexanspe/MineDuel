@@ -19,10 +19,12 @@ import {
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   loadInputMode,
   loadLeftClickChord,
+  loadSoloWinCurve,
   saveInputMode,
   type BoardColors,
   type BoardInputMode,
   type NumberColorMode,
+  type SoloWinCurveConfig,
   type UiTheme,
 } from '../settings/preferences';
 import {
@@ -68,7 +70,10 @@ export const SOLO_WIN_RESULT_DELAY_MS = 1650;
 export const SOLO_LOSS_RESULT_DELAY_MS = 1750;
 
 export class SoloViewController {
-  private readonly boardAnim = new BoardAnimationController({ pacing: 'solo' });
+  private readonly boardAnim = new BoardAnimationController({
+    pacing: 'solo',
+    soloWinCurve: loadSoloWinCurve(),
+  });
   private renderer: BoardRenderer | null = null;
   private boundCanvas: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
@@ -163,6 +168,10 @@ export class SoloViewController {
 
   setTouchHoverEnabled(enabled: boolean): void {
     this.renderer?.setTouchHoverEnabled(enabled);
+  }
+
+  setSoloWinCurve(curve: SoloWinCurveConfig): void {
+    this.boardAnim.setSoloWinCurve(curve);
   }
 
   setLeftClickChord(enabled: boolean): void {

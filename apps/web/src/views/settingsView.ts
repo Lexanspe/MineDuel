@@ -2,15 +2,24 @@ import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { SOUND_PRESET_OPTIONS, SOUND_PRESETS } from '../audio/presets';
 import type { SoundEngine } from '../audio/soundEngine';
 import type { GameplaySoundEvent, SoundPresetId, SoundRecipeKey } from '../audio/types';
+import { formatSoloWinCurveSummary } from '../canvas/boardAnimations';
 import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
+  DEFAULT_DEBUG_MODE,
   DEFAULT_NUMBER_COLOR_MODE,
+  DEFAULT_SOLO_WIN_CURVE,
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
+  SOLO_WIN_CURVE_MAX_AGGRESSIVENESS,
+  SOLO_WIN_CURVE_MAX_PEAK_PCT,
+  SOLO_WIN_CURVE_MIN_AGGRESSIVENESS,
+  SOLO_WIN_CURVE_MIN_PEAK_PCT,
   getDefaultBoardColors,
   normalizeHexColor,
+  normalizeSoloWinCurve,
   type BoardColors,
   type NumberColorMode,
+  type SoloWinCurveConfig,
   type UiTheme,
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
@@ -91,12 +100,17 @@ export interface SettingsViewOptions {
   readonly getBoardColors?: () => BoardColors;
   readonly getNumberColorMode?: () => NumberColorMode;
   readonly isTouchHoverEnabled?: () => boolean;
+  readonly isDebugModeEnabled?: () => boolean;
+  readonly getSoloWinCurve?: () => SoloWinCurveConfig;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
   readonly onChangeSoundVolume: (volume: number, commit: boolean) => void;
   readonly onChangeUiTheme?: (theme: UiTheme) => void;
   readonly onChangeBoardColors?: (colors: BoardColors) => void;
   readonly onChangeNumberColorMode?: (mode: NumberColorMode) => void;
   readonly onToggleTouchHover?: () => void;
+  readonly onToggleDebugMode?: () => void;
+  readonly onChangeSoloWinCurve?: (curve: SoloWinCurveConfig) => void;
+  readonly onResetSoloWinCurve?: () => void;
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
@@ -283,6 +297,11 @@ export class SettingsViewController {
     const numberColorMode: NumberColorMode =
       this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
     const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
+    const debugModeOn = this.opts.isDebugModeEnabled?.() ?? DEFAULT_DEBUG_MODE;
+    const soloWinCurve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
+    const isDefaultCurve =
+      soloWinCurve.aggressiveness === DEFAULT_SOLO_WIN_CURVE.aggressiveness &&
+      soloWinCurve.peakPositionPct === DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const effectiveUnrevealed = normalizeHexColor(boardColors.unrevealed) ?? defaultColors.unrevealed;
@@ -454,6 +473,59 @@ export class SettingsViewController {
               </div>
               ${renderSwitchButton('btn-settings-touch-hover', touchHoverOn, 'Touch Hover Highlight')}
             </div>
+
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">Debug Mode <span class="settings-inline-tag">Device</span></div>
+                <div class="muted settings-toggle-desc">Show developer tuning controls for Solo animations.</div>
+              </div>
+              ${renderSwitchButton('btn-settings-debug-mode', debugModeOn, 'Debug Mode')}
+            </div>
+          </div>
+
+          <div class="settings-debug-panel" id="settings-debug-panel"${debugModeOn ? '' : ' hidden'}>
+            <div class="settings-debug-head">
+              <div class="settings-toggle-title">Solo Win Auto-Flag Curve <span class="settings-inline-tag">Debug</span></div>
+              <button
+                type="button"
+                class="btn btn-sm settings-color-reset"
+                id="btn-settings-reset-solo-win-curve"
+                ${isDefaultCurve ? 'disabled' : ''}
+              >Reset to Defaults</button>
+            </div>
+            <div class="settings-debug-slider-row">
+              <div class="settings-debug-slider-head">
+                <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
+                <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
+              </div>
+              <input
+                class="settings-volume-slider"
+                id="settings-debug-win-aggressiveness"
+                type="range"
+                min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
+                max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
+                step="0.1"
+                value="${soloWinCurve.aggressiveness.toFixed(1)}"
+                aria-label="Solo win auto-flag curve aggressiveness"
+              />
+            </div>
+            <div class="settings-debug-slider-row">
+              <div class="settings-debug-slider-head">
+                <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
+                <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
+              </div>
+              <input
+                class="settings-volume-slider"
+                id="settings-debug-win-peak"
+                type="range"
+                min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
+                max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
+                step="1"
+                value="${soloWinCurve.peakPositionPct}"
+                aria-label="Solo win auto-flag curve peak position"
+              />
+            </div>
+            <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloWinCurveSummary(soloWinCurve))}</div>
           </div>
         </section>
 
@@ -542,6 +614,11 @@ export class SettingsViewController {
     const numberColorMode: NumberColorMode =
       this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
     const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
+    const debugModeOn = this.opts.isDebugModeEnabled?.() ?? DEFAULT_DEBUG_MODE;
+    const soloWinCurve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
+    const isDefaultCurve =
+      soloWinCurve.aggressiveness === DEFAULT_SOLO_WIN_CURVE.aggressiveness &&
+      soloWinCurve.peakPositionPct === DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const customUnrevealed = normalizeHexColor(boardColors.unrevealed);
@@ -644,6 +721,26 @@ export class SettingsViewController {
     patchSwitch('#btn-settings-anim', animOn);
     patchSwitch('#btn-settings-chord', chordOn);
     patchSwitch('#btn-settings-touch-hover', touchHoverOn);
+    patchSwitch('#btn-settings-debug-mode', debugModeOn);
+
+    const debugPanel = root.querySelector('#settings-debug-panel') as HTMLElement | null;
+    if (debugPanel) debugPanel.hidden = !debugModeOn;
+    const aggSlider = root.querySelector('#settings-debug-win-aggressiveness') as HTMLInputElement | null;
+    if (aggSlider && (typeof document === 'undefined' || document.activeElement !== aggSlider)) {
+      aggSlider.value = soloWinCurve.aggressiveness.toFixed(1);
+    }
+    const aggVal = root.querySelector('#settings-debug-win-aggressiveness-val');
+    if (aggVal) aggVal.textContent = soloWinCurve.aggressiveness.toFixed(1);
+    const peakSlider = root.querySelector('#settings-debug-win-peak') as HTMLInputElement | null;
+    if (peakSlider && (typeof document === 'undefined' || document.activeElement !== peakSlider)) {
+      peakSlider.value = String(soloWinCurve.peakPositionPct);
+    }
+    const peakVal = root.querySelector('#settings-debug-win-peak-val');
+    if (peakVal) peakVal.textContent = `${soloWinCurve.peakPositionPct}%`;
+    const curveSummary = root.querySelector('#settings-debug-win-curve-summary');
+    if (curveSummary) curveSummary.textContent = formatSoloWinCurveSummary(soloWinCurve);
+    const resetCurveBtn = root.querySelector('#btn-settings-reset-solo-win-curve') as HTMLButtonElement | null;
+    if (resetCurveBtn) resetCurveBtn.disabled = isDefaultCurve;
 
     const visSlot = root.querySelector('#settings-visibility-slot');
     if (visSlot) {
@@ -771,6 +868,43 @@ export class SettingsViewController {
 
     root.querySelector('#btn-settings-touch-hover')?.addEventListener('click', () => {
       this.opts.onToggleTouchHover?.();
+    });
+
+    root.querySelector('#btn-settings-debug-mode')?.addEventListener('click', () => {
+      this.opts.onToggleDebugMode?.();
+    });
+
+    const emitCurveChange = () => {
+      const aggSlider = root.querySelector('#settings-debug-win-aggressiveness') as HTMLInputElement | null;
+      const peakSlider = root.querySelector('#settings-debug-win-peak') as HTMLInputElement | null;
+      const current = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
+      const next = normalizeSoloWinCurve({
+        aggressiveness: aggSlider ? Number(aggSlider.value) : current.aggressiveness,
+        peakPositionPct: peakSlider ? Number(peakSlider.value) : current.peakPositionPct,
+      });
+      const aggVal = root.querySelector('#settings-debug-win-aggressiveness-val');
+      if (aggVal) aggVal.textContent = next.aggressiveness.toFixed(1);
+      const peakVal = root.querySelector('#settings-debug-win-peak-val');
+      if (peakVal) peakVal.textContent = `${next.peakPositionPct}%`;
+      const summaryEl = root.querySelector('#settings-debug-win-curve-summary');
+      if (summaryEl) summaryEl.textContent = formatSoloWinCurveSummary(next);
+      const resetBtn = root.querySelector('#btn-settings-reset-solo-win-curve') as HTMLButtonElement | null;
+      if (resetBtn) {
+        resetBtn.disabled =
+          next.aggressiveness === DEFAULT_SOLO_WIN_CURVE.aggressiveness &&
+          next.peakPositionPct === DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+      }
+      this.opts.onChangeSoloWinCurve?.(next);
+    };
+    const aggSlider = root.querySelector('#settings-debug-win-aggressiveness');
+    aggSlider?.addEventListener('input', emitCurveChange);
+    aggSlider?.addEventListener('change', emitCurveChange);
+    const peakSlider = root.querySelector('#settings-debug-win-peak');
+    peakSlider?.addEventListener('input', emitCurveChange);
+    peakSlider?.addEventListener('change', emitCurveChange);
+
+    root.querySelector('#btn-settings-reset-solo-win-curve')?.addEventListener('click', () => {
+      this.opts.onResetSoloWinCurve?.();
     });
 
     root.querySelector('#btn-settings-visibility')?.addEventListener('click', () => {

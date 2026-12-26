@@ -1,5 +1,10 @@
 import type { Point, PublicCellState } from '@minesweeper/protocol';
-import type { UiTheme } from '../settings/preferences';
+import {
+  DEFAULT_SOLO_WIN_CURVE,
+  normalizeSoloWinCurve,
+  type SoloWinCurveConfig,
+  type UiTheme,
+} from '../settings/preferences';
 
 export type CellAnimationType = 'reveal' | 'flag_place' | 'flag_remove' | 'mine_hit';
 export type BoardFinishOutcome = 'win' | 'loss' | 'draw';
@@ -10,7 +15,7 @@ export interface ActiveCellAnimation {
   readonly startedAtMs: number;
   readonly durationMs: number;
   readonly delayMs?: number;
-  readonly easing?: 'out' | 'inOut';
+  readonly easing?: 'out' | 'opening' | 'soloWin';
 }
 
 export interface SampledCellAnimation {
@@ -119,6 +124,13 @@ function easeOutCubic(t: number): number {
   return 1 - inv * inv * inv;
 }
 
+export function easeInOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped < 0.5
+    ? 4 * clamped * clamped * clamped
+    : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+}
+
 export function easeInOutExpo(t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
   if (clamped === 0) return 0;
@@ -129,18 +141,66 @@ export function easeInOutExpo(t: number): number {
 }
 
 /**
- * Inverse of easeInOutExpo: maps uniform flag index fraction u in [0, 1] to
- * normalized delay time t in [0, 1] so the cascade rate concentrates sharply
- * in the middle (~10% / 80% / 10% bell-shaped velocity profile).
+ * C1-continuous piecewise-power curve for the Solo Win Auto-Flag animation.
+ * `aggressiveness` (k in [1, 8]) controls sharpness (~2.2 gives a balanced ~30/60/30 feel).
+ * `peakPositionPct` (0..100, default 50%) shifts where velocity peaks along the timeline.
  */
-export function inverseEaseInOutExpo(u: number): number {
+export function evalSoloWinCurve(
+  t: number,
+  curve: SoloWinCurveConfig = DEFAULT_SOLO_WIN_CURVE,
+): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (clamped === 0) return 0;
+  if (clamped === 1) return 1;
+  const norm = normalizeSoloWinCurve(curve);
+  const k = norm.aggressiveness;
+  const p = norm.peakPositionPct / 100;
+  if (p <= 0) {
+    return 1 - Math.pow(1 - clamped, k);
+  }
+  if (p >= 1) {
+    return Math.pow(clamped, k);
+  }
+  if (clamped <= p) {
+    return p * Math.pow(clamped / p, k);
+  }
+  return 1 - (1 - p) * Math.pow((1 - clamped) / (1 - p), k);
+}
+
+/**
+ * Exact closed-form inverse of evalSoloWinCurve on [0, 1].
+ * Maps uniform flag index fraction u in [0, 1] to normalized trigger time t in [0, 1].
+ */
+export function inverseSoloWinCurve(
+  u: number,
+  curve: SoloWinCurveConfig = DEFAULT_SOLO_WIN_CURVE,
+): number {
   const clamped = Math.max(0, Math.min(1, u));
   if (clamped <= 0) return 0;
   if (clamped >= 1) return 1;
-  if (clamped < 0.5) {
-    return Math.max(0, (10 + Math.log2(2 * clamped)) / 20);
+  const norm = normalizeSoloWinCurve(curve);
+  const k = norm.aggressiveness;
+  const p = norm.peakPositionPct / 100;
+  if (p <= 0) {
+    return 1 - Math.pow(1 - clamped, 1 / k);
   }
-  return Math.min(1, 1 - Math.max(0, (10 + Math.log2(2 * (1 - clamped))) / 20));
+  if (p >= 1) {
+    return Math.pow(clamped, 1 / k);
+  }
+  if (clamped <= p) {
+    return p * Math.pow(clamped / p, 1 / k);
+  }
+  return 1 - (1 - p) * Math.pow((1 - clamped) / (1 - p), 1 / k);
+}
+
+export function formatSoloWinCurveSummary(curve: SoloWinCurveConfig): string {
+  const norm = normalizeSoloWinCurve(curve);
+  const k = norm.aggressiveness;
+  const p = norm.peakPositionPct / 100;
+  const shift = p - 0.5;
+  const x1 = Math.max(0, Math.min(1, 1 - 1 / k + shift * 0.8));
+  const x2 = Math.max(0, Math.min(1, 1 / k + shift * 0.8));
+  return `k=${k.toFixed(1)} · peak ${norm.peakPositionPct}% · ~cubic-bezier(${x1.toFixed(2)}, 0.00, ${x2.toFixed(2)}, 1.00)`;
 }
 
 /**
@@ -222,6 +282,7 @@ export function createConfettiSpecs(count = 28): ConfettiPieceSpec[] {
  */
 export class BoardAnimationController {
   private readonly pacing: AnimationPacing;
+  private soloWinCurve: SoloWinCurveConfig = DEFAULT_SOLO_WIN_CURVE;
   private enabled = true;
   private style: UiTheme = 'classic';
   private boardKey: string | null = null;
@@ -238,8 +299,19 @@ export class BoardAnimationController {
   private pendingRevealOrigin: Point | null = null;
   private hasManualRevealWave = false;
 
-  constructor(options?: { pacing?: AnimationPacing }) {
+  constructor(options?: { pacing?: AnimationPacing; soloWinCurve?: SoloWinCurveConfig }) {
     this.pacing = options?.pacing ?? 'default';
+    if (options?.soloWinCurve) {
+      this.soloWinCurve = normalizeSoloWinCurve(options.soloWinCurve);
+    }
+  }
+
+  setSoloWinCurve(curve: SoloWinCurveConfig): void {
+    this.soloWinCurve = normalizeSoloWinCurve(curve);
+  }
+
+  getSoloWinCurve(): SoloWinCurveConfig {
+    return this.soloWinCurve;
   }
 
   setStyle(style: UiTheme): void {
@@ -308,7 +380,7 @@ export class BoardAnimationController {
         startedAtMs: nowMs,
         durationMs: waveDurationMs,
         delayMs,
-        easing: isSolo ? 'inOut' : 'out',
+        easing: isSolo ? 'opening' : 'out',
       });
     }
   }
@@ -342,7 +414,7 @@ export class BoardAnimationController {
         startedAtMs: nowMs,
         durationMs: WIN_AUTO_FLAG_MAX_DURATION_MS,
         delayMs: WIN_AUTO_FLAG_SINGLE_DELAY_MS,
-        easing: isSolo ? 'inOut' : 'out',
+        easing: isSolo ? 'soloWin' : 'out',
       });
       return;
     }
@@ -366,13 +438,15 @@ export class BoardAnimationController {
     for (let i = 0; i < count; i++) {
       const idx = sorted[i]!;
       const frac = i / (count - 1);
-      const delayMs = Math.round((isSolo ? inverseEaseInOutExpo(frac) : frac) * maxDelayMs);
+      const delayMs = Math.round(
+        (isSolo ? inverseSoloWinCurve(frac, this.soloWinCurve) : frac) * maxDelayMs,
+      );
       this.cellAnims.set(idx, {
         type: 'flag_place',
         startedAtMs: nowMs,
         durationMs: flagDurationMs,
         delayMs,
-        easing: isSolo ? 'inOut' : 'out',
+        easing: isSolo ? 'soloWin' : 'out',
       });
     }
   }
@@ -603,7 +677,7 @@ export class BoardAnimationController {
               startedAtMs: nowMs,
               durationMs: waveDurationMs,
               delayMs,
-              easing: isSolo ? 'inOut' : 'out',
+              easing: isSolo ? 'opening' : 'out',
             });
           }
         } else if (isClean) {
@@ -723,10 +797,16 @@ export class BoardAnimationController {
       };
     }
     const raw = (elapsed - delay) / anim.durationMs;
+    const progress =
+      anim.easing === 'opening'
+        ? easeInOutCubic(raw)
+        : anim.easing === 'soloWin'
+          ? evalSoloWinCurve(raw, this.soloWinCurve)
+          : easeOutCubic(raw);
     return {
       type: anim.type,
       raw,
-      progress: anim.easing === 'inOut' ? easeInOutExpo(raw) : easeOutCubic(raw),
+      progress,
     };
   }
 
