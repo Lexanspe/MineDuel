@@ -57,9 +57,9 @@ const CLEAN_MULTI_REVEAL_MAX_DELAY_MS = 45;
 const FIRST_WAVE_REVEAL_DURATION_MS = 220;
 const FIRST_WAVE_MAX_DELAY_MS = 140;
 const FIRST_WAVE_DIST_MS = 16;
-const SOLO_FIRST_WAVE_REVEAL_DURATION_MS = 340;
-const SOLO_FIRST_WAVE_MAX_DELAY_MS = 280;
-const SOLO_FIRST_WAVE_DIST_MS = 28;
+const SOLO_FIRST_WAVE_REVEAL_DURATION_MS = 460;
+const SOLO_FIRST_WAVE_MAX_DELAY_MS = 520;
+const SOLO_FIRST_WAVE_DIST_MS = 58;
 const MINE_CELL_DURATION_MS = 260;
 const MINE_SHAKE_DURATION_MS = 180;
 const MINE_FLASH_DURATION_MS = 220;
@@ -304,6 +304,7 @@ export class BoardAnimationController {
         startedAtMs: nowMs,
         durationMs: waveDurationMs,
         delayMs,
+        easing: isSolo ? 'inOut' : 'out',
       });
     }
   }
@@ -598,6 +599,7 @@ export class BoardAnimationController {
               startedAtMs: nowMs,
               durationMs: waveDurationMs,
               delayMs,
+              easing: isSolo ? 'inOut' : 'out',
             });
           }
         } else if (isClean) {

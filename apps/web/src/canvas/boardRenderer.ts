@@ -14,6 +14,7 @@ import {
   adjustCameraForViewportResize,
   centerCamera,
   clampCamera,
+  computeOpeningFocusZoom,
   panCamera,
   zoomCameraAtPoint,
   type CameraState,
@@ -21,6 +22,7 @@ import {
 } from './boardCamera';
 import { resolveBoardPalette, type ResolvedBoardPalette } from './boardColors';
 import {
+  clampZoom,
   computeWheelZoom,
   resolvePrimaryAction,
   resolveSecondaryAction,
@@ -682,8 +684,9 @@ export class BoardRenderer {
   }
 
   /**
-   * Subtle Solo-only opening camera glide that gently zooms in and pans toward
-   * the first clicked cell. Cancelled automatically on any user camera interaction.
+   * Solo-only opening camera glide that smoothly zooms in to frame roughly 6x10 cells
+   * centered on the first clicked cell using an ease-in-out speed curve.
+   * Cancelled automatically on any user camera interaction.
    */
   animateOpeningFocus(
     cell: Point,
@@ -693,18 +696,20 @@ export class BoardRenderer {
     this.cancelCameraAnimation();
     const bounds = this.getBounds();
     const start = { ...this.camera };
-    const targetZoom = Math.max(start.zoom, options?.targetZoom ?? 1.14);
+    const dynamicZoom = computeOpeningFocusZoom(
+      bounds.viewportWidth,
+      bounds.viewportHeight,
+      this.cellSize,
+      this.fitScale,
+    );
+    const targetZoom = clampZoom(Math.max(start.zoom, options?.targetZoom ?? dynamicZoom));
     const cellCenterX = (cell.x + 0.5) * this.cellSize * this.fitScale;
     const cellCenterY = (cell.y + 0.5) * this.cellSize * this.fitScale;
-    const centered = centerCamera(targetZoom, bounds);
-    const focusPanX = bounds.viewportWidth / 2 - cellCenterX * targetZoom;
-    const focusPanY = bounds.viewportHeight / 2 - cellCenterY * targetZoom;
-    const blend = 0.55;
     const target = clampCamera(
       {
         zoom: targetZoom,
-        panX: centered.panX + (focusPanX - centered.panX) * blend,
-        panY: centered.panY + (focusPanY - centered.panY) * blend,
+        panX: bounds.viewportWidth / 2 - cellCenterX * targetZoom,
+        panY: bounds.viewportHeight / 2 - cellCenterY * targetZoom,
       },
       bounds,
     );
@@ -715,7 +720,15 @@ export class BoardRenderer {
       Math.abs(start.panY - target.panY) < 0.5;
     if (unchanged) return;
 
-    const durationMs = options?.durationMs ?? 520;
+    const dprSource = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const rawDpr = Math.min(dprSource, 2);
+    const desiredDpr = Math.min(3.5, rawDpr * Math.min(3, target.zoom));
+    this.rasterDpr = Math.max(
+      1,
+      Math.min(desiredDpr, 3200 / Math.max(1, this.baseBoardW, this.baseBoardH)),
+    );
+
+    const durationMs = options?.durationMs ?? 950;
     if (durationMs <= 0 || typeof requestAnimationFrame !== 'function') {
       this.camera = target;
       this.applyCameraTransform();
@@ -724,14 +737,25 @@ export class BoardRenderer {
       return;
     }
 
+    const vpHalfW = bounds.viewportWidth / 2;
+    const vpHalfH = bounds.viewportHeight / 2;
+    const startBoardX = (vpHalfW - start.panX) / start.zoom;
+    const startBoardY = (vpHalfH - start.panY) / start.zoom;
+    const targetBoardX = (vpHalfW - target.panX) / target.zoom;
+    const targetBoardY = (vpHalfH - target.panY) / target.zoom;
+    const zoomRatio = target.zoom / start.zoom;
+
     const startTime = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
-      const eased = this.easeInOutCubicLocal(t);
+      const eased = this.easeInOutQuartLocal(t);
+      const curZoom = start.zoom * Math.pow(zoomRatio, eased);
+      const curBoardX = startBoardX + (targetBoardX - startBoardX) * eased;
+      const curBoardY = startBoardY + (targetBoardY - startBoardY) * eased;
       this.camera = {
-        zoom: start.zoom + (target.zoom - start.zoom) * eased,
-        panX: start.panX + (target.panX - start.panX) * eased,
-        panY: start.panY + (target.panY - start.panY) * eased,
+        zoom: curZoom,
+        panX: vpHalfW - curBoardX * curZoom,
+        panY: vpHalfH - curBoardY * curZoom,
       };
       this.applyCameraTransform();
       this.callbacks.onZoomChange?.(this.camera.zoom);
@@ -1453,7 +1477,7 @@ export class BoardRenderer {
     const rawDpr = Math.min(dprSource, 2);
     let renderDpr = rawDpr;
     if (this.interactive) {
-      if (this.touch.isMultiTouchGesture()) {
+      if (this.touch.isMultiTouchGesture() || this.cameraAnimRafId !== null) {
         renderDpr = this.rasterDpr || rawDpr;
       } else {
         const desiredDpr = Math.min(3.5, rawDpr * Math.min(3, this.camera.zoom));
@@ -1849,11 +1873,11 @@ export class BoardRenderer {
     return 1 - inv * inv * inv;
   }
 
-  private easeInOutCubicLocal(t: number): number {
+  private easeInOutQuartLocal(t: number): number {
     const clamped = Math.max(0, Math.min(1, t));
     return clamped < 0.5
-      ? 4 * clamped * clamped * clamped
-      : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+      ? 8 * clamped * clamped * clamped * clamped
+      : 1 - Math.pow(-2 * clamped + 2, 4) / 2;
   }
 
   private drawRoundedRectPath(

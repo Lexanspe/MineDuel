@@ -2,6 +2,30 @@ import { clampZoom } from './boardInput';
 
 export const OVERSCROLL_MIN_PX = 44;
 export const OVERSCROLL_MAX_PX = 64;
+export const SOLO_OPENING_SHORT_CELLS = 6;
+export const SOLO_OPENING_LONG_CELLS = 10;
+
+/**
+ * Computes the dynamic Solo opening focus zoom so roughly 6x10 cells
+ * (oriented to match portrait vs landscape viewports) fill the viewport.
+ */
+export function computeOpeningFocusZoom(
+  viewportWidth: number,
+  viewportHeight: number,
+  cellSizePx: number,
+  fitScale = 1,
+): number {
+  const effectiveCell = cellSizePx * fitScale;
+  if (viewportWidth <= 0 || viewportHeight <= 0 || effectiveCell <= 0) {
+    return 1;
+  }
+  const isPortrait = viewportHeight >= viewportWidth;
+  const targetCols = isPortrait ? SOLO_OPENING_SHORT_CELLS : SOLO_OPENING_LONG_CELLS;
+  const targetRows = isPortrait ? SOLO_OPENING_LONG_CELLS : SOLO_OPENING_SHORT_CELLS;
+  const fitColsZoom = viewportWidth / (targetCols * effectiveCell);
+  const fitRowsZoom = viewportHeight / (targetRows * effectiveCell);
+  return clampZoom(Math.min(fitColsZoom, fitRowsZoom));
+}
 
 export interface CameraState {
   readonly zoom: number;

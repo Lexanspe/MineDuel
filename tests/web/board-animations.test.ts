@@ -469,7 +469,7 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(solo.getMineBlast(4165)).toBeNull();
   });
 
-  it('uses slower opening wave strictly in Solo pacing while keeping Multiplayer defaults unchanged', () => {
+  it('uses slower opening wave with ease-in-out strictly in Solo pacing while keeping Multiplayer defaults unchanged', () => {
     const solo = new BoardAnimationController({ pacing: 'solo' });
     const mp = new BoardAnimationController();
     const cells = new Array<PublicCellState>(100).fill('revealed');
@@ -477,17 +477,20 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     solo.triggerOpeningWave('solo_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
     mp.triggerOpeningWave('mp_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
 
-    // Origin cell: default lasts 220ms, Solo lasts 340ms.
+    // Origin cell: default lasts 220ms, Solo lasts 460ms with ease-in-out curve.
     expect(mp.getCellAnim(0, 1215)?.type).toBe('reveal');
     expect(mp.getCellAnim(0, 1225)).toBeNull();
-    expect(solo.getCellAnim(0, 1300)?.type).toBe('reveal');
-    expect(solo.getCellAnim(0, 1345)).toBeNull();
+    const soloEarly = solo.getCellAnim(0, 1000 + 115);
+    expect(soloEarly?.type).toBe('reveal');
+    expect(soloEarly!.progress).toBeCloseTo(easeInOutCubic(soloEarly!.raw), 4);
+    expect(solo.getCellAnim(0, 1455)?.type).toBe('reveal');
+    expect(solo.getCellAnim(0, 1465)).toBeNull();
 
-    // Far corner (9, 9): default finishes by 140+220=360ms, Solo continues through 280+340=620ms.
+    // Far corner (9, 9): default finishes by 140+220=360ms, Solo continues through 520+460=980ms.
     expect(mp.getCellAnim(99, 1370)).toBeNull();
-    expect(solo.getCellAnim(99, 1270)?.waiting).toBe(true);
-    expect(solo.getCellAnim(99, 1590)?.type).toBe('reveal');
-    expect(solo.getCellAnim(99, 1625)).toBeNull();
+    expect(solo.getCellAnim(99, 1510)?.waiting).toBe(true);
+    expect(solo.getCellAnim(99, 1950)?.type).toBe('reveal');
+    expect(solo.getCellAnim(99, 1985)).toBeNull();
   });
 
   it('applies bell-shaped ease-in-out speed curve to Solo win auto-flags while keeping MP linear', () => {
