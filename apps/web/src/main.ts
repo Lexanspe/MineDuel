@@ -3,23 +3,27 @@ import type { UserSettings } from '@minesweeper/protocol';
 import { createBrowserSocket, createBrowserStorage } from './adapters/browserTransport';
 import { SoundEngine } from './audio/soundEngine';
 import {
+  DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   loadAnimationsEnabled,
   loadBoardColors,
   loadDebugMode,
   loadLeftClickChord,
   loadNumberColorMode,
+  loadSoloOpeningCurve,
   loadSoloWinCurve,
   loadSoundPreset,
   loadSoundVolume,
   loadTouchHoverHighlight,
   loadUiTheme,
+  normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   saveAnimationsEnabled,
   saveBoardColors,
   saveDebugMode,
   saveLeftClickChord,
   saveNumberColorMode,
+  saveSoloOpeningCurve,
   saveSoloWinCurve,
   saveSoundPreset,
   saveSoundVolume,
@@ -27,6 +31,7 @@ import {
   saveUiTheme,
   type BoardColors,
   type NumberColorMode,
+  type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
   type UiTheme,
 } from './settings/preferences';
@@ -118,6 +123,7 @@ let numberColorMode: NumberColorMode = loadNumberColorMode();
 let touchHoverEnabled = loadTouchHoverHighlight();
 let debugModeEnabled = loadDebugMode();
 let soloWinCurve: SoloWinCurveConfig = loadSoloWinCurve();
+let soloOpeningCurve: SoloAnimationCurveConfig = loadSoloOpeningCurve();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1112,6 +1118,7 @@ const settingsView = new SettingsViewController({
   isTouchHoverEnabled: () => touchHoverEnabled,
   isDebugModeEnabled: () => debugModeEnabled,
   getSoloWinCurve: () => soloWinCurve,
+  getSoloOpeningCurve: () => soloOpeningCurve,
   onChangeSoundPreset: (preset) => {
     saveSoundPreset(preset);
     soundEngine.setPreset(preset);
@@ -1155,6 +1162,22 @@ const settingsView = new SettingsViewController({
     soloWinCurve = { ...DEFAULT_SOLO_WIN_CURVE };
     saveSoloWinCurve(soloWinCurve);
     soloView.setSoloWinCurve(soloWinCurve);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onChangeSoloOpeningCurve: (curve) => {
+    soloOpeningCurve = normalizeSoloOpeningCurve(curve);
+    saveSoloOpeningCurve(soloOpeningCurve);
+    soloView.setSoloOpeningCurve(soloOpeningCurve);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onResetSoloOpeningCurve: () => {
+    soloOpeningCurve = { ...DEFAULT_SOLO_OPENING_CURVE };
+    saveSoloOpeningCurve(soloOpeningCurve);
+    soloView.setSoloOpeningCurve(soloOpeningCurve);
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }

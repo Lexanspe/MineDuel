@@ -2,23 +2,33 @@ import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { SOUND_PRESET_OPTIONS, SOUND_PRESETS } from '../audio/presets';
 import type { SoundEngine } from '../audio/soundEngine';
 import type { GameplaySoundEvent, SoundPresetId, SoundRecipeKey } from '../audio/types';
-import { formatSoloWinCurveSummary } from '../canvas/boardAnimations';
+import {
+  evalSoloCurve,
+  evalSoloCurveVelocity,
+  formatSoloCurveSummary,
+  inverseSoloCurve,
+} from '../canvas/boardAnimations';
 import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
   DEFAULT_DEBUG_MODE,
   DEFAULT_NUMBER_COLOR_MODE,
+  DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
+  SOLO_CURVE_MAX_DURATION_MS,
+  SOLO_CURVE_MIN_DURATION_MS,
   SOLO_WIN_CURVE_MAX_AGGRESSIVENESS,
   SOLO_WIN_CURVE_MAX_PEAK_PCT,
   SOLO_WIN_CURVE_MIN_AGGRESSIVENESS,
   SOLO_WIN_CURVE_MIN_PEAK_PCT,
   getDefaultBoardColors,
   normalizeHexColor,
+  normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   type BoardColors,
   type NumberColorMode,
+  type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
   type UiTheme,
 } from '../settings/preferences';
@@ -92,6 +102,62 @@ export function getSettingsBackLabel(ctx: SettingsBackContext): string {
   return '← Lobby';
 }
 
+const DEBUG_FLAG_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3h2v18H5V3zm2 1h12l-3.2 4.5L19 13H7V4z"/></svg>';
+
+const DEBUG_WIN_TILE_COUNT = 12;
+const DEBUG_OPENING_GRID_SIZE = 5;
+
+function curvesEqual(a: SoloAnimationCurveConfig, b: SoloAnimationCurveConfig): boolean {
+  return (
+    a.aggressiveness === b.aggressiveness &&
+    a.peakPositionPct === b.peakPositionPct &&
+    a.durationMs === b.durationMs
+  );
+}
+
+/**
+ * Pure, flat SVG speed-graph (bell-shaped velocity curve + cumulative progress curve)
+ * reflecting the exact shared Solo animation curve math.
+ */
+export function renderDebugCurveSvg(curve: SoloAnimationCurveConfig, cursorT?: number): string {
+  const W = 220;
+  const H = 68;
+  const padX = 8;
+  const padTop = 8;
+  const padBottom = 8;
+  const plotW = W - padX * 2;
+  const plotH = H - padTop - padBottom;
+  const samples = 44;
+
+  const velPts: string[] = [];
+  const progPts: string[] = [];
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const x = padX + t * plotW;
+    const velY = padTop + plotH - evalSoloCurveVelocity(t, curve) * plotH;
+    const progY = padTop + plotH - evalSoloCurve(t, curve) * plotH;
+    velPts.push(`${x.toFixed(1)},${velY.toFixed(1)}`);
+    progPts.push(`${x.toFixed(1)},${progY.toFixed(1)}`);
+  }
+
+  const areaPath = `M ${padX},${padTop + plotH} L ${velPts.join(' L ')} L ${padX + plotW},${padTop + plotH} Z`;
+  const peakX = padX + (Math.max(0, Math.min(100, curve.peakPositionPct)) / 100) * plotW;
+  const playhead =
+    cursorT !== undefined && Number.isFinite(cursorT)
+      ? `<line x1="${(padX + Math.max(0, Math.min(1, cursorT)) * plotW).toFixed(1)}" y1="${padTop}" x2="${(padX + Math.max(0, Math.min(1, cursorT)) * plotW).toFixed(1)}" y2="${padTop + plotH}" stroke="#f0f0ed" stroke-width="1.5" />`
+      : '';
+
+  return `<svg class="settings-debug-graph" viewBox="0 0 ${W} ${H}" role="img" aria-label="Velocity curve (green) and progress curve (muted)">
+    <line x1="${padX}" y1="${padTop + plotH}" x2="${padX + plotW}" y2="${padTop + plotH}" stroke="#3e3c38" stroke-width="1" />
+    <line x1="${peakX.toFixed(1)}" y1="${padTop}" x2="${peakX.toFixed(1)}" y2="${padTop + plotH}" stroke="#4a4741" stroke-width="1" stroke-dasharray="2 2" />
+    <path d="${areaPath}" fill="rgba(129, 182, 76, 0.16)" />
+    <polyline points="${progPts.join(' ')}" fill="none" stroke="rgba(240, 240, 237, 0.45)" stroke-width="1.25" />
+    <polyline points="${velPts.join(' ')}" fill="none" stroke="#81b64c" stroke-width="1.8" />
+    ${playhead}
+  </svg>`;
+}
+
 export interface SettingsViewOptions {
   readonly sound: SoundEngine;
   readonly isAnimationsEnabled: () => boolean;
@@ -102,6 +168,7 @@ export interface SettingsViewOptions {
   readonly isTouchHoverEnabled?: () => boolean;
   readonly isDebugModeEnabled?: () => boolean;
   readonly getSoloWinCurve?: () => SoloWinCurveConfig;
+  readonly getSoloOpeningCurve?: () => SoloAnimationCurveConfig;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
   readonly onChangeSoundVolume: (volume: number, commit: boolean) => void;
   readonly onChangeUiTheme?: (theme: UiTheme) => void;
@@ -111,6 +178,8 @@ export interface SettingsViewOptions {
   readonly onToggleDebugMode?: () => void;
   readonly onChangeSoloWinCurve?: (curve: SoloWinCurveConfig) => void;
   readonly onResetSoloWinCurve?: () => void;
+  readonly onChangeSoloOpeningCurve?: (curve: SoloAnimationCurveConfig) => void;
+  readonly onResetSoloOpeningCurve?: () => void;
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
@@ -137,6 +206,8 @@ export class SettingsViewController {
   private visibilityError = '';
   private previewRenderer: BoardRenderer | null = null;
   private previewCanvas: HTMLCanvasElement | null = null;
+  private winPreviewRafId: number | null = null;
+  private openingPreviewRafId: number | null = null;
 
   constructor(private readonly opts: SettingsViewOptions) {}
 
@@ -148,7 +219,19 @@ export class SettingsViewController {
     return this.activeTab;
   }
 
+  private cancelDebugPreviews(): void {
+    if (this.winPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.winPreviewRafId);
+    }
+    this.winPreviewRafId = null;
+    if (this.openingPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.openingPreviewRafId);
+    }
+    this.openingPreviewRafId = null;
+  }
+
   destroy(): void {
+    this.cancelDebugPreviews();
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     this.previewCanvas = null;
@@ -299,9 +382,12 @@ export class SettingsViewController {
     const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
     const debugModeOn = this.opts.isDebugModeEnabled?.() ?? DEFAULT_DEBUG_MODE;
     const soloWinCurve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
-    const isDefaultCurve =
-      soloWinCurve.aggressiveness === DEFAULT_SOLO_WIN_CURVE.aggressiveness &&
-      soloWinCurve.peakPositionPct === DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+    const soloOpeningCurve = normalizeSoloOpeningCurve(
+      this.opts.getSoloOpeningCurve?.() ?? DEFAULT_SOLO_OPENING_CURVE,
+    );
+    const isDefaultWinCurve = curvesEqual(soloWinCurve, DEFAULT_SOLO_WIN_CURVE);
+    const isDefaultOpeningCurve = curvesEqual(soloOpeningCurve, DEFAULT_SOLO_OPENING_CURVE);
+    const isAllDefaultCurves = isDefaultWinCurve && isDefaultOpeningCurve;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const effectiveUnrevealed = normalizeHexColor(boardColors.unrevealed) ?? defaultColors.unrevealed;
@@ -485,47 +571,156 @@ export class SettingsViewController {
 
           <div class="settings-debug-panel" id="settings-debug-panel"${debugModeOn ? '' : ' hidden'}>
             <div class="settings-debug-head">
-              <div class="settings-toggle-title">Solo Win Auto-Flag Curve <span class="settings-inline-tag">Debug</span></div>
+              <div class="settings-toggle-title">Animation Curve Lab <span class="settings-inline-tag">Debug</span></div>
               <button
                 type="button"
                 class="btn btn-sm settings-color-reset"
-                id="btn-settings-reset-solo-win-curve"
-                ${isDefaultCurve ? 'disabled' : ''}
-              >Reset to Defaults</button>
+                id="btn-settings-reset-debug-all"
+                ${isAllDefaultCurves ? 'disabled' : ''}
+              >Reset All Defaults</button>
             </div>
-            <div class="settings-debug-slider-row">
-              <div class="settings-debug-slider-head">
-                <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
-                <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
+
+            <div class="settings-debug-section" data-debug-section="win">
+              <div class="settings-debug-head">
+                <div class="settings-group-label">Solo Win Auto-Flag Animation</div>
+                <div class="settings-debug-section-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-win">Preview</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm settings-color-reset"
+                    id="btn-settings-reset-solo-win-curve"
+                    ${isDefaultWinCurve ? 'disabled' : ''}
+                  >Reset</button>
+                </div>
               </div>
-              <input
-                class="settings-volume-slider"
-                id="settings-debug-win-aggressiveness"
-                type="range"
-                min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
-                max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
-                step="0.1"
-                value="${soloWinCurve.aggressiveness.toFixed(1)}"
-                aria-label="Solo win auto-flag curve aggressiveness"
-              />
-            </div>
-            <div class="settings-debug-slider-row">
-              <div class="settings-debug-slider-head">
-                <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
-                <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
+              <div class="settings-debug-preview-row">
+                <div id="debug-win-curve-svg">${renderDebugCurveSvg(soloWinCurve)}</div>
+                <div class="debug-win-strip" id="debug-win-preview-strip" aria-label="Solo win auto-flag preview">
+                  ${Array.from({ length: DEBUG_WIN_TILE_COUNT }, (_, i) => `<div class="debug-win-tile" data-debug-win-tile="${i}">${DEBUG_FLAG_ICON_SVG}</div>`).join('')}
+                </div>
               </div>
-              <input
-                class="settings-volume-slider"
-                id="settings-debug-win-peak"
-                type="range"
-                min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
-                max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
-                step="1"
-                value="${soloWinCurve.peakPositionPct}"
-                aria-label="Solo win auto-flag curve peak position"
-              />
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-win-aggressiveness">Aggressiveness</label>
+                  <span class="mono settings-debug-val" id="settings-debug-win-aggressiveness-val">${soloWinCurve.aggressiveness.toFixed(1)}</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-win-aggressiveness"
+                  type="range"
+                  min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
+                  max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
+                  step="0.1"
+                  value="${soloWinCurve.aggressiveness.toFixed(1)}"
+                  aria-label="Solo win auto-flag curve aggressiveness"
+                />
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-win-peak">Peak Position</label>
+                  <span class="mono settings-debug-val" id="settings-debug-win-peak-val">${soloWinCurve.peakPositionPct}%</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-win-peak"
+                  type="range"
+                  min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
+                  max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
+                  step="1"
+                  value="${soloWinCurve.peakPositionPct}"
+                  aria-label="Solo win auto-flag curve peak position"
+                />
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-win-duration">Duration</label>
+                  <span class="mono settings-debug-val" id="settings-debug-win-duration-val">${soloWinCurve.durationMs}ms</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-win-duration"
+                  type="range"
+                  min="${SOLO_CURVE_MIN_DURATION_MS}"
+                  max="${SOLO_CURVE_MAX_DURATION_MS}"
+                  step="50"
+                  value="${soloWinCurve.durationMs}"
+                  aria-label="Solo win auto-flag duration"
+                />
+              </div>
+              <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloCurveSummary(soloWinCurve))}</div>
             </div>
-            <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloWinCurveSummary(soloWinCurve))}</div>
+
+            <div class="settings-debug-section" data-debug-section="opening">
+              <div class="settings-debug-head">
+                <div class="settings-group-label">Solo Opening Reveal Animation</div>
+                <div class="settings-debug-section-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-opening">Preview</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm settings-color-reset"
+                    id="btn-settings-reset-solo-opening-curve"
+                    ${isDefaultOpeningCurve ? 'disabled' : ''}
+                  >Reset</button>
+                </div>
+              </div>
+              <div class="settings-debug-preview-row">
+                <div id="debug-opening-curve-svg">${renderDebugCurveSvg(soloOpeningCurve)}</div>
+                <div class="debug-opening-stage" aria-label="Solo opening reveal preview">
+                  <div class="debug-opening-grid" id="debug-opening-preview-grid">
+                    ${Array.from({ length: DEBUG_OPENING_GRID_SIZE * DEBUG_OPENING_GRID_SIZE }, (_, i) => `<div class="debug-opening-cell" data-debug-open-cell="${i}"></div>`).join('')}
+                  </div>
+                </div>
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-opening-aggressiveness">Aggressiveness</label>
+                  <span class="mono settings-debug-val" id="settings-debug-opening-aggressiveness-val">${soloOpeningCurve.aggressiveness.toFixed(1)}</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-opening-aggressiveness"
+                  type="range"
+                  min="${SOLO_WIN_CURVE_MIN_AGGRESSIVENESS}"
+                  max="${SOLO_WIN_CURVE_MAX_AGGRESSIVENESS}"
+                  step="0.1"
+                  value="${soloOpeningCurve.aggressiveness.toFixed(1)}"
+                  aria-label="Solo opening reveal curve aggressiveness"
+                />
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-opening-peak">Peak Position</label>
+                  <span class="mono settings-debug-val" id="settings-debug-opening-peak-val">${soloOpeningCurve.peakPositionPct}%</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-opening-peak"
+                  type="range"
+                  min="${SOLO_WIN_CURVE_MIN_PEAK_PCT}"
+                  max="${SOLO_WIN_CURVE_MAX_PEAK_PCT}"
+                  step="1"
+                  value="${soloOpeningCurve.peakPositionPct}"
+                  aria-label="Solo opening reveal curve peak position"
+                />
+              </div>
+              <div class="settings-debug-slider-row">
+                <div class="settings-debug-slider-head">
+                  <label class="settings-group-label" for="settings-debug-opening-duration">Duration</label>
+                  <span class="mono settings-debug-val" id="settings-debug-opening-duration-val">${soloOpeningCurve.durationMs}ms</span>
+                </div>
+                <input
+                  class="settings-volume-slider"
+                  id="settings-debug-opening-duration"
+                  type="range"
+                  min="${SOLO_CURVE_MIN_DURATION_MS}"
+                  max="${SOLO_CURVE_MAX_DURATION_MS}"
+                  step="50"
+                  value="${soloOpeningCurve.durationMs}"
+                  aria-label="Solo opening reveal duration"
+                />
+              </div>
+              <div class="mono muted settings-debug-summary" id="settings-debug-opening-curve-summary">${escapeHtml(formatSoloCurveSummary(soloOpeningCurve))}</div>
+            </div>
           </div>
         </section>
 
@@ -616,9 +811,12 @@ export class SettingsViewController {
     const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
     const debugModeOn = this.opts.isDebugModeEnabled?.() ?? DEFAULT_DEBUG_MODE;
     const soloWinCurve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
-    const isDefaultCurve =
-      soloWinCurve.aggressiveness === DEFAULT_SOLO_WIN_CURVE.aggressiveness &&
-      soloWinCurve.peakPositionPct === DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+    const soloOpeningCurve = normalizeSoloOpeningCurve(
+      this.opts.getSoloOpeningCurve?.() ?? DEFAULT_SOLO_OPENING_CURVE,
+    );
+    const isDefaultWinCurve = curvesEqual(soloWinCurve, DEFAULT_SOLO_WIN_CURVE);
+    const isDefaultOpeningCurve = curvesEqual(soloOpeningCurve, DEFAULT_SOLO_OPENING_CURVE);
+    const isAllDefaultCurves = isDefaultWinCurve && isDefaultOpeningCurve;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const customUnrevealed = normalizeHexColor(boardColors.unrevealed);
@@ -725,22 +923,37 @@ export class SettingsViewController {
 
     const debugPanel = root.querySelector('#settings-debug-panel') as HTMLElement | null;
     if (debugPanel) debugPanel.hidden = !debugModeOn;
-    const aggSlider = root.querySelector('#settings-debug-win-aggressiveness') as HTMLInputElement | null;
-    if (aggSlider && (typeof document === 'undefined' || document.activeElement !== aggSlider)) {
-      aggSlider.value = soloWinCurve.aggressiveness.toFixed(1);
-    }
-    const aggVal = root.querySelector('#settings-debug-win-aggressiveness-val');
-    if (aggVal) aggVal.textContent = soloWinCurve.aggressiveness.toFixed(1);
-    const peakSlider = root.querySelector('#settings-debug-win-peak') as HTMLInputElement | null;
-    if (peakSlider && (typeof document === 'undefined' || document.activeElement !== peakSlider)) {
-      peakSlider.value = String(soloWinCurve.peakPositionPct);
-    }
-    const peakVal = root.querySelector('#settings-debug-win-peak-val');
-    if (peakVal) peakVal.textContent = `${soloWinCurve.peakPositionPct}%`;
-    const curveSummary = root.querySelector('#settings-debug-win-curve-summary');
-    if (curveSummary) curveSummary.textContent = formatSoloWinCurveSummary(soloWinCurve);
-    const resetCurveBtn = root.querySelector('#btn-settings-reset-solo-win-curve') as HTMLButtonElement | null;
-    if (resetCurveBtn) resetCurveBtn.disabled = isDefaultCurve;
+    const resetAllBtn = root.querySelector('#btn-settings-reset-debug-all') as HTMLButtonElement | null;
+    if (resetAllBtn) resetAllBtn.disabled = isAllDefaultCurves;
+
+    const patchCurveSection = (prefix: 'win' | 'opening', curve: SoloAnimationCurveConfig, isDefault: boolean) => {
+      const aggSlider = root.querySelector(`#settings-debug-${prefix}-aggressiveness`) as HTMLInputElement | null;
+      if (aggSlider && (typeof document === 'undefined' || document.activeElement !== aggSlider)) {
+        aggSlider.value = curve.aggressiveness.toFixed(1);
+      }
+      const aggVal = root.querySelector(`#settings-debug-${prefix}-aggressiveness-val`);
+      if (aggVal) aggVal.textContent = curve.aggressiveness.toFixed(1);
+      const peakSlider = root.querySelector(`#settings-debug-${prefix}-peak`) as HTMLInputElement | null;
+      if (peakSlider && (typeof document === 'undefined' || document.activeElement !== peakSlider)) {
+        peakSlider.value = String(curve.peakPositionPct);
+      }
+      const peakVal = root.querySelector(`#settings-debug-${prefix}-peak-val`);
+      if (peakVal) peakVal.textContent = `${curve.peakPositionPct}%`;
+      const durSlider = root.querySelector(`#settings-debug-${prefix}-duration`) as HTMLInputElement | null;
+      if (durSlider && (typeof document === 'undefined' || document.activeElement !== durSlider)) {
+        durSlider.value = String(curve.durationMs);
+      }
+      const durVal = root.querySelector(`#settings-debug-${prefix}-duration-val`);
+      if (durVal) durVal.textContent = `${curve.durationMs}ms`;
+      const summaryEl = root.querySelector(`#settings-debug-${prefix}-curve-summary`);
+      if (summaryEl) summaryEl.textContent = formatSoloCurveSummary(curve);
+      const svgSlot = root.querySelector(`#debug-${prefix}-curve-svg`);
+      if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve);
+      const resetBtn = root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`) as HTMLButtonElement | null;
+      if (resetBtn) resetBtn.disabled = isDefault;
+    };
+    patchCurveSection('win', soloWinCurve, isDefaultWinCurve);
+    patchCurveSection('opening', soloOpeningCurve, isDefaultOpeningCurve);
 
     const visSlot = root.querySelector('#settings-visibility-slot');
     if (visSlot) {
@@ -874,37 +1087,75 @@ export class SettingsViewController {
       this.opts.onToggleDebugMode?.();
     });
 
-    const emitCurveChange = () => {
-      const aggSlider = root.querySelector('#settings-debug-win-aggressiveness') as HTMLInputElement | null;
-      const peakSlider = root.querySelector('#settings-debug-win-peak') as HTMLInputElement | null;
-      const current = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
-      const next = normalizeSoloWinCurve({
-        aggressiveness: aggSlider ? Number(aggSlider.value) : current.aggressiveness,
-        peakPositionPct: peakSlider ? Number(peakSlider.value) : current.peakPositionPct,
-      });
-      const aggVal = root.querySelector('#settings-debug-win-aggressiveness-val');
-      if (aggVal) aggVal.textContent = next.aggressiveness.toFixed(1);
-      const peakVal = root.querySelector('#settings-debug-win-peak-val');
-      if (peakVal) peakVal.textContent = `${next.peakPositionPct}%`;
-      const summaryEl = root.querySelector('#settings-debug-win-curve-summary');
-      if (summaryEl) summaryEl.textContent = formatSoloWinCurveSummary(next);
-      const resetBtn = root.querySelector('#btn-settings-reset-solo-win-curve') as HTMLButtonElement | null;
-      if (resetBtn) {
-        resetBtn.disabled =
-          next.aggressiveness === DEFAULT_SOLO_WIN_CURVE.aggressiveness &&
-          next.peakPositionPct === DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+    const bindCurveSection = (
+      prefix: 'win' | 'opening',
+      defaults: SoloAnimationCurveConfig,
+      getCurrent: () => SoloAnimationCurveConfig,
+      normalize: (raw: Partial<SoloAnimationCurveConfig>) => SoloAnimationCurveConfig,
+      onChange: ((curve: SoloAnimationCurveConfig) => void) | undefined,
+      onReset: (() => void) | undefined,
+    ) => {
+      const emit = () => {
+        const aggSlider = root.querySelector(`#settings-debug-${prefix}-aggressiveness`) as HTMLInputElement | null;
+        const peakSlider = root.querySelector(`#settings-debug-${prefix}-peak`) as HTMLInputElement | null;
+        const durSlider = root.querySelector(`#settings-debug-${prefix}-duration`) as HTMLInputElement | null;
+        const current = normalize(getCurrent());
+        const next = normalize({
+          aggressiveness: aggSlider ? Number(aggSlider.value) : current.aggressiveness,
+          peakPositionPct: peakSlider ? Number(peakSlider.value) : current.peakPositionPct,
+          durationMs: durSlider ? Number(durSlider.value) : current.durationMs,
+        });
+        const aggVal = root.querySelector(`#settings-debug-${prefix}-aggressiveness-val`);
+        if (aggVal) aggVal.textContent = next.aggressiveness.toFixed(1);
+        const peakVal = root.querySelector(`#settings-debug-${prefix}-peak-val`);
+        if (peakVal) peakVal.textContent = `${next.peakPositionPct}%`;
+        const durVal = root.querySelector(`#settings-debug-${prefix}-duration-val`);
+        if (durVal) durVal.textContent = `${next.durationMs}ms`;
+        const summaryEl = root.querySelector(`#settings-debug-${prefix}-curve-summary`);
+        if (summaryEl) summaryEl.textContent = formatSoloCurveSummary(next);
+        const svgSlot = root.querySelector(`#debug-${prefix}-curve-svg`);
+        if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(next);
+        const resetBtn = root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`) as HTMLButtonElement | null;
+        if (resetBtn) resetBtn.disabled = curvesEqual(next, defaults);
+        onChange?.(next);
+      };
+      for (const suffix of ['aggressiveness', 'peak', 'duration']) {
+        const el = root.querySelector(`#settings-debug-${prefix}-${suffix}`);
+        el?.addEventListener('input', emit);
+        el?.addEventListener('change', emit);
       }
-      this.opts.onChangeSoloWinCurve?.(next);
+      root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`)?.addEventListener('click', () => {
+        onReset?.();
+      });
     };
-    const aggSlider = root.querySelector('#settings-debug-win-aggressiveness');
-    aggSlider?.addEventListener('input', emitCurveChange);
-    aggSlider?.addEventListener('change', emitCurveChange);
-    const peakSlider = root.querySelector('#settings-debug-win-peak');
-    peakSlider?.addEventListener('input', emitCurveChange);
-    peakSlider?.addEventListener('change', emitCurveChange);
 
-    root.querySelector('#btn-settings-reset-solo-win-curve')?.addEventListener('click', () => {
+    bindCurveSection(
+      'win',
+      DEFAULT_SOLO_WIN_CURVE,
+      () => this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE,
+      normalizeSoloWinCurve,
+      this.opts.onChangeSoloWinCurve,
+      this.opts.onResetSoloWinCurve,
+    );
+    bindCurveSection(
+      'opening',
+      DEFAULT_SOLO_OPENING_CURVE,
+      () => this.opts.getSoloOpeningCurve?.() ?? DEFAULT_SOLO_OPENING_CURVE,
+      normalizeSoloOpeningCurve,
+      this.opts.onChangeSoloOpeningCurve,
+      this.opts.onResetSoloOpeningCurve,
+    );
+
+    root.querySelector('#btn-settings-reset-debug-all')?.addEventListener('click', () => {
       this.opts.onResetSoloWinCurve?.();
+      this.opts.onResetSoloOpeningCurve?.();
+    });
+
+    root.querySelector('#btn-debug-preview-win')?.addEventListener('click', () => {
+      this.runWinPreview(root);
+    });
+    root.querySelector('#btn-debug-preview-opening')?.addEventListener('click', () => {
+      this.runOpeningPreview(root);
     });
 
     root.querySelector('#btn-settings-visibility')?.addEventListener('click', () => {
@@ -918,5 +1169,108 @@ export class SettingsViewController {
     root.querySelector('#btn-settings-feedback')?.addEventListener('click', () => {
       this.opts.onOpenFeedback?.();
     });
+  }
+
+  private runWinPreview(root: HTMLElement): void {
+    if (this.winPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.winPreviewRafId);
+      this.winPreviewRafId = null;
+    }
+    const curve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
+    const tiles = Array.from(root.querySelectorAll<HTMLElement>('[data-debug-win-tile]'));
+    const svgSlot = root.querySelector('#debug-win-curve-svg');
+    if (tiles.length === 0 || typeof requestAnimationFrame !== 'function') return;
+
+    const totalMs = curve.durationMs;
+    const itemDurMs = Math.max(120, Math.min(Math.round(totalMs * 0.34), 440));
+    const maxDelayMs = Math.max(0, totalMs - itemDurMs);
+    const delays = tiles.map((_, i) =>
+      Math.round(inverseSoloCurve(tiles.length > 1 ? i / (tiles.length - 1) : 0, curve) * maxDelayMs),
+    );
+    for (const tile of tiles) {
+      tile.classList.remove('is-flagged');
+      const icon = tile.querySelector('svg') as SVGElement | null;
+      if (icon) {
+        icon.style.opacity = '0';
+        icon.style.transform = 'scale(0.5)';
+      }
+    }
+
+    const startMs = performance.now();
+    const step = (now: number) => {
+      const elapsed = now - startMs;
+      const overallT = Math.min(1, Math.max(0, elapsed / totalMs));
+      if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve, overallT < 1 ? overallT : undefined);
+      tiles.forEach((tile, i) => {
+        const delay = delays[i]!;
+        const icon = tile.querySelector('svg') as SVGElement | null;
+        if (elapsed < delay) return;
+        tile.classList.add('is-flagged');
+        const raw = Math.min(1, (elapsed - delay) / itemDurMs);
+        const p = evalSoloCurve(raw, curve);
+        if (icon) {
+          const scale = 0.58 + 0.42 * p + 0.1 * Math.sin(p * Math.PI);
+          icon.style.opacity = String(Math.min(1, 0.15 + p * 0.85));
+          icon.style.transform = `scale(${scale.toFixed(3)})`;
+        }
+      });
+      if (elapsed >= totalMs) {
+        this.winPreviewRafId = null;
+        return;
+      }
+      this.winPreviewRafId = requestAnimationFrame(step);
+    };
+    this.winPreviewRafId = requestAnimationFrame(step);
+  }
+
+  private runOpeningPreview(root: HTMLElement): void {
+    if (this.openingPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.openingPreviewRafId);
+      this.openingPreviewRafId = null;
+    }
+    const curve = normalizeSoloOpeningCurve(
+      this.opts.getSoloOpeningCurve?.() ?? DEFAULT_SOLO_OPENING_CURVE,
+    );
+    const cells = Array.from(root.querySelectorAll<HTMLElement>('[data-debug-open-cell]'));
+    const svgSlot = root.querySelector('#debug-opening-curve-svg');
+    if (cells.length === 0 || typeof requestAnimationFrame !== 'function') return;
+
+    const totalMs = curve.durationMs;
+    const itemDurMs = Math.max(140, Math.round(totalMs * 0.45));
+    const maxDelayMs = Math.max(0, totalMs - itemDurMs);
+    const center = Math.floor(DEBUG_OPENING_GRID_SIZE / 2);
+    const maxDist = Math.hypot(center, center);
+    const delays = cells.map((_, i) => {
+      const x = i % DEBUG_OPENING_GRID_SIZE;
+      const y = Math.floor(i / DEBUG_OPENING_GRID_SIZE);
+      const frac = maxDist > 0 ? Math.hypot(x - center, y - center) / maxDist : 0;
+      return Math.round(inverseSoloCurve(frac, curve) * maxDelayMs);
+    });
+    for (const cell of cells) {
+      cell.style.backgroundColor = '#35332f';
+      cell.style.transform = 'scale(1)';
+    }
+
+    const startMs = performance.now();
+    const step = (now: number) => {
+      const elapsed = now - startMs;
+      const overallT = Math.min(1, Math.max(0, elapsed / totalMs));
+      if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve, overallT < 1 ? overallT : undefined);
+      cells.forEach((cell, i) => {
+        const delay = delays[i]!;
+        if (elapsed < delay) return;
+        const raw = Math.min(1, (elapsed - delay) / itemDurMs);
+        const p = evalSoloCurve(raw, curve);
+        cell.style.backgroundColor = p > 0.2 ? '#22211e' : '#35332f';
+        const scale = 0.52 + 0.48 * p;
+        cell.style.transform = `scale(${scale.toFixed(3)})`;
+      });
+      if (elapsed >= totalMs) {
+        this.openingPreviewRafId = null;
+        return;
+      }
+      this.openingPreviewRafId = requestAnimationFrame(step);
+    };
+    this.openingPreviewRafId = requestAnimationFrame(step);
   }
 }

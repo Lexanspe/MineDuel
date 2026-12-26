@@ -4,6 +4,7 @@ import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import { BoardRenderer } from '../../apps/web/src/canvas/boardRenderer';
 import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
 import {
+  renderDebugCurveSvg,
   SETTINGS_PREVIEW_BOARD,
   SOUND_PREVIEW_ITEMS,
   SettingsViewController,
@@ -14,13 +15,18 @@ import {
   MAX_FEEDBACK_LENGTH,
 } from '../../apps/web/src/views/feedbackModal';
 import {
+  DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   loadDebugMode,
+  loadSoloOpeningCurve,
   loadSoloWinCurve,
+  normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   saveDebugMode,
+  saveSoloOpeningCurve,
   saveSoloWinCurve,
   type BoardColors,
+  type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
 } from '../../apps/web/src/settings/preferences';
 
@@ -369,7 +375,7 @@ describe('SettingsViewController', () => {
     renderer.destroy();
   });
 
-  it('keeps Debug Mode OFF by default and shows Solo Win Auto-Flag curve controls only when ON with persistence', () => {
+  it('keeps Debug Mode OFF by default and shows both Solo curve controls, speed SVGs, and Preview buttons when ON', () => {
     const sound = new SoundEngine({ preset: 'off', volume: 0, contextFactory: () => null });
     const offCtrl = new SettingsViewController({
       sound,
@@ -377,6 +383,7 @@ describe('SettingsViewController', () => {
       getLeftClickChord: () => true,
       isDebugModeEnabled: () => false,
       getSoloWinCurve: () => DEFAULT_SOLO_WIN_CURVE,
+      getSoloOpeningCurve: () => DEFAULT_SOLO_OPENING_CURVE,
       onChangeSoundPreset: () => {},
       onChangeSoundVolume: () => {},
       onToggleAnimations: () => {},
@@ -388,13 +395,15 @@ describe('SettingsViewController', () => {
     expect(offHtml).toContain('id="btn-settings-debug-mode"');
     expect(offHtml).toMatch(/id="settings-debug-panel"[^>]*hidden/);
 
-    const customCurve: SoloWinCurveConfig = { aggressiveness: 4.5, peakPositionPct: 65 };
+    const customWin: SoloWinCurveConfig = { aggressiveness: 4.5, peakPositionPct: 65, durationMs: 1850 };
+    const customOpening: SoloAnimationCurveConfig = { aggressiveness: 3.1, peakPositionPct: 35, durationMs: 750 };
     const onCtrl = new SettingsViewController({
       sound,
       isAnimationsEnabled: () => true,
       getLeftClickChord: () => true,
       isDebugModeEnabled: () => true,
-      getSoloWinCurve: () => customCurve,
+      getSoloWinCurve: () => customWin,
+      getSoloOpeningCurve: () => customOpening,
       onChangeSoundPreset: () => {},
       onChangeSoundVolume: () => {},
       onToggleAnimations: () => {},
@@ -404,14 +413,35 @@ describe('SettingsViewController', () => {
     });
     const onHtml = onCtrl.render(makeSnapshot());
     expect(onHtml).not.toMatch(/id="settings-debug-panel"[^>]*hidden/);
-    expect(onHtml).toContain('id="settings-debug-win-aggressiveness"');
-    expect(onHtml).toContain('id="settings-debug-win-peak"');
-    expect(onHtml).toContain('id="btn-settings-reset-solo-win-curve"');
-    expect(onHtml).toContain('>4.5</span>');
-    expect(onHtml).toContain('>65%</span>');
-    expect(onHtml).toContain('k=4.5 · peak 65%');
+    // Both subsections with all 6 sliders, Preview buttons, SVG speed graphs, and Reset buttons.
+    for (const id of [
+      'btn-settings-reset-debug-all',
+      'btn-debug-preview-win',
+      'btn-settings-reset-solo-win-curve',
+      'debug-win-curve-svg',
+      'debug-win-preview-strip',
+      'settings-debug-win-aggressiveness',
+      'settings-debug-win-peak',
+      'settings-debug-win-duration',
+      'btn-debug-preview-opening',
+      'btn-settings-reset-solo-opening-curve',
+      'debug-opening-curve-svg',
+      'debug-opening-preview-grid',
+      'settings-debug-opening-aggressiveness',
+      'settings-debug-opening-peak',
+      'settings-debug-opening-duration',
+    ]) {
+      expect(onHtml).toContain(`id="${id}"`);
+    }
+    expect(onHtml).toContain('k=4.5 · peak 65% · 1850ms');
+    expect(onHtml).toContain('k=3.1 · peak 35% · 750ms');
 
-    // LocalStorage persistence & clamping.
+    // Speed-graph SVG includes bell velocity curve + playhead when cursorT provided.
+    const svgWithHead = renderDebugCurveSvg(customWin, 0.5);
+    expect(svgWithHead).toContain('<polyline');
+    expect(svgWithHead).toContain('stroke="#f0f0ed"');
+
+    // LocalStorage persistence & clamping for both curves.
     const store = new Map<string, string>();
     vi.stubGlobal('window', {
       localStorage: {
@@ -428,11 +458,20 @@ describe('SettingsViewController', () => {
     saveDebugMode(true);
     expect(loadDebugMode()).toBe(true);
     expect(loadSoloWinCurve()).toEqual(DEFAULT_SOLO_WIN_CURVE);
-    saveSoloWinCurve({ aggressiveness: 99, peakPositionPct: -10 });
-    expect(loadSoloWinCurve()).toEqual({ aggressiveness: 8, peakPositionPct: 0 });
+    expect(loadSoloOpeningCurve()).toEqual(DEFAULT_SOLO_OPENING_CURVE);
+    saveSoloWinCurve({ aggressiveness: 99, peakPositionPct: -10, durationMs: 9999 });
+    expect(loadSoloWinCurve()).toEqual({ aggressiveness: 8, peakPositionPct: 0, durationMs: 3000 });
+    saveSoloOpeningCurve({ aggressiveness: 0.2, peakPositionPct: 120, durationMs: 50 });
+    expect(loadSoloOpeningCurve()).toEqual({ aggressiveness: 1, peakPositionPct: 100, durationMs: 250 });
     expect(normalizeSoloWinCurve({ aggressiveness: Number.NaN, peakPositionPct: 120 })).toEqual({
       aggressiveness: DEFAULT_SOLO_WIN_CURVE.aggressiveness,
       peakPositionPct: 100,
+      durationMs: DEFAULT_SOLO_WIN_CURVE.durationMs,
+    });
+    expect(normalizeSoloOpeningCurve({ aggressiveness: 3.3, peakPositionPct: 40 })).toEqual({
+      aggressiveness: 3.3,
+      peakPositionPct: 40,
+      durationMs: DEFAULT_SOLO_OPENING_CURVE.durationMs,
     });
   });
 

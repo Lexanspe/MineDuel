@@ -1,7 +1,10 @@
 import type { Point, PublicCellState } from '@minesweeper/protocol';
 import {
+  DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
+  normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
+  type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
   type UiTheme,
 } from '../settings/preferences';
@@ -141,20 +144,19 @@ export function easeInOutExpo(t: number): number {
 }
 
 /**
- * C1-continuous piecewise-power curve for the Solo Win Auto-Flag animation.
+ * C1-continuous piecewise-power curve shared by Solo Win Auto-Flag and Solo Opening Reveal.
  * `aggressiveness` (k in [1, 8]) controls sharpness (~2.2 gives a balanced ~30/60/30 feel).
  * `peakPositionPct` (0..100, default 50%) shifts where velocity peaks along the timeline.
  */
-export function evalSoloWinCurve(
+export function evalSoloCurve(
   t: number,
-  curve: SoloWinCurveConfig = DEFAULT_SOLO_WIN_CURVE,
+  curve: SoloAnimationCurveConfig = DEFAULT_SOLO_WIN_CURVE,
 ): number {
   const clamped = Math.max(0, Math.min(1, t));
   if (clamped === 0) return 0;
   if (clamped === 1) return 1;
-  const norm = normalizeSoloWinCurve(curve);
-  const k = norm.aggressiveness;
-  const p = norm.peakPositionPct / 100;
+  const k = Math.max(1, Math.min(8, curve.aggressiveness));
+  const p = Math.max(0, Math.min(1, curve.peakPositionPct / 100));
   if (p <= 0) {
     return 1 - Math.pow(1 - clamped, k);
   }
@@ -168,19 +170,42 @@ export function evalSoloWinCurve(
 }
 
 /**
- * Exact closed-form inverse of evalSoloWinCurve on [0, 1].
- * Maps uniform flag index fraction u in [0, 1] to normalized trigger time t in [0, 1].
+ * Exact normalized analytical velocity f'(t) / k in [0, 1] for rendering the live speed graph.
+ * Peaks at exactly 1.0 when t === peakPositionPct / 100.
  */
-export function inverseSoloWinCurve(
+export function evalSoloCurveVelocity(
+  t: number,
+  curve: SoloAnimationCurveConfig = DEFAULT_SOLO_WIN_CURVE,
+): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const k = Math.max(1, Math.min(8, curve.aggressiveness));
+  if (k <= 1) return 1;
+  const p = Math.max(0, Math.min(1, curve.peakPositionPct / 100));
+  if (p <= 0) {
+    return Math.pow(1 - clamped, k - 1);
+  }
+  if (p >= 1) {
+    return Math.pow(clamped, k - 1);
+  }
+  if (clamped <= p) {
+    return Math.pow(clamped / p, k - 1);
+  }
+  return Math.pow((1 - clamped) / (1 - p), k - 1);
+}
+
+/**
+ * Exact closed-form inverse of evalSoloCurve on [0, 1].
+ * Maps uniform element index fraction u in [0, 1] to normalized trigger time t in [0, 1].
+ */
+export function inverseSoloCurve(
   u: number,
-  curve: SoloWinCurveConfig = DEFAULT_SOLO_WIN_CURVE,
+  curve: SoloAnimationCurveConfig = DEFAULT_SOLO_WIN_CURVE,
 ): number {
   const clamped = Math.max(0, Math.min(1, u));
   if (clamped <= 0) return 0;
   if (clamped >= 1) return 1;
-  const norm = normalizeSoloWinCurve(curve);
-  const k = norm.aggressiveness;
-  const p = norm.peakPositionPct / 100;
+  const k = Math.max(1, Math.min(8, curve.aggressiveness));
+  const p = Math.max(0, Math.min(1, curve.peakPositionPct / 100));
   if (p <= 0) {
     return 1 - Math.pow(1 - clamped, 1 / k);
   }
@@ -193,15 +218,19 @@ export function inverseSoloWinCurve(
   return 1 - (1 - p) * Math.pow((1 - clamped) / (1 - p), 1 / k);
 }
 
-export function formatSoloWinCurveSummary(curve: SoloWinCurveConfig): string {
-  const norm = normalizeSoloWinCurve(curve);
-  const k = norm.aggressiveness;
-  const p = norm.peakPositionPct / 100;
-  const shift = p - 0.5;
+export function formatSoloCurveSummary(curve: SoloAnimationCurveConfig): string {
+  const k = Math.max(1, Math.min(8, Math.round(curve.aggressiveness * 10) / 10));
+  const peakPct = Math.max(0, Math.min(100, Math.round(curve.peakPositionPct)));
+  const durMs = Math.max(250, Math.min(3000, Math.round(curve.durationMs / 10) * 10));
+  const shift = peakPct / 100 - 0.5;
   const x1 = Math.max(0, Math.min(1, 1 - 1 / k + shift * 0.8));
   const x2 = Math.max(0, Math.min(1, 1 / k + shift * 0.8));
-  return `k=${k.toFixed(1)} · peak ${norm.peakPositionPct}% · ~cubic-bezier(${x1.toFixed(2)}, 0.00, ${x2.toFixed(2)}, 1.00)`;
+  return `k=${k.toFixed(1)} · peak ${peakPct}% · ${durMs}ms · ~cubic-bezier(${x1.toFixed(2)}, 0.00, ${x2.toFixed(2)}, 1.00)`;
 }
+
+export const evalSoloWinCurve = evalSoloCurve;
+export const inverseSoloWinCurve = inverseSoloCurve;
+export const formatSoloWinCurveSummary = formatSoloCurveSummary;
 
 /**
  * Diagonal reveal sweep factor in [0, 1] for post-round mine overlays.
@@ -283,6 +312,7 @@ export function createConfettiSpecs(count = 28): ConfettiPieceSpec[] {
 export class BoardAnimationController {
   private readonly pacing: AnimationPacing;
   private soloWinCurve: SoloWinCurveConfig = DEFAULT_SOLO_WIN_CURVE;
+  private soloOpeningCurve: SoloAnimationCurveConfig = DEFAULT_SOLO_OPENING_CURVE;
   private enabled = true;
   private style: UiTheme = 'classic';
   private boardKey: string | null = null;
@@ -299,10 +329,17 @@ export class BoardAnimationController {
   private pendingRevealOrigin: Point | null = null;
   private hasManualRevealWave = false;
 
-  constructor(options?: { pacing?: AnimationPacing; soloWinCurve?: SoloWinCurveConfig }) {
+  constructor(options?: {
+    pacing?: AnimationPacing;
+    soloWinCurve?: SoloWinCurveConfig;
+    soloOpeningCurve?: SoloAnimationCurveConfig;
+  }) {
     this.pacing = options?.pacing ?? 'default';
     if (options?.soloWinCurve) {
       this.soloWinCurve = normalizeSoloWinCurve(options.soloWinCurve);
+    }
+    if (options?.soloOpeningCurve) {
+      this.soloOpeningCurve = normalizeSoloOpeningCurve(options.soloOpeningCurve);
     }
   }
 
@@ -312,6 +349,14 @@ export class BoardAnimationController {
 
   getSoloWinCurve(): SoloWinCurveConfig {
     return this.soloWinCurve;
+  }
+
+  setSoloOpeningCurve(curve: SoloAnimationCurveConfig): void {
+    this.soloOpeningCurve = normalizeSoloOpeningCurve(curve);
+  }
+
+  getSoloOpeningCurve(): SoloAnimationCurveConfig {
+    return this.soloOpeningCurve;
   }
 
   setStyle(style: UiTheme): void {
@@ -365,22 +410,44 @@ export class BoardAnimationController {
     if (!this.enabled || width <= 0) return;
 
     const isSolo = this.pacing === 'solo';
-    const waveDurationMs = isSolo ? SOLO_FIRST_WAVE_REVEAL_DURATION_MS : FIRST_WAVE_REVEAL_DURATION_MS;
-    const waveMaxDelayMs = isSolo ? SOLO_FIRST_WAVE_MAX_DELAY_MS : FIRST_WAVE_MAX_DELAY_MS;
-    const waveDistMs = isSolo ? SOLO_FIRST_WAVE_DIST_MS : FIRST_WAVE_DIST_MS;
+    if (isSolo) {
+      const totalMs = this.soloOpeningCurve.durationMs;
+      const waveDurationMs = Math.max(140, Math.round(totalMs * 0.45));
+      const waveMaxDelayMs = Math.max(0, totalMs - waveDurationMs);
+      let maxDist = 0;
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i] !== 'revealed') continue;
+        const dist = Math.hypot((i % width) - origin.x, Math.floor(i / width) - origin.y);
+        if (dist > maxDist) maxDist = dist;
+      }
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i] !== 'revealed') continue;
+        const dist = Math.hypot((i % width) - origin.x, Math.floor(i / width) - origin.y);
+        const frac = maxDist > 0 ? dist / maxDist : 0;
+        const delayMs = leadDelayMs + Math.round(inverseSoloCurve(frac, this.soloOpeningCurve) * waveMaxDelayMs);
+        this.cellAnims.set(i, {
+          type: 'reveal',
+          startedAtMs: nowMs,
+          durationMs: waveDurationMs,
+          delayMs,
+          easing: 'opening',
+        });
+      }
+      return;
+    }
 
     for (let i = 0; i < cells.length; i++) {
       if (cells[i] !== 'revealed') continue;
       const x = i % width;
       const y = Math.floor(i / width);
       const dist = Math.hypot(x - origin.x, y - origin.y);
-      const delayMs = leadDelayMs + Math.min(waveMaxDelayMs, Math.round(dist * waveDistMs));
+      const delayMs = leadDelayMs + Math.min(FIRST_WAVE_MAX_DELAY_MS, Math.round(dist * FIRST_WAVE_DIST_MS));
       this.cellAnims.set(i, {
         type: 'reveal',
         startedAtMs: nowMs,
-        durationMs: waveDurationMs,
+        durationMs: FIRST_WAVE_REVEAL_DURATION_MS,
         delayMs,
-        easing: isSolo ? 'opening' : 'out',
+        easing: 'out',
       });
     }
   }
@@ -430,16 +497,21 @@ export class BoardAnimationController {
       });
     }
 
-    const flagDurationMs = Math.max(
-      WIN_AUTO_FLAG_MIN_DURATION_MS,
-      Math.min(WIN_AUTO_FLAG_MAX_DURATION_MS, Math.round(480 - count * 3)),
-    );
-    const maxDelayMs = Math.max(400, WIN_AUTO_FLAG_TOTAL_MS - flagDurationMs);
+    const totalMs = isSolo ? this.soloWinCurve.durationMs : WIN_AUTO_FLAG_TOTAL_MS;
+    const flagDurationMs = isSolo
+      ? Math.max(120, Math.min(Math.round(totalMs * 0.34), Math.round(480 - count * 3)))
+      : Math.max(
+          WIN_AUTO_FLAG_MIN_DURATION_MS,
+          Math.min(WIN_AUTO_FLAG_MAX_DURATION_MS, Math.round(480 - count * 3)),
+        );
+    const maxDelayMs = isSolo
+      ? Math.max(0, totalMs - flagDurationMs)
+      : Math.max(400, totalMs - flagDurationMs);
     for (let i = 0; i < count; i++) {
       const idx = sorted[i]!;
       const frac = i / (count - 1);
       const delayMs = Math.round(
-        (isSolo ? inverseSoloWinCurve(frac, this.soloWinCurve) : frac) * maxDelayMs,
+        (isSolo ? inverseSoloCurve(frac, this.soloWinCurve) : frac) * maxDelayMs,
       );
       this.cellAnims.set(idx, {
         type: 'flag_place',
@@ -524,7 +596,7 @@ export class BoardAnimationController {
 
   private finishFrameDuration(outcome: BoardFinishOutcome): number {
     if (this.pacing === 'solo') {
-      if (outcome === 'win') return SOLO_FINISH_WIN_FRAME_MS;
+      if (outcome === 'win') return Math.max(600, this.soloWinCurve.durationMs + 350);
       if (outcome === 'loss') return SOLO_FINISH_LOSS_FRAME_MS;
       return SOLO_FINISH_DRAW_FRAME_MS;
     }
@@ -662,23 +734,43 @@ export class BoardAnimationController {
         if (!this.hasManualRevealWave && origin !== null) {
           this.hasManualRevealWave = true;
           const isSolo = this.pacing === 'solo';
-          const waveDurationMs = isSolo ? SOLO_FIRST_WAVE_REVEAL_DURATION_MS : FIRST_WAVE_REVEAL_DURATION_MS;
-          const waveMaxDelayMs = isSolo ? SOLO_FIRST_WAVE_MAX_DELAY_MS : FIRST_WAVE_MAX_DELAY_MS;
-          const waveDistMs = isSolo ? SOLO_FIRST_WAVE_DIST_MS : FIRST_WAVE_DIST_MS;
-          for (const idx of newlyRevealed) {
-            const x = idx % width;
-            const y = Math.floor(idx / width);
-            const delayMs = Math.min(
-              waveMaxDelayMs,
-              Math.round(Math.hypot(x - origin.x, y - origin.y) * waveDistMs),
-            );
-            this.cellAnims.set(idx, {
-              type: 'reveal',
-              startedAtMs: nowMs,
-              durationMs: waveDurationMs,
-              delayMs,
-              easing: isSolo ? 'opening' : 'out',
-            });
+          if (isSolo) {
+            const totalMs = this.soloOpeningCurve.durationMs;
+            const waveDurationMs = Math.max(140, Math.round(totalMs * 0.45));
+            const waveMaxDelayMs = Math.max(0, totalMs - waveDurationMs);
+            let maxDist = 0;
+            for (const idx of newlyRevealed) {
+              const dist = Math.hypot((idx % width) - origin.x, Math.floor(idx / width) - origin.y);
+              if (dist > maxDist) maxDist = dist;
+            }
+            for (const idx of newlyRevealed) {
+              const dist = Math.hypot((idx % width) - origin.x, Math.floor(idx / width) - origin.y);
+              const frac = maxDist > 0 ? dist / maxDist : 0;
+              const delayMs = Math.round(inverseSoloCurve(frac, this.soloOpeningCurve) * waveMaxDelayMs);
+              this.cellAnims.set(idx, {
+                type: 'reveal',
+                startedAtMs: nowMs,
+                durationMs: waveDurationMs,
+                delayMs,
+                easing: 'opening',
+              });
+            }
+          } else {
+            for (const idx of newlyRevealed) {
+              const x = idx % width;
+              const y = Math.floor(idx / width);
+              const delayMs = Math.min(
+                FIRST_WAVE_MAX_DELAY_MS,
+                Math.round(Math.hypot(x - origin.x, y - origin.y) * FIRST_WAVE_DIST_MS),
+              );
+              this.cellAnims.set(idx, {
+                type: 'reveal',
+                startedAtMs: nowMs,
+                durationMs: FIRST_WAVE_REVEAL_DURATION_MS,
+                delayMs,
+                easing: 'out',
+              });
+            }
           }
         } else if (isClean) {
           let cx = 0;
@@ -799,9 +891,9 @@ export class BoardAnimationController {
     const raw = (elapsed - delay) / anim.durationMs;
     const progress =
       anim.easing === 'opening'
-        ? easeInOutCubic(raw)
+        ? evalSoloCurve(raw, this.soloOpeningCurve)
         : anim.easing === 'soloWin'
-          ? evalSoloWinCurve(raw, this.soloWinCurve)
+          ? evalSoloCurve(raw, this.soloWinCurve)
           : easeOutCubic(raw);
     return {
       type: anim.type,

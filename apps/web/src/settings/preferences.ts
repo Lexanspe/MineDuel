@@ -14,6 +14,7 @@ const NUMBER_COLOR_MODE_STORAGE_KEY = 'ms_comp_number_color_mode';
 const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
 const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
 const SOLO_WIN_CURVE_STORAGE_KEY = 'ms_comp_solo_win_curve';
+const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
 
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
@@ -24,10 +25,13 @@ export interface BoardColors {
   readonly revealed: string | null;
 }
 
-export interface SoloWinCurveConfig {
+export interface SoloAnimationCurveConfig {
   readonly aggressiveness: number;
   readonly peakPositionPct: number;
+  readonly durationMs: number;
 }
+
+export type SoloWinCurveConfig = SoloAnimationCurveConfig;
 
 export const DEFAULT_UI_THEME: UiTheme = 'classic';
 export const DEFAULT_NUMBER_COLOR_MODE: NumberColorMode = 'colored';
@@ -37,9 +41,17 @@ export const SOLO_WIN_CURVE_MIN_AGGRESSIVENESS = 1;
 export const SOLO_WIN_CURVE_MAX_AGGRESSIVENESS = 8;
 export const SOLO_WIN_CURVE_MIN_PEAK_PCT = 0;
 export const SOLO_WIN_CURVE_MAX_PEAK_PCT = 100;
-export const DEFAULT_SOLO_WIN_CURVE: SoloWinCurveConfig = {
+export const SOLO_CURVE_MIN_DURATION_MS = 250;
+export const SOLO_CURVE_MAX_DURATION_MS = 3000;
+export const DEFAULT_SOLO_WIN_CURVE: SoloAnimationCurveConfig = {
   aggressiveness: 2.2,
   peakPositionPct: 50,
+  durationMs: 1300,
+};
+export const DEFAULT_SOLO_OPENING_CURVE: SoloAnimationCurveConfig = {
+  aggressiveness: 2.6,
+  peakPositionPct: 50,
+  durationMs: 950,
 };
 export const DEFAULT_BOARD_COLORS: BoardColors = {
   unrevealed: null,
@@ -271,24 +283,44 @@ export function saveTouchHoverHighlight(enabled: boolean): void {
   }
 }
 
-export function normalizeSoloWinCurve(
-  raw: Partial<SoloWinCurveConfig> | null | undefined,
-): SoloWinCurveConfig {
-  const rawAgg = typeof raw?.aggressiveness === 'number' ? raw.aggressiveness : DEFAULT_SOLO_WIN_CURVE.aggressiveness;
-  const rawPeak = typeof raw?.peakPositionPct === 'number' ? raw.peakPositionPct : DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
+export function normalizeSoloCurve(
+  raw: Partial<SoloAnimationCurveConfig> | null | undefined,
+  defaults: SoloAnimationCurveConfig,
+): SoloAnimationCurveConfig {
+  const rawAgg = typeof raw?.aggressiveness === 'number' ? raw.aggressiveness : defaults.aggressiveness;
+  const rawPeak = typeof raw?.peakPositionPct === 'number' ? raw.peakPositionPct : defaults.peakPositionPct;
+  const rawDur = typeof raw?.durationMs === 'number' ? raw.durationMs : defaults.durationMs;
   const agg = Number.isFinite(rawAgg)
     ? Math.max(
         SOLO_WIN_CURVE_MIN_AGGRESSIVENESS,
         Math.min(SOLO_WIN_CURVE_MAX_AGGRESSIVENESS, Math.round(rawAgg * 10) / 10),
       )
-    : DEFAULT_SOLO_WIN_CURVE.aggressiveness;
+    : defaults.aggressiveness;
   const peak = Number.isFinite(rawPeak)
     ? Math.max(
         SOLO_WIN_CURVE_MIN_PEAK_PCT,
         Math.min(SOLO_WIN_CURVE_MAX_PEAK_PCT, Math.round(rawPeak)),
       )
-    : DEFAULT_SOLO_WIN_CURVE.peakPositionPct;
-  return { aggressiveness: agg, peakPositionPct: peak };
+    : defaults.peakPositionPct;
+  const durationMs = Number.isFinite(rawDur)
+    ? Math.max(
+        SOLO_CURVE_MIN_DURATION_MS,
+        Math.min(SOLO_CURVE_MAX_DURATION_MS, Math.round(rawDur / 10) * 10),
+      )
+    : defaults.durationMs;
+  return { aggressiveness: agg, peakPositionPct: peak, durationMs };
+}
+
+export function normalizeSoloWinCurve(
+  raw: Partial<SoloAnimationCurveConfig> | null | undefined,
+): SoloAnimationCurveConfig {
+  return normalizeSoloCurve(raw, DEFAULT_SOLO_WIN_CURVE);
+}
+
+export function normalizeSoloOpeningCurve(
+  raw: Partial<SoloAnimationCurveConfig> | null | undefined,
+): SoloAnimationCurveConfig {
+  return normalizeSoloCurve(raw, DEFAULT_SOLO_OPENING_CURVE);
 }
 
 export function loadDebugMode(): boolean {
@@ -310,11 +342,11 @@ export function saveDebugMode(enabled: boolean): void {
   }
 }
 
-export function loadSoloWinCurve(): SoloWinCurveConfig {
+export function loadSoloWinCurve(): SoloAnimationCurveConfig {
   try {
     const raw = window.localStorage.getItem(SOLO_WIN_CURVE_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SoloWinCurveConfig>;
+      const parsed = JSON.parse(raw) as Partial<SoloAnimationCurveConfig>;
       return normalizeSoloWinCurve(parsed);
     }
   } catch {
@@ -323,10 +355,32 @@ export function loadSoloWinCurve(): SoloWinCurveConfig {
   return DEFAULT_SOLO_WIN_CURVE;
 }
 
-export function saveSoloWinCurve(curve: SoloWinCurveConfig): void {
+export function saveSoloWinCurve(curve: SoloAnimationCurveConfig): void {
   const normalized = normalizeSoloWinCurve(curve);
   try {
     window.localStorage.setItem(SOLO_WIN_CURVE_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadSoloOpeningCurve(): SoloAnimationCurveConfig {
+  try {
+    const raw = window.localStorage.getItem(SOLO_OPENING_CURVE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SoloAnimationCurveConfig>;
+      return normalizeSoloOpeningCurve(parsed);
+    }
+  } catch {
+    // ignore storage/parse errors
+  }
+  return DEFAULT_SOLO_OPENING_CURVE;
+}
+
+export function saveSoloOpeningCurve(curve: SoloAnimationCurveConfig): void {
+  const normalized = normalizeSoloOpeningCurve(curve);
+  try {
+    window.localStorage.setItem(SOLO_OPENING_CURVE_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // ignore storage access errors
   }

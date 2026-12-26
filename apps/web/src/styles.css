@@ -6162,7 +6162,7 @@ select {
 .settings-debug-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   padding: 12px 14px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -6181,10 +6181,101 @@ select {
   flex-wrap: wrap;
 }
 
+.settings-debug-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.settings-debug-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.settings-debug-preview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.settings-debug-graph {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.debug-win-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.debug-win-tile {
+  aspect-ratio: 1 / 1;
+  border-radius: 3px;
+  background: #35332f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f0f0ed;
+  overflow: hidden;
+}
+
+.debug-win-tile.is-flagged {
+  background: #494640;
+}
+
+.debug-win-tile svg {
+  width: 62%;
+  height: 62%;
+  display: block;
+  opacity: 0;
+  transform: scale(0.5);
+  will-change: transform, opacity;
+}
+
+.debug-opening-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.debug-opening-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 16px);
+  grid-template-rows: repeat(5, 16px);
+  gap: 2px;
+}
+
+.debug-opening-cell {
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+  background: #35332f;
+  transform-origin: center;
+  will-change: transform, background-color;
+}
+
 .settings-debug-slider-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .settings-debug-slider-head {
@@ -6205,6 +6296,12 @@ select {
   padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   word-break: break-word;
+}
+
+@media (max-width: 520px) {
+  .settings-debug-preview-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 768px) {

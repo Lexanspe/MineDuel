@@ -9,7 +9,7 @@ import {
   type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
-import { BoardAnimationController, easeInOutExpo, sampleMineSweepCell } from './boardAnimations';
+import { BoardAnimationController, evalSoloCurve, sampleMineSweepCell } from './boardAnimations';
 import {
   adjustCameraForViewportResize,
   centerCamera,
@@ -633,7 +633,11 @@ export class BoardRenderer {
     this.cameraAnimRafId = requestAnimationFrame(step);
   }
 
-  animateToCenter(targetZoom = 1, durationMs = 280): void {
+  animateToCenter(
+    targetZoom = 1,
+    durationMs = 280,
+    easingFn?: (t: number) => number,
+  ): void {
     if (!this.interactive || !this.lastData) return;
     this.cancelCameraAnimation();
     const bounds = this.getBounds();
@@ -657,14 +661,26 @@ export class BoardRenderer {
       return;
     }
 
+    const vpHalfW = bounds.viewportWidth / 2;
+    const vpHalfH = bounds.viewportHeight / 2;
+    const startBoardX = (vpHalfW - start.panX) / start.zoom;
+    const startBoardY = (vpHalfH - start.panY) / start.zoom;
+    const targetBoardX = (vpHalfW - target.panX) / target.zoom;
+    const targetBoardY = (vpHalfH - target.panY) / target.zoom;
+    const zoomRatio = target.zoom / start.zoom;
+    const ease = easingFn ?? ((t: number) => this.easeOutCubicLocal(t));
+
     const startTime = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
-      const eased = this.easeOutCubicLocal(t);
+      const eased = ease(t);
+      const curZoom = start.zoom * Math.pow(zoomRatio, eased);
+      const curBoardX = startBoardX + (targetBoardX - startBoardX) * eased;
+      const curBoardY = startBoardY + (targetBoardY - startBoardY) * eased;
       this.camera = {
-        zoom: start.zoom + (target.zoom - start.zoom) * eased,
-        panX: start.panX + (target.panX - start.panX) * eased,
-        panY: start.panY + (target.panY - start.panY) * eased,
+        zoom: curZoom,
+        panX: vpHalfW - curBoardX * curZoom,
+        panY: vpHalfH - curBoardY * curZoom,
       };
       this.applyCameraTransform();
       this.callbacks.onZoomChange?.(this.camera.zoom);
@@ -685,12 +701,12 @@ export class BoardRenderer {
 
   /**
    * Solo-only opening camera glide that smoothly zooms in to frame roughly 6x10 cells
-   * centered on the first clicked cell using an ease-in-out speed curve.
-   * Cancelled automatically on any user camera interaction.
+   * (mobile) or 30x15 cells (desktop) centered on the first clicked cell using the
+   * configured Solo opening curve and duration. Cancelled automatically on any user interaction.
    */
   animateOpeningFocus(
     cell: Point,
-    options?: { targetZoom?: number; durationMs?: number },
+    options?: { targetZoom?: number; durationMs?: number; easingFn?: (t: number) => number },
   ): void {
     if (!this.interactive || !this.lastData || !this.anim.isEnabled()) return;
     this.cancelCameraAnimation();
@@ -728,7 +744,9 @@ export class BoardRenderer {
       Math.min(desiredDpr, 3200 / Math.max(1, this.baseBoardW, this.baseBoardH)),
     );
 
-    const durationMs = options?.durationMs ?? 950;
+    const openingCurve = this.anim.getSoloOpeningCurve();
+    const durationMs = options?.durationMs ?? openingCurve.durationMs;
+    const ease = options?.easingFn ?? ((t: number) => evalSoloCurve(t, openingCurve));
     if (durationMs <= 0 || typeof requestAnimationFrame !== 'function') {
       this.camera = target;
       this.applyCameraTransform();
@@ -748,7 +766,7 @@ export class BoardRenderer {
     const startTime = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
-      const eased = easeInOutExpo(t);
+      const eased = ease(t);
       const curZoom = start.zoom * Math.pow(zoomRatio, eased);
       const curBoardX = startBoardX + (targetBoardX - startBoardX) * eased;
       const curBoardY = startBoardY + (targetBoardY - startBoardY) * eased;
@@ -1674,10 +1692,10 @@ export class BoardRenderer {
           if (state === 'flagged') {
             if (cellAnim && cellAnim.type === 'flag_place') {
               if (!cellAnim.waiting) {
-                const p = cellAnim.raw;
-                const scale = p < 0.55 ? 0.65 + (p / 0.55) * 0.47 : 1.12 - ((p - 0.55) / 0.45) * 0.12;
+                const p = cellAnim.progress;
+                const scale = 0.65 + 0.35 * p + 0.12 * Math.sin(p * Math.PI);
                 ctx.save();
-                ctx.globalAlpha = Math.min(1, p * 1.8);
+                ctx.globalAlpha = Math.min(1, 0.15 + p * 0.85);
                 ctx.translate(px + s / 2, py + s / 2);
                 ctx.scale(scale, scale);
                 this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
@@ -1995,7 +2013,7 @@ export class BoardRenderer {
             ctx.fillRect(px, py, s, s);
             continue;
           }
-          const fillP = this.easeOutCubicLocal(Math.min(1, cellAnim.raw / 0.65));
+          const fillP = cellAnim.progress;
           const backdropAlpha = 1 - fillP;
           if (backdropAlpha > 0.01) {
             ctx.save();
@@ -2025,11 +2043,8 @@ export class BoardRenderer {
           ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
           if (cellAnim && cellAnim.type === 'reveal') {
             if (cellAnim.raw <= 0.18) continue;
-            const numT = Math.min(1, (cellAnim.raw - 0.18) / 0.82);
-            const scale =
-              numT < 0.7
-                ? 0.66 + this.easeOutCubicLocal(numT / 0.7) * 0.38
-                : 1.04 - ((numT - 0.7) / 0.3) * 0.04;
+            const numT = cellAnim.progress;
+            const scale = 0.66 + 0.34 * numT + 0.04 * Math.sin(numT * Math.PI);
             ctx.save();
             ctx.globalAlpha = Math.min(1, numT * 1.25);
             ctx.translate(px + s / 2, py + s / 2 + 0.5);
@@ -2157,13 +2172,10 @@ export class BoardRenderer {
 
         if (cellAnim && cellAnim.type === 'flag_place') {
           if (!cellAnim.waiting) {
-            const p = cellAnim.raw;
-            const flagScale =
-              p < 0.55
-                ? 0.58 + this.easeOutCubicLocal(p / 0.55) * 0.52
-                : 1.1 - ((p - 0.55) / 0.45) * 0.1;
+            const p = cellAnim.progress;
+            const flagScale = 0.58 + 0.42 * p + 0.1 * Math.sin(p * Math.PI);
             ctx.save();
-            ctx.globalAlpha = Math.min(1, p * 1.8);
+            ctx.globalAlpha = Math.min(1, 0.15 + p * 0.85);
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(flagScale, flagScale);
             this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);

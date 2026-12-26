@@ -7,10 +7,12 @@ import {
   WIN_AUTO_FLAG_TOTAL_MS,
   computeChaseDrainRatio,
   createConfettiSpecs,
-  easeInOutCubic,
+  evalSoloCurve,
+  evalSoloCurveVelocity,
   evalSoloWinCurve,
   formatSoloWinCurveSummary,
   getChaseUrgency,
+  inverseSoloCurve,
   inverseSoloWinCurve,
   sampleEloTick,
   sampleMineSweepCell,
@@ -471,10 +473,12 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(solo.getMineBlast(4165)).toBeNull();
   });
 
-  it('keeps Solo Opening Reveal on easeInOutCubic completely independent of Solo Win curve', () => {
+  it('drives Solo Opening Reveal dynamically from soloOpeningCurve independently of Solo Win curve', () => {
+    const openingCurve = { aggressiveness: 3.4, peakPositionPct: 30, durationMs: 800 };
     const solo = new BoardAnimationController({
       pacing: 'solo',
-      soloWinCurve: { aggressiveness: 7.5, peakPositionPct: 20 },
+      soloWinCurve: { aggressiveness: 7.5, peakPositionPct: 80, durationMs: 2400 },
+      soloOpeningCurve: openingCurve,
     });
     const mp = new BoardAnimationController();
     const cells = new Array<PublicCellState>(100).fill('revealed');
@@ -482,24 +486,30 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     solo.triggerOpeningWave('solo_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
     mp.triggerOpeningWave('mp_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
 
-    // Origin cell: default lasts 220ms, Solo lasts 460ms with easeInOutCubic (NOT affected by soloWinCurve).
+    // Origin cell: MP stays 220ms; Solo uses waveDurationMs = round(800 * 0.45) = 360ms with soloOpeningCurve.
     expect(mp.getCellAnim(0, 1215)?.type).toBe('reveal');
     expect(mp.getCellAnim(0, 1225)).toBeNull();
-    const soloEarly = solo.getCellAnim(0, 1000 + 115);
+    const soloEarly = solo.getCellAnim(0, 1000 + 120);
     expect(soloEarly?.type).toBe('reveal');
-    expect(soloEarly!.progress).toBeCloseTo(easeInOutCubic(soloEarly!.raw), 4);
-    expect(solo.getCellAnim(0, 1455)?.type).toBe('reveal');
-    expect(solo.getCellAnim(0, 1465)).toBeNull();
+    expect(soloEarly!.progress).toBeCloseTo(evalSoloCurve(soloEarly!.raw, openingCurve), 4);
+    expect(solo.getCellAnim(0, 1355)?.type).toBe('reveal');
+    expect(solo.getCellAnim(0, 1365)).toBeNull();
 
-    // Far corner (9, 9): default finishes by 140+220=360ms, Solo continues through 520+460=980ms.
+    // Far corner (9, 9): MP finishes by 140+220=360ms; Solo finishes right at openingCurve.durationMs (800ms).
     expect(mp.getCellAnim(99, 1370)).toBeNull();
-    expect(solo.getCellAnim(99, 1510)?.waiting).toBe(true);
-    expect(solo.getCellAnim(99, 1950)?.type).toBe('reveal');
-    expect(solo.getCellAnim(99, 1985)).toBeNull();
+    expect(solo.getCellAnim(99, 1430)?.waiting).toBe(true);
+    expect(solo.getCellAnim(99, 1790)?.type).toBe('reveal');
+    expect(solo.getCellAnim(99, 1805)).toBeNull();
+
+    // Velocity peaks precisely at peakPositionPct.
+    expect(evalSoloCurveVelocity(0.3, openingCurve)).toBeCloseTo(1, 5);
+    expect(evalSoloCurveVelocity(0.1, openingCurve)).toBeLessThan(0.5);
+    expect(evalSoloCurveVelocity(0.8, openingCurve)).toBeLessThan(0.5);
+    expect(evalSoloCurve(inverseSoloCurve(0.4, openingCurve), openingCurve)).toBeCloseTo(0.4, 5);
   });
 
   it('uses softened ~30/60/30 default curve on Solo win auto-flags and respects Debug aggressiveness/peak sliders', () => {
-    const defaultCurve = { aggressiveness: 2.2, peakPositionPct: 50 };
+    const defaultCurve = { aggressiveness: 2.2, peakPositionPct: 50, durationMs: 1300 };
     expect(inverseSoloWinCurve(0, defaultCurve)).toBe(0);
     expect(inverseSoloWinCurve(0.5, defaultCurve)).toBeCloseTo(0.5, 5);
     expect(inverseSoloWinCurve(1, defaultCurve)).toBe(1);
@@ -511,6 +521,7 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(evalSoloWinCurve(0.65, defaultCurve)).toBeLessThan(0.85);
     expect(formatSoloWinCurveSummary(defaultCurve)).toContain('k=2.2');
     expect(formatSoloWinCurveSummary(defaultCurve)).toContain('peak 50%');
+    expect(formatSoloWinCurveSummary(defaultCurve)).toContain('1300ms');
 
     const n = 21;
     const before = new Array<PublicCellState>(n).fill('hidden');
@@ -540,10 +551,21 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(earlySample?.waiting).toBeUndefined();
     expect(earlySample!.progress).toBeCloseTo(evalSoloWinCurve(earlySample!.raw, defaultCurve), 4);
 
+    // Custom durationMs dynamically scales total win auto-flag length.
+    const slowSolo = new BoardAnimationController({
+      pacing: 'solo',
+      soloWinCurve: { aggressiveness: 2.2, peakPositionPct: 50, durationMs: 2400 },
+    });
+    slowSolo.syncBoard('s_slow', before, 1000, n);
+    slowSolo.triggerRoundFinish('win', 1000);
+    slowSolo.syncBoard('s_slow', after, 1000, n);
+    expect(slowSolo.getCellAnim(20, 1000 + 2350)?.type).toBe('flag_place');
+    expect(slowSolo.getCellAnim(20, 1000 + 2410)).toBeNull();
+
     // Shifting peakPositionPct to 20% compresses early spacing; 80% compresses late spacing.
     const earlyPeak = new BoardAnimationController({
       pacing: 'solo',
-      soloWinCurve: { aggressiveness: 3.5, peakPositionPct: 20 },
+      soloWinCurve: { aggressiveness: 3.5, peakPositionPct: 20, durationMs: 1300 },
     });
     earlyPeak.syncBoard('ep', before, 1000, n);
     earlyPeak.triggerRoundFinish('win', 1000);
@@ -555,7 +577,7 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
 
     const latePeak = new BoardAnimationController({
       pacing: 'solo',
-      soloWinCurve: { aggressiveness: 3.5, peakPositionPct: 80 },
+      soloWinCurve: { aggressiveness: 3.5, peakPositionPct: 80, durationMs: 1300 },
     });
     latePeak.syncBoard('lp', before, 1000, n);
     latePeak.triggerRoundFinish('win', 1000);
