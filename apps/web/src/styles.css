@@ -6666,8 +6666,14 @@ select {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-top: 10px;
+  margin-top: 4px;
+  padding-top: 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+#solo-custom-fields {
+  margin-top: 8px;
+  margin-bottom: 4px;
 }
 
 .room-custom-row {
@@ -6679,25 +6685,40 @@ select {
 .room-custom-row .field,
 #solo-custom-fields .field {
   position: relative;
+  padding-bottom: 26px;
 }
 
 .field-wheel-toast {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 4px);
+  bottom: 1px;
   transform: translateX(-50%);
   background: var(--surface-2);
   border: 1px solid var(--warn);
   color: var(--text);
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 8px;
+  line-height: 1.25;
+  padding: 2px 7px;
   border-radius: 4px;
   white-space: nowrap;
   pointer-events: none;
   z-index: 25;
   opacity: 1;
   transition: opacity 180ms ease;
+}
+
+.room-custom-row .field:first-child .field-wheel-toast,
+#solo-custom-fields .field:first-child .field-wheel-toast {
+  left: 0;
+  transform: none;
+}
+
+.room-custom-row .field:last-child .field-wheel-toast,
+#solo-custom-fields .field:last-child .field-wheel-toast {
+  left: auto;
+  right: 0;
+  transform: none;
 }
 
 .field-wheel-toast.is-fading {
