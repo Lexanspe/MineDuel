@@ -7,7 +7,8 @@ import {
 } from '@minesweeper/protocol';
 import type { PrimaryTab } from './brandNav';
 import { formatSavedRunClock, type SavedActiveSoloRun } from '../solo/soloEngine';
-import { escapeHtml, formatQueueClock, modeLabel } from './format';
+import { triggerAnimClass } from './animUtils';
+import { escapeHtml, formatQueueClock, formatQueueEta, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
 import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
 
@@ -29,6 +30,7 @@ export class LobbyViewController {
   private refreshVersion = 0;
   private queueTimer: ReturnType<typeof setInterval> | null = null;
   private settleLeaderboard = false;
+  private lastOnlineCount: number | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -160,6 +162,15 @@ export class LobbyViewController {
       elapsedEl.textContent = formatQueueClock(elapsed);
     }
 
+    const etaEl = root.querySelector('#queue-eta') as HTMLElement | null;
+    if (etaEl) {
+      const etaText = snap.queueMode ? formatQueueEta(snap.queueEstimatedWaitMs) : '';
+      etaEl.hidden = !etaText;
+      etaEl.textContent = etaText;
+    }
+
+    this.patchOnlineCount(root, snap);
+
     const ctaBtn = root.querySelector('#btn-play-find-match') as HTMLButtonElement | null;
     if (ctaBtn) {
       const state = this.getFindMatchButtonState(snap);
@@ -172,18 +183,54 @@ export class LobbyViewController {
   }
 
   patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
+    const prev = this.lastOnlineCount;
+    this.lastOnlineCount = snap.onlineCount;
+    const shouldAnimate =
+      prev !== null &&
+      snap.onlineCount !== null &&
+      snap.onlineCount !== prev &&
+      snap.queueMode !== null &&
+      this.isAnimationsEnabled();
+    const animCls =
+      shouldAnimate && snap.onlineCount !== null && prev !== null
+        ? snap.onlineCount > prev
+          ? 'queue-count-up'
+          : 'queue-count-down'
+        : null;
+
     const indicator = root.querySelector('#play-online-indicator') as HTMLElement | null;
-    if (!indicator) return;
-    const countEl = root.querySelector('#play-online-count');
-    if (snap.onlineCount === null) {
-      indicator.hidden = true;
-      indicator.setAttribute('aria-label', '');
-      if (countEl) countEl.textContent = '';
-      return;
+    if (indicator) {
+      const countEl = root.querySelector('#play-online-count') as HTMLElement | null;
+      if (snap.onlineCount === null) {
+        indicator.hidden = true;
+        indicator.setAttribute('aria-label', '');
+        if (countEl) countEl.textContent = '';
+      } else {
+        indicator.hidden = false;
+        indicator.setAttribute('aria-label', formatOnlineAriaLabel(snap.onlineCount));
+        if (countEl) countEl.textContent = String(snap.onlineCount);
+      }
     }
-    indicator.hidden = false;
-    indicator.setAttribute('aria-label', formatOnlineAriaLabel(snap.onlineCount));
-    if (countEl) countEl.textContent = String(snap.onlineCount);
+
+    const qIndicator = root.querySelector('#queue-online-indicator') as HTMLElement | null;
+    if (qIndicator) {
+      const qCountEl = root.querySelector('#queue-online-count') as HTMLElement | null;
+      if (snap.onlineCount === null) {
+        qIndicator.hidden = true;
+        qIndicator.setAttribute('aria-label', '');
+        if (qCountEl) qCountEl.textContent = '';
+      } else {
+        qIndicator.hidden = false;
+        qIndicator.setAttribute('aria-label', formatOnlineAriaLabel(snap.onlineCount));
+        if (qCountEl) {
+          qCountEl.textContent = String(snap.onlineCount);
+          if (animCls && qCountEl.classList) {
+            qCountEl.classList.remove('queue-count-up', 'queue-count-down');
+            triggerAnimClass(qCountEl, animCls, true);
+          }
+        }
+      }
+    }
   }
 
   syncQueueTicker(snap: ClientSnapshot, root: HTMLElement): void {
@@ -216,6 +263,9 @@ export class LobbyViewController {
     const dockModeLabel = snap.queueMode
       ? `${snap.queueRanked === false ? 'Unranked' : 'Ranked'} ${modeLabel(snap.queueMode)}`
       : 'Matchmaking';
+    const etaText = snap.queueMode ? formatQueueEta(snap.queueEstimatedWaitMs) : '';
+    const hasOnline = snap.onlineCount !== null;
+    const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
 
     return `
       <div class="queue-dock-shell ${snap.queueMode ? 'is-open' : ''}" id="queue-dock-shell" aria-live="polite">
@@ -225,6 +275,8 @@ export class LobbyViewController {
               <span class="queue-dock-dot" aria-hidden="true"></span>
               <strong id="queue-dock-mode">${dockModeLabel}</strong>
               <span class="muted mono queue-dock-elapsed" id="queue-elapsed">${queueElapsed}</span>
+              <span class="muted mono queue-dock-eta" id="queue-eta"${etaText ? '' : ' hidden'}>${escapeHtml(etaText)}</span>
+              <span class="muted queue-dock-online" id="queue-online-indicator" aria-label="${escapeHtml(onlineAria)}"${hasOnline ? '' : ' hidden'}><span class="online-indicator-dot" aria-hidden="true"></span><span class="mono queue-online-count" id="queue-online-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span>
             </div>
             <button type="button" class="btn btn-sm" id="btn-leave-queue">Cancel</button>
             <div class="queue-scan-track" aria-hidden="true">

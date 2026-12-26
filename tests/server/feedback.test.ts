@@ -9,6 +9,7 @@ async function loadSummarizer() {
   const modPath = '../../scripts/summarize-feedback.mjs';
   return (await import(/* @vite-ignore */ modPath)) as {
     parseEnvContent(content: string): Record<string, string>;
+    buildFeedbackPrompt(entries: Array<Record<string, unknown>>): string;
     runSummarizeFeedback(options: {
       dataDir: string;
       apiKey?: string;
@@ -82,6 +83,11 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
           mode: 'solo',
           viewport: '390x844',
           platform: 'android+touch',
+          breadcrumbs: [
+            { ts: nowMs - 500, cat: 'nav', type: 'view', detail: 'solo:play' },
+            { ts: nowMs - 200, cat: 'error', type: 'client_error', detail: 'token=secret-123 failed' },
+            { ts: nowMs - 100, cat: 'invalid' as 'nav', type: 'drop_me' },
+          ],
         }),
       });
       expect(okRes.status).toBe(201);
@@ -118,6 +124,10 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
       mode: 'solo',
       viewport: '390x844',
       platform: 'android+touch',
+      breadcrumbs: [
+        { ts: expect.any(Number), cat: 'nav', type: 'view', detail: 'solo:play' },
+        { ts: expect.any(Number), cat: 'error', type: 'client_error', detail: 'token=[redacted] failed' },
+      ],
     });
     expect(lines[3]).toMatchObject({
       message: 'From second IP',
@@ -129,11 +139,27 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
   });
 
   it('skips Gemini API when no new entries exist, summarizes new entries, and advances cursor', async () => {
-    const { parseEnvContent, runSummarizeFeedback } = await loadSummarizer();
+    const { parseEnvContent, buildFeedbackPrompt, runSummarizeFeedback } = await loadSummarizer();
     expect(parseEnvContent('GEMINI_API_KEY="abc123"\n# comment\nDATA_DIR=my-data\n')).toEqual({
       GEMINI_API_KEY: 'abc123',
       DATA_DIR: 'my-data',
     });
+    const promptWithTrail = buildFeedbackPrompt([
+      {
+        timestamp: '2026-12-27T00:00:00.000Z',
+        message: 'Freeze on restart',
+        mode: 'solo',
+        theme: 'clean',
+        viewport: '390x844',
+        platform: 'android+touch',
+        breadcrumbs: [
+          { cat: 'nav', type: 'view', detail: 'solo:play' },
+          { cat: 'error', type: 'runtime_error', detail: 'TypeError (solo.js:12)' },
+        ],
+      },
+    ]);
+    expect(promptWithTrail).toContain('errors=[error:runtime_error(TypeError (solo.js:12))]');
+    expect(promptWithTrail).toContain('recent=[nav:view(solo:play) -> error:runtime_error(TypeError (solo.js:12))]');
 
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mineduel-sum-'));
     tempDirs.push(dataDir);

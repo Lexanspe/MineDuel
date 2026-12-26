@@ -4,6 +4,11 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Custom board limit tooltips centered** — Centered each wheel boundary tooltip directly beneath its own `WIDTH`, `HEIGHT`, or `MINES` input inside the reserved bottom lane across Custom Room and Solo setup.
+- [x] **Feedback action breadcrumbs** — Added a privacy-safe 40-event client ring buffer (views, modals, key actions, errors, network status) persisted and summarized with feedback submissions.
+- [x] **Threshold-gated matchmaking ETA** — Tracked rolling per-pool wait-time medians on the server and surfaced `Est. wait` in the queue dock only when recent-match and active-player thresholds are met.
+- [x] **Queue online counter animation** — Added subtle directional digit roll transitions (`queue-count-up` / `queue-count-down`, respecting `prefers-reduced-motion`) when online count changes while queued.
+
 - [x] **Replay speed slider** — Replaced the 4 fixed speed buttons with a stepped `0.25x–4x` slider (`#replay-speed-slider`, `0.25x` increments) with clean float-free labels and seamless mid-playback speed changes.
 - [x] **Replay Spacebar shortcut** — Added `Space` play/pause toggle across normal Replay and fullscreen Inspect views with scroll prevention and text-input/IME/modal guards.
 - [x] **Replay pause icon** — Replaced the square stop indicator with matching inline SVG play triangle and two-bar pause (`||`) icons.

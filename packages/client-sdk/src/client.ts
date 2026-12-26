@@ -83,6 +83,7 @@ export interface ClientSnapshot {
   queueRanked: boolean | null;
   queueJoinedAtMs: number | null;
   queueSize: number;
+  queueEstimatedWaitMs: number | null;
   room: RoomSnapshot | null;
   match: ActiveMatchView | null;
   lastError: { code: string; message: string; atMs: number } | null;
@@ -145,6 +146,7 @@ export class GameClient {
     queueRanked: null,
     queueJoinedAtMs: null,
     queueSize: 0,
+    queueEstimatedWaitMs: null,
     room: null,
     match: null,
     lastError: null,
@@ -322,6 +324,7 @@ export class GameClient {
       queueRanked: null,
       queueJoinedAtMs: null,
       queueSize: 0,
+      queueEstimatedWaitMs: null,
       room: null,
       match: null,
       connectionStatus: 'DISCONNECTED',
@@ -913,6 +916,7 @@ export class GameClient {
           queueRanked: p.isRanked ?? null,
           queueJoinedAtMs: p.joinedAtMs,
           queueSize: p.queueSize,
+          queueEstimatedWaitMs: p.estimatedWaitMs ?? null,
         };
         this.emit();
         return;
@@ -938,6 +942,7 @@ export class GameClient {
           queueRanked: null,
           queueJoinedAtMs: null,
           queueSize: 0,
+          queueEstimatedWaitMs: null,
         };
         this.emit();
         return;

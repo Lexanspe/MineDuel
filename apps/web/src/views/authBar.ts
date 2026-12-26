@@ -1,5 +1,6 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PrimaryTab } from './brandNav';
+import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
 
 const TOPBAR_ICON_FEEDBACK =
@@ -35,6 +36,7 @@ export class AuthBarController {
   private modalMode: 'login' | 'register' | null = null;
   private modalError = '';
   private modalBusy = false;
+  private lastOnlineCount: number | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -99,9 +101,11 @@ export class AuthBarController {
   }
 
   patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
+    const prev = this.lastOnlineCount;
+    this.lastOnlineCount = snap.onlineCount;
     const indicator = root.querySelector('#online-players-indicator') as HTMLElement | null;
     if (!indicator) return;
-    const countEl = root.querySelector('#online-players-count');
+    const countEl = root.querySelector('#online-players-count') as HTMLElement | null;
     if (snap.onlineCount === null) {
       indicator.hidden = true;
       indicator.setAttribute('aria-label', '');
@@ -113,7 +117,23 @@ export class AuthBarController {
     indicator.hidden = false;
     indicator.setAttribute('aria-label', label);
     indicator.setAttribute('title', label);
-    if (countEl) countEl.textContent = String(snap.onlineCount);
+    if (countEl) {
+      countEl.textContent = String(snap.onlineCount);
+      if (
+        prev !== null &&
+        snap.onlineCount !== prev &&
+        snap.queueMode !== null &&
+        this._isAnimationsEnabled() &&
+        countEl.classList
+      ) {
+        countEl.classList.remove('queue-count-up', 'queue-count-down');
+        triggerAnimClass(
+          countEl,
+          snap.onlineCount > prev ? 'queue-count-up' : 'queue-count-down',
+          true,
+        );
+      }
+    }
   }
 
   renderBottomNav(): string {

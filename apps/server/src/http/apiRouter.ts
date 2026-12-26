@@ -26,6 +26,8 @@ import type { RoomManager } from '../rooms/roomManager';
 import {
   resolveUserSettings,
   toPublicUser,
+  type FeedbackBreadcrumb,
+  type FeedbackBreadcrumbCategory,
   type FeedbackEntry,
   type StorageRepository,
 } from '../storage/repository';
@@ -33,6 +35,48 @@ import {
 const FEEDBACK_MAX_LENGTH = 1000;
 const FEEDBACK_RATE_LIMIT_MAX = 3;
 const FEEDBACK_RATE_LIMIT_WINDOW_MS = 60_000;
+const FEEDBACK_MAX_BREADCRUMBS = 50;
+const VALID_BREADCRUMB_CATS = new Set<FeedbackBreadcrumbCategory>([
+  'nav',
+  'modal',
+  'action',
+  'game',
+  'error',
+  'network',
+]);
+const BREADCRUMB_REDACT_BEARER = /bearer\s+[a-z0-9._~+/-]+/gi;
+const BREADCRUMB_REDACT_KV =
+  /(password|passwd|pwd|token|secret|authorization|auth|apikey|api_key)\s*[:=]\s*["']?[^\s,"';&}]+/gi;
+const BREADCRUMB_REDACT_JWT = /\beyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{6,}\b/g;
+
+function sanitizeFeedbackText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  let cleaned = value.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  cleaned = cleaned.replace(BREADCRUMB_REDACT_BEARER, 'Bearer [redacted]');
+  cleaned = cleaned.replace(BREADCRUMB_REDACT_KV, '$1=[redacted]');
+  cleaned = cleaned.replace(BREADCRUMB_REDACT_JWT, '[redacted-jwt]');
+  return cleaned.slice(0, maxLen);
+}
+
+function sanitizeFeedbackBreadcrumbs(raw: unknown, fallbackTs: number): FeedbackBreadcrumb[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const tail = raw.length > FEEDBACK_MAX_BREADCRUMBS ? raw.slice(-FEEDBACK_MAX_BREADCRUMBS) : raw;
+  const out: FeedbackBreadcrumb[] = [];
+  for (const item of tail) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const cat = typeof rec.cat === 'string' && VALID_BREADCRUMB_CATS.has(rec.cat as FeedbackBreadcrumbCategory)
+      ? (rec.cat as FeedbackBreadcrumbCategory)
+      : null;
+    const type = sanitizeFeedbackText(rec.type, 48);
+    if (!cat || !type) continue;
+    const ts = typeof rec.ts === 'number' && Number.isFinite(rec.ts) && rec.ts > 0 ? Math.round(rec.ts) : fallbackTs;
+    const detail = sanitizeFeedbackText(rec.detail, 120);
+    out.push(detail ? { ts, cat, type, detail } : { ts, cat, type });
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 function sanitizeFeedbackField(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return 'unknown';
@@ -186,7 +230,7 @@ export function createApiHandler(deps: ApiDeps) {
           });
           return;
         }
-        const body = await readJsonBody(req, 16384);
+        const body = await readJsonBody(req, 32768);
         if (typeof body.message !== 'string') {
           sendJson(res, 400, {
             code: 'INVALID_PAYLOAD',
@@ -209,6 +253,7 @@ export function createApiHandler(deps: ApiDeps) {
           });
           return;
         }
+        const breadcrumbs = sanitizeFeedbackBreadcrumbs(body.breadcrumbs, nowMs);
         const entry: FeedbackEntry = {
           id: `fb_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
           timestamp: new Date(nowMs).toISOString(),
@@ -217,6 +262,7 @@ export function createApiHandler(deps: ApiDeps) {
           mode: sanitizeFeedbackField(body.mode, 32),
           viewport: sanitizeFeedbackField(body.viewport, 64),
           platform: sanitizeFeedbackField(body.platform, 64),
+          ...(breadcrumbs ? { breadcrumbs } : {}),
         };
         recordFeedbackHit(ip, nowMs);
         await deps.storage.appendFeedback(entry);

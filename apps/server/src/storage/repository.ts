@@ -113,6 +113,15 @@ export interface AnomalyLogEntry {
   readonly timestampMs: number;
 }
 
+export type FeedbackBreadcrumbCategory = 'nav' | 'modal' | 'action' | 'game' | 'error' | 'network';
+
+export interface FeedbackBreadcrumb {
+  readonly ts: number;
+  readonly cat: FeedbackBreadcrumbCategory;
+  readonly type: string;
+  readonly detail?: string;
+}
+
 export interface FeedbackEntry {
   readonly id: string;
   readonly timestamp: string;
@@ -121,6 +130,7 @@ export interface FeedbackEntry {
   readonly mode: string;
   readonly viewport: string;
   readonly platform: string;
+  readonly breadcrumbs?: readonly FeedbackBreadcrumb[];
 }
 
 export interface StorageRepository {

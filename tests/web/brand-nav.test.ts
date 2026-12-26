@@ -26,6 +26,7 @@ function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
     queueRanked: null,
     queueJoinedAtMs: null,
     queueSize: 0,
+    queueEstimatedWaitMs: null,
     room: null,
     match: null,
     lastError: null,

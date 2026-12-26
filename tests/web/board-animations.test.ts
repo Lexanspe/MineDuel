@@ -226,6 +226,7 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
       queueRanked: null,
       queueJoinedAtMs: null,
       queueSize: 0,
+      queueEstimatedWaitMs: null,
       room: null,
       match: null,
       lastError: null,

@@ -482,6 +482,7 @@ export interface QueueStatusPayload {
   readonly isRanked: boolean | null;
   readonly joinedAtMs: number | null;
   readonly queueSize: number;
+  readonly estimatedWaitMs?: number | null;
   readonly boardConfig: BoardConfig;
 }
 

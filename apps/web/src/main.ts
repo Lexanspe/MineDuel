@@ -54,6 +54,7 @@ import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
 import { SoloRunStore } from './solo/soloStorage';
+import { attachGlobalBreadcrumbListeners, BreadcrumbTracker } from './telemetry/breadcrumbs';
 import { SoloViewController } from './views/soloView';
 
 const root = document.getElementById('app');
@@ -81,6 +82,14 @@ const feedbackModalSlot = root.querySelector('#slot-feedback-modal') as HTMLElem
 const apiBaseUrl = window.location.origin;
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 const wsBaseUrl = `${wsProtocol}//${window.location.host}/ws`;
+
+const breadcrumbs = new BreadcrumbTracker(40);
+attachGlobalBreadcrumbListeners(breadcrumbs);
+let lastBreadcrumbView = '';
+let lastBreadcrumbErrorAtMs = 0;
+let lastBreadcrumbQueueKey = '';
+let lastBreadcrumbRoundEndKey = '';
+let lastBreadcrumbMatchEndId = '';
 
 const client = new GameClient({
   apiBaseUrl,
@@ -416,6 +425,16 @@ const render = (): void => {
     if (activeView !== 'match') lastMatchId = null;
     if (activeView !== 'solo') lastSoloMountKey = '';
   }
+  const viewBreadcrumb =
+    activeView === 'lobby'
+      ? `lobby:${activeTab}`
+      : activeView === 'solo'
+        ? `solo:${soloView.isPlaying() ? 'play' : 'menu'}`
+        : activeView;
+  if (viewBreadcrumb !== lastBreadcrumbView) {
+    lastBreadcrumbView = viewBreadcrumb;
+    breadcrumbs.record('nav', 'view', viewBreadcrumb);
+  }
 
   if (activeView === 'match' && snap.match) {
     if (!viewChanged && lastMatchId === snap.match.matchId && mainSlot.querySelector('#match-board-canvas')) {
@@ -512,6 +531,7 @@ const openConfirmModal = (kind: 'leave_match' | 'leave_queue'): void => {
     return;
   }
   confirmModal = kind;
+  breadcrumbs.record('modal', 'open', kind);
   router.pushOverlay(overlayKindForConfirm(kind));
   renderConfirmModal(client.getSnapshot());
 };
@@ -519,7 +539,9 @@ const openConfirmModal = (kind: 'leave_match' | 'leave_queue'): void => {
 const closeConfirmModal = (fromHistory = false): void => {
   if (!confirmModal) return;
   const kind = overlayKindForConfirm(confirmModal);
+  const prevConfirm = confirmModal;
   confirmModal = null;
+  breadcrumbs.record('modal', 'close', prevConfirm);
   if (!fromHistory) {
     router.dismissOverlay(kind);
   }
@@ -1082,8 +1104,15 @@ const feedbackModal = new FeedbackModalController({
     return 'lobby';
   },
   isAnimationsEnabled: () => enableAnimations,
-  onOpen: () => router.pushOverlay('feedback'),
-  onClose: () => router.dismissOverlay('feedback'),
+  getBreadcrumbs: () => breadcrumbs.getAll(),
+  onOpen: () => {
+    breadcrumbs.record('modal', 'open', 'feedback');
+    router.pushOverlay('feedback');
+  },
+  onClose: () => {
+    breadcrumbs.record('modal', 'close', 'feedback');
+    router.dismissOverlay('feedback');
+  },
 });
 feedbackModal.attach(feedbackModalSlot);
 
@@ -1111,8 +1140,14 @@ const authBar = new AuthBarController(
   () => feedbackModal.open(),
   () => currentNavTab,
   (tab) => selectTab(tab),
-  () => router.pushOverlay('auth'),
-  () => router.dismissOverlay('auth'),
+  () => {
+    breadcrumbs.record('modal', 'open', 'auth');
+    router.pushOverlay('auth');
+  },
+  () => {
+    breadcrumbs.record('modal', 'close', 'auth');
+    router.dismissOverlay('auth');
+  },
 );
 const performLogout = (): void => {
   client.logout();
@@ -1383,8 +1418,14 @@ const replayView = new ReplayViewController(
   () => uiTheme,
   () => boardColors,
   () => numberColorMode,
-  () => router.pushOverlay('replay_inspect'),
-  () => router.dismissOverlay('replay_inspect'),
+  () => {
+    breadcrumbs.record('modal', 'open', 'replay_inspect');
+    router.pushOverlay('replay_inspect');
+  },
+  () => {
+    breadcrumbs.record('modal', 'close', 'replay_inspect');
+    router.dismissOverlay('replay_inspect');
+  },
   (replayId, seriesReplayIds) => {
     router.replace({ view: 'replay', replayId, seriesReplayIds });
   },
@@ -1407,8 +1448,8 @@ let prevSnap: ClientSnapshot | null = null;
 let prevConnectionStatus = client.getSnapshot().connectionStatus;
 let prevSubMatchId: string | null = client.getSnapshot().match?.matchId ?? null;
 let prevSubRoomCode: string | null = client.getSnapshot().room?.roomCode ?? null;
-const isPresenceOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): boolean =>
-  prev.onlineCount !== next.onlineCount &&
+const isLivePatchOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): boolean =>
+  (prev.onlineCount !== next.onlineCount || prev.queueEstimatedWaitMs !== next.queueEstimatedWaitMs) &&
   prev.connectionStatus === next.connectionStatus &&
   prev.user === next.user &&
   prev.token === next.token &&
@@ -1424,15 +1465,65 @@ const isPresenceOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): boole
 client.subscribe((snap) => {
   const prev = prevSnap;
   prevSnap = snap;
-  if (prev !== null && isPresenceOnlyChange(prev, snap)) {
-    authBar.patchOnlineCount(topbarSlot, snap);
+  if (prev !== null && isLivePatchOnlyChange(prev, snap)) {
+    if (prev.onlineCount !== snap.onlineCount) {
+      authBar.patchOnlineCount(topbarSlot, snap);
+    }
     if (lastRenderedView === 'lobby') {
-      lobbyView.patchOnlineCount(mainSlot, snap);
+      if (prev.queueEstimatedWaitMs !== snap.queueEstimatedWaitMs) {
+        lobbyView.patchQueueDock(mainSlot, snap);
+      } else if (prev.onlineCount !== snap.onlineCount) {
+        lobbyView.patchOnlineCount(mainSlot, snap);
+      }
     }
     return;
   }
   const nextMatchId = snap.match?.matchId ?? null;
   const nextRoomCode = snap.room?.roomCode ?? null;
+  if (prev !== null) {
+    if (prev.connectionStatus !== snap.connectionStatus) {
+      breadcrumbs.record('network', 'ws_status', snap.connectionStatus);
+    }
+    if (snap.lastError && snap.lastError.atMs !== lastBreadcrumbErrorAtMs) {
+      lastBreadcrumbErrorAtMs = snap.lastError.atMs;
+      breadcrumbs.record('error', 'client_error', `${snap.lastError.code}: ${snap.lastError.message}`);
+    }
+    const nextQueueKey = snap.queueMode
+      ? `${snap.queueRanked === false ? 'unranked' : 'ranked'}:${snap.queueMode}`
+      : '';
+    if (nextQueueKey !== lastBreadcrumbQueueKey) {
+      if (nextQueueKey) {
+        breadcrumbs.record('action', 'queue_join', nextQueueKey);
+      } else if (lastBreadcrumbQueueKey) {
+        breadcrumbs.record('action', 'queue_leave', lastBreadcrumbQueueKey);
+      }
+      lastBreadcrumbQueueKey = nextQueueKey;
+    }
+    if (nextRoomCode !== null && nextRoomCode !== prevSubRoomCode) {
+      breadcrumbs.record('action', 'room_enter', nextRoomCode);
+    } else if (nextRoomCode === null && prevSubRoomCode !== null) {
+      breadcrumbs.record('action', 'room_leave', prevSubRoomCode);
+    }
+    if (nextMatchId !== null && nextMatchId !== prevSubMatchId && snap.match) {
+      breadcrumbs.record(
+        'game',
+        'match_start',
+        `${snap.match.mode}:${snap.match.boardConfig.width}x${snap.match.boardConfig.height}`,
+      );
+    }
+    if (snap.match?.lastRoundEnded) {
+      const rKey = `${snap.match.matchId}:r${snap.match.lastRoundEnded.roundNumber}`;
+      if (rKey !== lastBreadcrumbRoundEndKey) {
+        lastBreadcrumbRoundEndKey = rKey;
+        breadcrumbs.record('game', 'round_end', `${snap.match.lastRoundEnded.reason}`);
+      }
+    }
+    if (snap.match?.matchEnded && snap.match.matchId !== lastBreadcrumbMatchEndId) {
+      lastBreadcrumbMatchEndId = snap.match.matchId;
+      const ended = snap.match.matchEnded;
+      breadcrumbs.record('game', 'match_end', `${ended.mode}:${ended.winnerUserId ? 'decided' : 'draw'}`);
+    }
+  }
   if (snap.match || snap.room) {
     viewingProfile = false;
     viewingSolo = false;

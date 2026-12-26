@@ -99,7 +99,18 @@ export function buildFeedbackPrompt(entries) {
         entry.viewport || 'unknown',
         entry.platform || 'unknown',
       ].join(' | ');
-      return `${idx + 1}. [${entry.timestamp || 'n/a'} | ${ctx}] ${entry.message.replace(/\s+/g, ' ').trim()}`;
+      let trail = '';
+      if (Array.isArray(entry.breadcrumbs) && entry.breadcrumbs.length > 0) {
+        const clean = entry.breadcrumbs.filter((b) => b && typeof b.type === 'string');
+        const errs = clean.filter((b) => b.cat === 'error' || b.cat === 'network').slice(-3);
+        const recent = clean.slice(-8);
+        const fmt = (b) => `${b.cat}:${b.type}${b.detail ? `(${String(b.detail).replace(/\s+/g, ' ').slice(0, 60)})` : ''}`;
+        const parts = [];
+        if (errs.length > 0) parts.push(`errors=[${errs.map(fmt).join(', ')}]`);
+        if (recent.length > 0) parts.push(`recent=[${recent.map(fmt).join(' -> ')}]`);
+        if (parts.length > 0) trail = ` {${parts.join('; ')}}`;
+      }
+      return `${idx + 1}. [${entry.timestamp || 'n/a'} | ${ctx}] ${entry.message.replace(/\s+/g, ' ').trim()}${trail}`;
     })
     .join('\n');
 

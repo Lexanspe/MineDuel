@@ -1,4 +1,5 @@
 import type { UiTheme } from '../settings/preferences';
+import type { FeedbackBreadcrumb } from '../telemetry/breadcrumbs';
 import { escapeHtml } from './format';
 import { isEditableEventTarget, isImeComposingKeyEvent } from './inputGuard';
 
@@ -37,6 +38,7 @@ export interface FeedbackModalOptions {
   readonly getUiTheme: () => UiTheme;
   readonly getMode: () => string;
   readonly isAnimationsEnabled: () => boolean;
+  readonly getBreadcrumbs?: () => readonly FeedbackBreadcrumb[];
   readonly onOpen?: () => void;
   readonly onClose?: (fromHistory: boolean) => void;
 }
@@ -50,6 +52,7 @@ export class FeedbackModalController {
   private statusTone: 'neutral' | 'error' | 'success' = 'neutral';
   private draft = '';
   private context: FeedbackContext | null = null;
+  private breadcrumbs: FeedbackBreadcrumb[] = [];
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
   private keydownBound = false;
 
@@ -94,6 +97,7 @@ export class FeedbackModalController {
     this.statusText = '';
     this.statusTone = 'neutral';
     this.context = collectFeedbackContext(this.opts.getUiTheme(), this.opts.getMode());
+    this.breadcrumbs = this.opts.getBreadcrumbs ? [...this.opts.getBreadcrumbs()] : [];
     this.bindKeydown();
     if (!wasOpen) {
       this.opts.onOpen?.();
@@ -246,6 +250,7 @@ export class FeedbackModalController {
           mode: ctx.mode,
           viewport: ctx.viewport,
           platform: ctx.platform,
+          ...(this.breadcrumbs.length > 0 ? { breadcrumbs: this.breadcrumbs } : {}),
         }),
       });
       if (!res.ok) {

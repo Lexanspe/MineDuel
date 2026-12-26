@@ -16,6 +16,14 @@ export interface ServerConfig {
   readonly anomalyMin3BvForCheck: number;
   readonly noGuessTimeoutMs: number;
   readonly noGuessMaxAttempts: number;
+  readonly queueEtaThresholds?: Partial<{
+    readonly windowMs: number;
+    readonly maxSamplesPerPool: number;
+    readonly minRecentMatches: number;
+    readonly minActivePlayers: number;
+    readonly minEtaMs: number;
+    readonly maxEtaMs: number;
+  }>;
   readonly clockNowMs: () => number;
 }
 

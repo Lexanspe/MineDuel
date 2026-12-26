@@ -19,6 +19,18 @@ export function formatQueueClock(ms: number): string {
   return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
+export function formatQueueEta(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) return '';
+  if (ms < 15_000) return 'Est. wait < 15s';
+  const roundedSec = Math.max(15, Math.round(ms / 5000) * 5);
+  if (roundedSec < 60) {
+    return `Est. wait ~${roundedSec}s`;
+  }
+  const mins = Math.floor(roundedSec / 60);
+  const rem = roundedSec % 60;
+  return rem > 0 ? `Est. wait ~${mins}m ${rem}s` : `Est. wait ~${mins}m`;
+}
+
 export function modeLabel(mode: GameMode): string {
   return mode === 'no_guess' ? 'No-Guess' : 'Classic (50/50)';
 }

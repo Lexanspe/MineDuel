@@ -55,7 +55,13 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
   }));
 
   matchManager = new MatchManager(config, storage, authService, anomalyLogger, wsHub.sendToUser);
-  queueManager = new QueueManager(config, authService, matchManager, wsHub.sendToUser);
+  queueManager = new QueueManager(
+    config,
+    authService,
+    matchManager,
+    wsHub.sendToUser,
+    wsHub.getOnlineCount,
+  );
   roomManager = new RoomManager(config, authService, matchManager, wsHub.sendToUser);
 
   matchManager.setOnMatchEndedHook((session) => {

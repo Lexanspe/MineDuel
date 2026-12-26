@@ -5,9 +5,6 @@
 ## Queued / Next
 
 ### Batch 4 — P3 (Low / Infrastructure & Future-Ready)
-- **Feedback Action Tracker (Breadcrumbs):** Capture a lightweight ring-buffer of recent user interactions (views, clicks, mode switches, errors) alongside device info in feedback submissions.
-- **Matchmaking ETA Infrastructure:** Build backend rolling wait-time estimation per mode, but only surface ETA in the UI once active player / recent match volume crosses a minimum threshold.
-- **Queue Online Counter Animation:** Add a subtle transition animation when the online player count changes while in queue.
 - **In-Match Chat (Beta):** Add a basic chat feature so early testing can uncover bugs and UX improvements.
 
 ## Ideas / Parked

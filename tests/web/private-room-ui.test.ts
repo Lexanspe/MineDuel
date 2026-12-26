@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { RoomSnapshot } from '@minesweeper/protocol';
 import { LobbyViewController } from '../../apps/web/src/views/lobbyView';
+import { formatQueueEta } from '../../apps/web/src/views/format';
 import { RoomViewController, copyTextToClipboard } from '../../apps/web/src/views/roomView';
 import {
   WHEEL_BOUND_TOAST_MS,
@@ -59,6 +60,7 @@ function makeSnapshot(userId: string, room: RoomSnapshot | null = null): ClientS
     queueRanked: null,
     queueJoinedAtMs: null,
     queueSize: 0,
+    queueEstimatedWaitMs: null,
     room,
     match: null,
     lastError: null,
@@ -760,5 +762,76 @@ describe('Custom board mouse-wheel input adjustment', () => {
     expect(wInput.getToast()?.textContent).toBe('Max width is 40');
 
     dispose();
+  });
+});
+
+describe('Queue ETA display & online count roll animation', () => {
+  it('formats threshold-gated ETA cleanly and hides ETA when null', () => {
+    expect(formatQueueEta(null)).toBe('');
+    expect(formatQueueEta(undefined)).toBe('');
+    expect(formatQueueEta(0)).toBe('');
+    expect(formatQueueEta(9_000)).toBe('Est. wait < 15s');
+    expect(formatQueueEta(24_000)).toBe('Est. wait ~25s');
+    expect(formatQueueEta(60_000)).toBe('Est. wait ~1m');
+    expect(formatQueueEta(75_000)).toBe('Est. wait ~1m 15s');
+
+    const lobby = new LobbyViewController(
+      { getServerNowMs: () => 0 } as unknown as GameClient,
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+    );
+    const queuedNoEta: ClientSnapshot = {
+      ...makeSnapshot('u_host', null),
+      queueMode: 'no_guess',
+      queueRanked: true,
+      queueJoinedAtMs: 0,
+      queueEstimatedWaitMs: null,
+      onlineCount: 4,
+    };
+    const noEtaHtml = lobby.render(queuedNoEta);
+    expect(noEtaHtml).toMatch(/id="queue-eta"[^>]*hidden/);
+    expect(noEtaHtml).not.toContain('Estimating');
+    expect(noEtaHtml).toContain('id="queue-online-count">4</span>');
+
+    const queuedWithEta: ClientSnapshot = {
+      ...queuedNoEta,
+      queueEstimatedWaitMs: 24_000,
+      onlineCount: 8,
+    };
+    const withEtaHtml = lobby.render(queuedWithEta);
+    expect(withEtaHtml).toContain('id="queue-eta">Est. wait ~25s</span>');
+    expect(withEtaHtml).not.toMatch(/id="queue-eta"[^>]*hidden/);
+    expect(lobby.getRenderKey(queuedWithEta)).toBe(lobby.getRenderKey(queuedNoEta));
+
+    const etaEl = { hidden: true, textContent: '' };
+    const qIndicator = { hidden: true, setAttribute: () => {} };
+    const qCountEl = Object.assign(makeFakeElement(), { textContent: '' });
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#queue-eta'
+          ? etaEl
+          : sel === '#queue-online-indicator'
+            ? qIndicator
+            : sel === '#queue-online-count'
+              ? qCountEl
+              : null,
+    } as unknown as HTMLElement;
+
+    lobby.patchQueueDock(fakeRoot, queuedNoEta);
+    expect(etaEl.hidden).toBe(true);
+    expect(qCountEl.textContent).toBe('4');
+
+    lobby.patchQueueDock(fakeRoot, { ...queuedWithEta, onlineCount: 6 });
+    expect(etaEl.hidden).toBe(false);
+    expect(etaEl.textContent).toBe('Est. wait ~25s');
+    expect(qCountEl.textContent).toBe('6');
+    expect(qCountEl.classList.contains('queue-count-up')).toBe(true);
+
+    lobby.patchOnlineCount(fakeRoot, { ...queuedWithEta, onlineCount: 5 });
+    expect(qCountEl.textContent).toBe('5');
+    expect(qCountEl.classList.contains('queue-count-down')).toBe(true);
+    expect(qCountEl.classList.contains('queue-count-up')).toBe(false);
   });
 });

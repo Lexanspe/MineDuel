@@ -143,6 +143,7 @@ function makeSnap(match: ActiveMatchView | null): ClientSnapshot {
     queueRanked: null,
     queueJoinedAtMs: null,
     queueSize: 0,
+    queueEstimatedWaitMs: null,
     room: null,
     match,
     lastError: null,
