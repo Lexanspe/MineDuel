@@ -4,6 +4,14 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Profile animation flicker fix** — Removed duplicate `view-enter` class inside `ProfileViewController` and added `getRenderKey`/`patch` surgical DOM updates for stats scope, Elo chart mode, and match history filters.
+- [x] **Camera parameters strictly in Debug Mode** — Removed `k`/peak/duration readouts and debug hints from the user-facing Settings Camera card so all camera tuning controls live strictly inside `Debug Mode`.
+- [x] **Curated color presets (PC & Mobile)** — Added 6 explicit hex `BOARD_COLOR_PRESETS` (`Default`, `Slate`, `Forest`, `Sandstone`, `Midnight`, `Parchment`) with split-tone swatches and active highlight in Settings on both desktop and mobile.
+- [x] **Custom room Host / Not Ready / Ready badges** — Replaced ambiguous green `Online` pills with distinct amber `Host`, muted grey `Not Ready`, green `Ready`, and muted red `Offline` badges.
+- [x] **Outer board border mine-hit shake** — Moved the mine-hit shake transform from the Canvas 2D context to the outer `.board-stage-frame` wrapper and removed conflicting CSS keyframe `transform`s.
+- [x] **Feedback textarea auto-grow** — Disabled manual resize (`resize: none`) and added smooth JS height auto-grow clamped to `88–220px`.
+- [x] **Default volume & Device badge polish** — Changed default sound volume from `55%` to `50%` on web/server and updated the `Touch Hover Highlight` scope tag from `Mobile` to `Device`.
+
 - [x] **MP Forfeit button** — Replaced the active multiplayer back button with an explicit `Forfeit` button wired through the confirmation modal (`Forfeit Match?` / `Forfeit Series?`), reverting to the exit chevron once ended.
 - [x] **BO3 / BO5 match-wide forfeit** — Made `handleForfeit` forfeit the entire series immediately (including during intermission), cancel `nextRoundTimer`, guard `MATCH_COUNTDOWN` against recently ended IDs, and record the opponent's win.
 - [x] **Mine count bounds & 0.00s auto-draw fix** — Added shared mode-aware `getMineCountBounds` / `validateCustomBoardConfig` (5% min, 28% max No-Guess, 60% max Classic, at least 11 safe cells) enforced on protocol, server rooms/solo API, Solo setup, and Private Room setup with auto-clamping on mode switch.

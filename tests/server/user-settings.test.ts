@@ -81,7 +81,7 @@ describe('User Settings API & persistence', () => {
       expect(defRes.status).toBe(200);
       expect(((await defRes.json()) as UserSettingsResponse).settings).toEqual({
         soundPreset: 'mat_tok',
-        soundVolume: 0.55,
+        soundVolume: 0.5,
         enableAnimations: true,
         leftClickChord: true,
         isProfilePublic: true,

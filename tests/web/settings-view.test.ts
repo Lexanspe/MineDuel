@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot } from '@minesweeper/client-sdk';
-import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import { DEFAULT_SOUND_VOLUME, SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import { BoardRenderer } from '../../apps/web/src/canvas/boardRenderer';
 import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
 import {
@@ -15,11 +15,13 @@ import {
   MAX_FEEDBACK_LENGTH,
 } from '../../apps/web/src/views/feedbackModal';
 import {
+  BOARD_COLOR_PRESETS,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   loadDebugMode,
   loadSoloOpeningCurve,
   loadSoloWinCurve,
+  matchBoardColorPreset,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   saveDebugMode,
@@ -441,13 +443,26 @@ describe('SettingsViewController', () => {
     expect(gameplayHtml).toContain('id="btn-settings-anim"');
     expect(gameplayHtml).toContain('id="btn-settings-chord"');
     expect(gameplayHtml).toContain('id="btn-settings-touch-hover"');
+    expect(gameplayHtml).toContain('>Device</span>');
+    expect(gameplayHtml).not.toContain('>Mobile</span>');
     expect(gameplayHtml).not.toContain('id="btn-settings-debug-mode"');
 
+    expect(appearanceHtml).toContain('id="settings-color-presets"');
+    for (const preset of BOARD_COLOR_PRESETS) {
+      expect(appearanceHtml).toContain(`data-color-preset="${preset.id}"`);
+    }
+    expect(matchBoardColorPreset({ unrevealed: null, revealed: null })).toBe('default');
+    expect(matchBoardColorPreset({ unrevealed: '#3D4652', revealed: '#22272E' })).toBe('slate');
+    expect(matchBoardColorPreset({ unrevealed: '#123456', revealed: '#654321' })).toBeNull();
+    expect(DEFAULT_SOUND_VOLUME).toBe(0.5);
+
     expect(cameraHtml).toContain('>Camera</h2>');
-    expect(cameraHtml).toContain('id="settings-camera-opening-summary"');
-    expect(cameraHtml).toContain('id="settings-camera-win-summary"');
-    expect(cameraHtml).toContain('k=3.1 · peak 35% · 750ms');
-    expect(cameraHtml).toContain('k=4.5 · peak 65% · 1850ms');
+    expect(cameraHtml).toContain('Zoom &amp; Pan');
+    expect(cameraHtml).toContain('Solo Auto-Focus');
+    expect(cameraHtml).not.toContain('k=');
+    expect(cameraHtml).not.toContain('peak ');
+    expect(cameraHtml).not.toContain('id="settings-camera-opening-summary"');
+    expect(cameraHtml).not.toContain('id="settings-camera-win-summary"');
     expect(cameraHtml).not.toContain('id="btn-settings-debug-mode"');
     expect(cameraHtml).not.toContain('id="settings-debug-panel"');
 

@@ -278,9 +278,29 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(hostHtml).toContain('Changing settings resets opponent ready status.');
     expect(hostHtml).toMatch(/data-room-preset="intermediate" aria-pressed="true"/);
 
-    // Host row shows exactly ONE Host badge and Online on the right
+    // Host row shows dedicated amber Host badge (no duplicate left pill or green Online); unready guest shows Not Ready
     expect((hostHtml.match(/>Host</g) ?? [])).toHaveLength(1);
-    expect(hostHtml).toContain('>Online</span>');
+    expect(hostHtml).toContain('class="room-status-tag is-host">Host</span>');
+    expect(hostHtml).toContain('class="room-status-tag is-not-ready">Not Ready</span>');
+    expect(hostHtml).not.toContain('>Online</span>');
+
+    const readyRoom = makeRoom({
+      members: [
+        makeRoom().members[0]!,
+        { ...makeRoom().members[1]!, ready: true },
+      ],
+    });
+    const readyHtml = roomView.render(makeSnapshot('u_host', readyRoom));
+    expect(readyHtml).toContain('class="room-status-tag is-ready">Ready</span>');
+
+    const offlineRoom = makeRoom({
+      members: [
+        makeRoom().members[0]!,
+        { ...makeRoom().members[1]!, connected: false },
+      ],
+    });
+    const offlineHtml = roomView.render(makeSnapshot('u_host', offlineRoom));
+    expect(offlineHtml).toContain('class="room-status-tag is-offline">Offline</span>');
 
     // Selecting Custom reveals compact 3-col inputs with Apply Custom Board disabled until dirty and error hidden
     roomView.setCustomModeOpen(true);

@@ -242,6 +242,24 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
       expect(renderer.isCameraInputLocked()).toBe(false);
       renderer.setZoom(2.5, { center: true });
       expect(renderer.getZoom()).toBe(2.5);
+
+      // Mine-hit shake transforms the outer board frame wrapper and clears on destroy/disabled.
+      const animCtrl = (renderer as unknown as { anim: { syncBoard: (k: string, c: string[], t: number, w: number) => void } }).anim;
+      animCtrl.syncBoard('shake-test', new Array(16).fill('hidden'), 1000, 4);
+      const hitCells = new Array(16).fill('hidden');
+      hitCells[0] = 'mine_hit';
+      renderer.render({
+        boardKey: 'shake-test',
+        width: 4,
+        height: 4,
+        cells: hitCells,
+        values: new Int8Array(16).fill(-1),
+        nowMs: 1020,
+      });
+      expect(vp.style.transform).toContain('translate3d(');
+      renderer.setAnimationsEnabled(false);
+      expect(vp.style.transform).toBe('');
+
       renderer.destroy();
     } finally {
       globalThis.window = origWindow;

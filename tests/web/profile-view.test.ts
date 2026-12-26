@@ -210,6 +210,14 @@ describe('ProfileViewController & Elo chart', () => {
     (ctrl as unknown as { matchesRes: ProfileMatchesResponse }).matchesRes = makeMatches();
     const htmlBoth = ctrl.render(makeSnap());
 
+    // Entrance animation is owned strictly by main.ts view transitions (no duplicate view-enter on Profile root).
+    expect(htmlBoth).toContain('class="profile-page stack" id="profile-root"');
+    expect(htmlBoth).not.toContain('profile-page stack view-enter');
+    expect(htmlBoth).toContain('id="profile-stats-cards"');
+    expect(htmlBoth).toContain('id="profile-chart-slot"');
+    expect(htmlBoth).toContain('id="profile-history-slot"');
+    expect(ctrl.getRenderKey(makeSnap())).toContain('loaded:AlicePro:');
+
     // Own profile hides redundant back button and shows clickable status badge linking to Settings > Account
     expect(htmlBoth).not.toContain('id="btn-profile-back"');
     expect(htmlBoth).toContain('id="btn-profile-visibility-link"');

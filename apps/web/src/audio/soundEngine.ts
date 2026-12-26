@@ -8,7 +8,7 @@ import type {
 } from './types';
 
 export const DEFAULT_SOUND_PRESET: SoundPresetId = 'mat_tok';
-export const DEFAULT_SOUND_VOLUME = 0.55;
+export const DEFAULT_SOUND_VOLUME = 0.5;
 export const EVENT_COOLDOWN_MS = 35;
 export const SFX_OUTPUT_BOOST = 3.0;
 

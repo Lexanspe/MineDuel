@@ -9,7 +9,7 @@ import type {
 
 export const DEFAULT_USER_SETTINGS: UserSettings = Object.freeze({
   soundPreset: 'mat_tok',
-  soundVolume: 0.55,
+  soundVolume: 0.5,
   enableAnimations: true,
   leftClickChord: true,
   isProfilePublic: true,

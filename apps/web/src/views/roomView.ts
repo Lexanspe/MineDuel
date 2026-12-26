@@ -134,28 +134,25 @@ export class RoomViewController {
             </div>
           `;
         }
-        const statusCls = m.isHost
-          ? m.connected
-            ? 'is-online'
-            : 'is-offline'
-          : m.ready
-            ? 'is-ready'
-            : m.connected
-              ? 'is-online'
-              : 'is-offline';
-        const statusLabel = m.isHost
-          ? m.connected
-            ? 'Online'
-            : 'Offline'
-          : m.ready
-            ? 'Ready'
-            : m.connected
-              ? 'Online'
-              : 'Offline';
+        const statusCls = !m.connected
+          ? 'is-offline'
+          : m.isHost
+            ? 'is-host'
+            : m.ready
+              ? 'is-ready'
+              : 'is-not-ready';
+        const statusLabel = !m.connected
+          ? 'Offline'
+          : m.isHost
+            ? 'Host'
+            : m.ready
+              ? 'Ready'
+              : 'Not Ready';
+        const showLeftHostBadge = m.isHost && !m.connected;
         return `
           <div class="room-player-row">
             <div class="room-player-meta">
-              <strong class="room-player-name">${escapeHtml(m.username)}</strong>${m.isGuest ? '<span class="room-player-guest">(Guest)</span>' : ''}${m.isHost ? '<span class="room-host-badge">Host</span>' : ''}
+              <strong class="room-player-name">${escapeHtml(m.username)}</strong>${m.isGuest ? '<span class="room-player-guest">(Guest)</span>' : ''}${showLeftHostBadge ? '<span class="room-host-badge">Host</span>' : ''}
             </div>
             <span class="room-status-tag ${statusCls}">${statusLabel}</span>
           </div>

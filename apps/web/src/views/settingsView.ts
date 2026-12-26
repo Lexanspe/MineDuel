@@ -9,6 +9,7 @@ import {
 } from '../canvas/boardAnimations';
 import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
 import {
+  BOARD_COLOR_PRESETS,
   DEFAULT_BOARD_COLORS,
   DEFAULT_DEBUG_MODE,
   DEFAULT_NUMBER_COLOR_MODE,
@@ -22,6 +23,7 @@ import {
   SOLO_WIN_CURVE_MIN_AGGRESSIVENESS,
   SOLO_WIN_CURVE_MIN_PEAK_PCT,
   getDefaultBoardColors,
+  matchBoardColorPreset,
   normalizeHexColor,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
@@ -151,19 +153,6 @@ function curvesEqual(a: SoloAnimationCurveConfig, b: SoloAnimationCurveConfig): 
     a.peakPositionPct === b.peakPositionPct &&
     a.durationMs === b.durationMs
   );
-}
-
-function formatCameraCurveReadout(curve: SoloAnimationCurveConfig): string {
-  const k = Math.max(1, Math.min(8, Math.round(curve.aggressiveness * 10) / 10));
-  const peakPct = Math.max(0, Math.min(100, Math.round(curve.peakPositionPct)));
-  const durMs = Math.max(250, Math.min(3000, Math.round(curve.durationMs / 10) * 10));
-  return `k=${k.toFixed(1)} · peak ${peakPct}% · ${durMs}ms`;
-}
-
-function getCameraDebugHint(debugModeOn: boolean): string {
-  return debugModeOn
-    ? 'Curve tuning tools are available in the Debug section below.'
-    : 'Enable Debug Mode below to tune Solo camera curves.';
 }
 
 /**
@@ -510,6 +499,14 @@ export class SettingsViewController {
 
             <div class="settings-group settings-divider-top">
               <div class="settings-group-label">Board Colors</div>
+              <div class="settings-color-presets" id="settings-color-presets" role="group" aria-label="Color presets">
+                ${BOARD_COLOR_PRESETS.map((preset) => {
+                  const pUnrev = preset.unrevealed ?? defaultColors.unrevealed;
+                  const pRev = preset.revealed ?? defaultColors.revealed;
+                  const isActive = matchBoardColorPreset(boardColors) === preset.id;
+                  return `<button type="button" class="color-preset-btn${isActive ? ' is-active' : ''}" data-color-preset="${preset.id}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="color-preset-chip" aria-hidden="true"><span data-chip-half="unrevealed" style="background-color:${escapeHtml(pUnrev)}"></span><span data-chip-half="revealed" style="background-color:${escapeHtml(pRev)}"></span></span><span>${escapeHtml(preset.label)}</span></button>`;
+                }).join('')}
+              </div>
               <div class="settings-colors-layout">
                 <div class="settings-preview-box">
                   <canvas id="settings-board-preview" width="144" height="144" aria-label="Live 4x4 board preview"></canvas>
@@ -611,7 +608,7 @@ export class SettingsViewController {
 
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Touch Hover Highlight <span class="settings-inline-tag">Mobile</span></div>
+                  <div class="settings-toggle-title">Touch Hover Highlight <span class="settings-inline-tag">Device</span></div>
                   <div class="muted settings-toggle-desc">Highlight pressed cells and chord neighbors on touch screens (cancels while panning).</div>
                 </div>
                 ${renderSwitchButton('btn-settings-touch-hover', touchHoverOn, 'Touch Hover Highlight')}
@@ -636,21 +633,11 @@ export class SettingsViewController {
 
               <div class="settings-info-row">
                 <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Solo Opening Focus <span class="settings-inline-tag${isDefaultOpeningCurve ? '' : ' is-synced'}" id="settings-camera-opening-badge">${isDefaultOpeningCurve ? 'Default' : 'Custom'}</span></div>
-                  <div class="muted settings-toggle-desc">Auto-zooms toward your first reveal (~6×10 mobile, ~30×15 desktop).</div>
+                  <div class="settings-toggle-title">Solo Auto-Focus</div>
+                  <div class="muted settings-toggle-desc">Smoothly frames your first reveal in Solo (~6×10 mobile, ~30×15 desktop) and zooms back out on completion.</div>
                 </div>
-                <span class="mono muted settings-info-value" id="settings-camera-opening-summary">${escapeHtml(formatCameraCurveReadout(soloOpeningCurve))}</span>
-              </div>
-
-              <div class="settings-info-row">
-                <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">Solo Endgame / Win Settle <span class="settings-inline-tag${isDefaultWinCurve ? '' : ' is-synced'}" id="settings-camera-win-badge">${isDefaultWinCurve ? 'Default' : 'Custom'}</span></div>
-                  <div class="muted settings-toggle-desc">Smoothly returns to centered full-board view when clearing Solo.</div>
-                </div>
-                <span class="mono muted settings-info-value" id="settings-camera-win-summary">${escapeHtml(formatCameraCurveReadout(soloWinCurve))}</span>
               </div>
             </div>
-            <p class="muted settings-helper" id="settings-camera-debug-hint">${escapeHtml(getCameraDebugHint(debugModeOn))}</p>
           </section>
 
           <section class="play-card settings-section settings-debug-card" id="settings-section-debug" data-settings-section="debug">
@@ -971,6 +958,20 @@ export class SettingsViewController {
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
 
+    const activePresetId = matchBoardColorPreset(boardColors);
+    root.querySelectorAll<HTMLButtonElement>('[data-color-preset]').forEach((btn) => {
+      const id = btn.dataset.colorPreset;
+      const active = id === activePresetId;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (id === 'default') {
+        const unrevHalf = btn.querySelector('[data-chip-half="unrevealed"]') as HTMLElement | null;
+        if (unrevHalf) unrevHalf.style.backgroundColor = defaultColors.unrevealed;
+        const revHalf = btn.querySelector('[data-chip-half="revealed"]') as HTMLElement | null;
+        if (revHalf) revHalf.style.backgroundColor = defaultColors.revealed;
+      }
+    });
+
     const unrevInput = root.querySelector('#settings-color-unrevealed') as HTMLInputElement | null;
     if (unrevInput && (customUnrevealed === null || typeof document === 'undefined' || document.activeElement !== unrevInput)) {
       unrevInput.value = effectiveUnrevealed;
@@ -1031,8 +1032,6 @@ export class SettingsViewController {
     }
     const debugPanel = root.querySelector('#settings-debug-panel') as HTMLElement | null;
     if (debugPanel) debugPanel.hidden = !debugModeOn;
-    const cameraDebugHint = root.querySelector('#settings-camera-debug-hint');
-    if (cameraDebugHint) cameraDebugHint.textContent = getCameraDebugHint(debugModeOn);
     const resetAllBtn = root.querySelector('#btn-settings-reset-debug-all') as HTMLButtonElement | null;
     if (resetAllBtn) resetAllBtn.disabled = isAllDefaultCurves;
 
@@ -1057,13 +1056,6 @@ export class SettingsViewController {
       if (durVal) durVal.textContent = `${curve.durationMs}ms`;
       const summaryEl = root.querySelector(`#settings-debug-${prefix}-curve-summary`);
       if (summaryEl) summaryEl.textContent = formatSoloCurveSummary(curve);
-      const cameraSummaryEl = root.querySelector(`#settings-camera-${prefix}-summary`);
-      if (cameraSummaryEl) cameraSummaryEl.textContent = formatCameraCurveReadout(curve);
-      const cameraBadgeEl = root.querySelector(`#settings-camera-${prefix}-badge`);
-      if (cameraBadgeEl) {
-        cameraBadgeEl.textContent = isDefault ? 'Default' : 'Custom';
-        cameraBadgeEl.classList.toggle('is-synced', !isDefault);
-      }
       const svgSlot = root.querySelector(`#debug-${prefix}-curve-svg`);
       if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(curve);
       const resetBtn = root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`) as HTMLButtonElement | null;
@@ -1126,6 +1118,17 @@ export class SettingsViewController {
         const next = btn.dataset.settingsNumberColor as NumberColorMode | undefined;
         if (next !== 'colored' && next !== 'monochrome') return;
         this.opts.onChangeNumberColorMode?.(next);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-color-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = BOARD_COLOR_PRESETS.find((p) => p.id === btn.dataset.colorPreset);
+        if (!preset) return;
+        this.opts.onChangeBoardColors?.({
+          unrevealed: preset.unrevealed,
+          revealed: preset.revealed,
+        });
       });
     });
 
@@ -1232,13 +1235,6 @@ export class SettingsViewController {
         const summaryEl = root.querySelector(`#settings-debug-${prefix}-curve-summary`);
         if (summaryEl) summaryEl.textContent = formatSoloCurveSummary(next);
         const isDefault = curvesEqual(next, defaults);
-        const cameraSummaryEl = root.querySelector(`#settings-camera-${prefix}-summary`);
-        if (cameraSummaryEl) cameraSummaryEl.textContent = formatCameraCurveReadout(next);
-        const cameraBadgeEl = root.querySelector(`#settings-camera-${prefix}-badge`);
-        if (cameraBadgeEl) {
-          cameraBadgeEl.textContent = isDefault ? 'Default' : 'Custom';
-          cameraBadgeEl.classList.toggle('is-synced', !isDefault);
-        }
         const svgSlot = root.querySelector(`#debug-${prefix}-curve-svg`);
         if (svgSlot) svgSlot.innerHTML = renderDebugCurveSvg(next);
         const resetBtn = root.querySelector(`#btn-settings-reset-solo-${prefix}-curve`) as HTMLButtonElement | null;

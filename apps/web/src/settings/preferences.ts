@@ -58,6 +58,33 @@ export const DEFAULT_BOARD_COLORS: BoardColors = {
   revealed: null,
 };
 
+export interface BoardColorPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly unrevealed: string | null;
+  readonly revealed: string | null;
+}
+
+export const BOARD_COLOR_PRESETS: readonly BoardColorPreset[] = Object.freeze([
+  Object.freeze({ id: 'default', label: 'Default', unrevealed: null, revealed: null }),
+  Object.freeze({ id: 'slate', label: 'Slate', unrevealed: '#3d4652', revealed: '#22272e' }),
+  Object.freeze({ id: 'forest', label: 'Forest', unrevealed: '#38463a', revealed: '#202821' }),
+  Object.freeze({ id: 'sandstone', label: 'Sandstone', unrevealed: '#5a5247', revealed: '#2b2722' }),
+  Object.freeze({ id: 'midnight', label: 'Midnight', unrevealed: '#2f374a', revealed: '#1b202b' }),
+  Object.freeze({ id: 'parchment', label: 'Parchment', unrevealed: '#c9c1b2', revealed: '#e8e2d5' }),
+]);
+
+export function matchBoardColorPreset(colors: BoardColors): string | null {
+  const unrev = normalizeHexColor(colors.unrevealed);
+  const rev = normalizeHexColor(colors.revealed);
+  for (const preset of BOARD_COLOR_PRESETS) {
+    if (preset.unrevealed === unrev && preset.revealed === rev) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
 export const CLASSIC_DEFAULT_UNREVEALED_COLOR = '#363430';
 export const CLASSIC_DEFAULT_REVEALED_COLOR = '#22211e';
 export const CLEAN_DEFAULT_UNREVEALED_COLOR = '#35332f';

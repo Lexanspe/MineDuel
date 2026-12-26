@@ -87,7 +87,9 @@ export class ProfileViewController {
     const reqVersion = ++this.profileReqVersion;
     this.loadingProfile = true;
     this.error = '';
-    this.onRerender();
+    if (!this.profile) {
+      this.onRerender();
+    }
     try {
       const data = await this.client.fetchProfile(this.targetUsername, this.scope);
       if (reqVersion !== this.profileReqVersion) return;
@@ -108,7 +110,9 @@ export class ProfileViewController {
     if (!this.targetUsername) return;
     const reqVersion = ++this.matchesReqVersion;
     this.loadingMatches = true;
-    this.onRerender();
+    if (!this.matchesRes) {
+      this.onRerender();
+    }
     try {
       const data = await this.client.fetchProfileMatches(this.targetUsername, {
         queue: this.queueFilter,
@@ -201,44 +205,45 @@ export class ProfileViewController {
     `;
   }
 
-  private renderMatchesSection(_p: ProfileResponse): string {
+  private renderMatchesBody(): string {
     const matchesData = this.matchesRes;
-    const totalCount = matchesData?.total ?? 0;
-
-    let bodyHtml: string;
     if (this.loadingMatches && !matchesData) {
-      bodyHtml = `<div class="muted profile-history-empty">Loading match history...</div>`;
-    } else if (!matchesData || matchesData.matches.length === 0) {
-      bodyHtml = `<div class="muted profile-history-empty">No matches match the selected filters.</div>`;
-    } else {
-      const rows: UnifiedMatchRow[] = matchesData.matches.map((m) => ({
-        outcome: m.outcome,
-        selfScore: m.selfScore,
-        opponentScore: m.opponentScore,
-        opponentUsername: m.opponent.username,
-        opponentIsGuest: m.opponent.isGuest,
-        mode: m.mode,
-        isRanked: m.isRanked,
-        bestOf: m.bestOf,
-        boardConfig: m.boardConfig,
-        clearTimeMs: m.clearTimeMs,
-        eloDelta: m.eloDelta,
-        replayIds: (m.replayIds && m.replayIds.length > 0
-          ? m.replayIds
-          : m.replayId
-            ? [m.replayId]
-            : []
-        ).filter(Boolean),
-      }));
-      bodyHtml = renderMatchHistoryList(rows, { showEloColumn: true });
+      return `<div class="muted profile-history-empty">Loading match history...</div>`;
     }
+    if (!matchesData || matchesData.matches.length === 0) {
+      return `<div class="muted profile-history-empty">No matches match the selected filters.</div>`;
+    }
+    const rows: UnifiedMatchRow[] = matchesData.matches.map((m) => ({
+      outcome: m.outcome,
+      selfScore: m.selfScore,
+      opponentScore: m.opponentScore,
+      opponentUsername: m.opponent.username,
+      opponentIsGuest: m.opponent.isGuest,
+      mode: m.mode,
+      isRanked: m.isRanked,
+      bestOf: m.bestOf,
+      boardConfig: m.boardConfig,
+      clearTimeMs: m.clearTimeMs,
+      eloDelta: m.eloDelta,
+      replayIds: (m.replayIds && m.replayIds.length > 0
+        ? m.replayIds
+        : m.replayId
+          ? [m.replayId]
+          : []
+      ).filter(Boolean),
+    }));
+    return renderMatchHistoryList(rows, { showEloColumn: true });
+  }
+
+  private renderMatchesSection(_p: ProfileResponse): string {
+    const totalCount = this.matchesRes?.total ?? 0;
 
     return `
       <section class="play-card profile-history-card" aria-labelledby="profile-history-heading">
         <div class="profile-history-head">
           <div class="play-card-head">
             <h2 class="play-card-title" id="profile-history-heading">Match History</h2>
-            <span class="mono muted profile-history-count">${totalCount} ${totalCount === 1 ? 'match' : 'matches'}</span>
+            <span class="mono muted profile-history-count" id="profile-history-count">${totalCount} ${totalCount === 1 ? 'match' : 'matches'}</span>
           </div>
           <div class="profile-history-filters">
             <div class="profile-filter-chips" role="group" aria-label="Filter by queue type">
@@ -253,17 +258,27 @@ export class ProfileViewController {
             </div>
           </div>
         </div>
-        ${bodyHtml}
+        <div id="profile-history-slot">${this.renderMatchesBody()}</div>
       </section>
     `;
   }
 
+  getRenderKey(snap: ClientSnapshot): string {
+    if (this.isGuestPrompt) return 'guest';
+    if (this.loadingProfile && !this.profile) return 'loading';
+    if (this.error || !this.profile) return `error:${this.error}`;
+    const p = this.profile;
+    if (p.isPrivateRestricted || !p.stats) return `private:${p.username}:${p.isOwner}:${p.isOnline}`;
+    const showLogout = Boolean(p.isOwner && snap.user && !snap.user.isGuest && this.onLogout);
+    return `loaded:${p.username}:${p.isOwner}:${p.isProfilePublic}:${p.isOnline}:${showLogout}`;
+  }
+
   render(snap: ClientSnapshot): string {
-    const enterCls = this.isAnimationsEnabled() ? ' view-enter' : '';
+    void this.isAnimationsEnabled;
 
     if (this.isGuestPrompt) {
       return `
-        <div class="profile-page stack${enterCls}">
+        <div class="profile-page stack">
           <div class="play-card profile-empty-card">
             <h2 class="play-card-title">Player Profile</h2>
             <p class="muted" style="margin:0;font-size:13px">
@@ -280,7 +295,7 @@ export class ProfileViewController {
 
     if (this.loadingProfile && !this.profile) {
       return `
-        <div class="profile-page stack${enterCls}">
+        <div class="profile-page stack">
           <div class="play-card"><span class="muted">Loading profile...</span></div>
         </div>
       `;
@@ -288,7 +303,7 @@ export class ProfileViewController {
 
     if (this.error || !this.profile) {
       return `
-        <div class="profile-page stack${enterCls}">
+        <div class="profile-page stack">
           <div class="play-card stack">
             <div class="toast-error" style="margin-bottom:0">${escapeHtml(this.error || 'Profile not found')}</div>
             <div class="row">
@@ -336,7 +351,7 @@ export class ProfileViewController {
 
     if (p.isPrivateRestricted || !p.stats) {
       return `
-        <div class="profile-page stack${enterCls}">
+        <div class="profile-page stack">
           ${identityStrip}
           <div class="play-card profile-private-card">
             <div class="play-card-title">Private Profile</div>
@@ -349,7 +364,7 @@ export class ProfileViewController {
     const chartPoints = p.eloHistory?.[this.chartMode] ?? [];
 
     return `
-      <div class="profile-page stack${enterCls}">
+      <div class="profile-page stack" id="profile-root">
         ${identityStrip}
 
         <section class="play-card" aria-label="Statistics">
@@ -361,7 +376,7 @@ export class ProfileViewController {
               <button type="button" class="tab-btn${this.scope === 'unranked' ? ' active' : ''}" data-scope="unranked">Unranked</button>
             </div>
           </div>
-          <div class="profile-stats-clean">
+          <div class="profile-stats-clean" id="profile-stats-cards">
             ${this.renderModeCard(p.stats.no_guess, 'No-Guess')}
             ${this.renderModeCard(p.stats.classic, 'Classic (50/50)')}
           </div>
@@ -375,12 +390,99 @@ export class ProfileViewController {
               <button type="button" class="tab-btn${this.chartMode === 'classic' ? ' active' : ''}" data-chart-mode="classic">Classic</button>
             </div>
           </div>
-          ${renderEloHistoryChart(chartPoints, this.chartMode)}
+          <div id="profile-chart-slot">${renderEloHistoryChart(chartPoints, this.chartMode)}</div>
         </section>
 
         ${this.renderMatchesSection(p)}
       </div>
     `;
+  }
+
+  patch(root: HTMLElement, _snap: ClientSnapshot): void {
+    const p = this.profile;
+    if (!p || p.isPrivateRestricted || !p.stats) return;
+
+    root.querySelectorAll<HTMLElement>('[data-scope]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.scope === this.scope);
+    });
+    root.querySelectorAll<HTMLElement>('[data-chart-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.chartMode === this.chartMode);
+    });
+    root.querySelectorAll<HTMLElement>('[data-filter-queue]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.filterQueue === this.queueFilter);
+    });
+    root.querySelectorAll<HTMLElement>('[data-filter-mode]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.filterMode === this.modeFilter);
+    });
+
+    const statsEl = root.querySelector('#profile-stats-cards');
+    if (statsEl) {
+      statsEl.innerHTML = `${this.renderModeCard(p.stats.no_guess, 'No-Guess')}${this.renderModeCard(p.stats.classic, 'Classic (50/50)')}`;
+    }
+
+    const chartEl = root.querySelector('#profile-chart-slot');
+    if (chartEl) {
+      const chartPoints = p.eloHistory?.[this.chartMode] ?? [];
+      chartEl.innerHTML = renderEloHistoryChart(chartPoints, this.chartMode);
+      this.bindEloTooltip(root);
+    }
+
+    const countEl = root.querySelector('#profile-history-count');
+    if (countEl) {
+      const totalCount = this.matchesRes?.total ?? 0;
+      countEl.textContent = `${totalCount} ${totalCount === 1 ? 'match' : 'matches'}`;
+    }
+
+    const historyEl = root.querySelector('#profile-history-slot');
+    if (historyEl) {
+      historyEl.innerHTML = this.renderMatchesBody();
+      this.bindHistoryLinks(historyEl as HTMLElement);
+    }
+  }
+
+  private bindHistoryLinks(container: HTMLElement): void {
+    container.querySelectorAll<HTMLElement>('[data-profile-username]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const username = btn.dataset.profileUsername;
+        if (username) this.onOpenProfile(username);
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-replay-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.replayId;
+        const idsRaw = btn.dataset.replayIds;
+        const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
+        if (id) this.onOpenReplay(id, seriesIds);
+      });
+    });
+  }
+
+  private bindEloTooltip(root: HTMLElement): void {
+    const wrap = root.querySelector('#elo-chart-wrap') as HTMLElement | null;
+    const tooltip = root.querySelector('#elo-chart-tooltip') as HTMLElement | null;
+    if (!wrap || !tooltip) return;
+    const showTip = (dot: Element) => {
+      const el = dot as HTMLElement;
+      const val = el.dataset.eloVal ?? '';
+      const delta = el.dataset.eloDelta ?? '';
+      const date = el.dataset.eloDate ?? '';
+      tooltip.textContent = `${val} Elo (${delta}) · ${date}`;
+      tooltip.classList.remove('is-hidden');
+      const wrapRect = wrap.getBoundingClientRect();
+      const dotRect = el.getBoundingClientRect();
+      const left = dotRect.left - wrapRect.left + dotRect.width / 2;
+      const top = Math.max(4, dotRect.top - wrapRect.top - 28);
+      tooltip.style.left = `${Math.max(54, Math.min(wrapRect.width - 54, left))}px`;
+      tooltip.style.top = `${top}px`;
+    };
+    const hideTip = () => tooltip.classList.add('is-hidden');
+    wrap.querySelectorAll('.elo-chart-dot').forEach((dot) => {
+      dot.addEventListener('mouseenter', () => showTip(dot));
+      dot.addEventListener('focus', () => showTip(dot));
+      dot.addEventListener('mouseleave', hideTip);
+      dot.addEventListener('blur', hideTip);
+    });
   }
 
   bind(root: HTMLElement): void {
@@ -407,7 +509,7 @@ export class ProfileViewController {
         const next = btn.dataset.chartMode as GameMode | undefined;
         if (!next || next === this.chartMode) return;
         this.chartMode = next;
-        this.onRerender();
+        this.patch(root, this.client.getSnapshot());
       });
     });
 
@@ -429,47 +531,8 @@ export class ProfileViewController {
       });
     });
 
-    root.querySelectorAll<HTMLElement>('[data-profile-username]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const username = btn.dataset.profileUsername;
-        if (username) this.onOpenProfile(username);
-      });
-    });
-
-    root.querySelectorAll<HTMLElement>('[data-replay-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.replayId;
-        const idsRaw = btn.dataset.replayIds;
-        const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
-        if (id) this.onOpenReplay(id, seriesIds);
-      });
-    });
-
-    // Hover / focus tooltip for Elo history markers.
-    const wrap = root.querySelector('#elo-chart-wrap') as HTMLElement | null;
-    const tooltip = root.querySelector('#elo-chart-tooltip') as HTMLElement | null;
-    if (wrap && tooltip) {
-      const showTip = (dot: Element) => {
-        const el = dot as HTMLElement;
-        const val = el.dataset.eloVal ?? '';
-        const delta = el.dataset.eloDelta ?? '';
-        const date = el.dataset.eloDate ?? '';
-        tooltip.textContent = `${val} Elo (${delta}) · ${date}`;
-        tooltip.classList.remove('is-hidden');
-        const wrapRect = wrap.getBoundingClientRect();
-        const dotRect = el.getBoundingClientRect();
-        const left = dotRect.left - wrapRect.left + dotRect.width / 2;
-        const top = Math.max(4, dotRect.top - wrapRect.top - 28);
-        tooltip.style.left = `${Math.max(54, Math.min(wrapRect.width - 54, left))}px`;
-        tooltip.style.top = `${top}px`;
-      };
-      const hideTip = () => tooltip.classList.add('is-hidden');
-      wrap.querySelectorAll('.elo-chart-dot').forEach((dot) => {
-        dot.addEventListener('mouseenter', () => showTip(dot));
-        dot.addEventListener('focus', () => showTip(dot));
-        dot.addEventListener('mouseleave', hideTip);
-        dot.addEventListener('blur', hideTip);
-      });
-    }
+    const historyEl = (root.querySelector('#profile-history-slot') as HTMLElement | null) ?? root;
+    this.bindHistoryLinks(historyEl);
+    this.bindEloTooltip(root);
   }
 }

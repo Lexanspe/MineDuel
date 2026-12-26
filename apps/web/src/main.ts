@@ -103,6 +103,7 @@ let initialReplayId: string | null =
 let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | null = null;
 let lastMatchId: string | null = null;
 let lastSoloMountKey = '';
+let lastProfileRenderKey = '';
 let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'play';
 let currentNavTab: PrimaryTab | null = activeTab;
 router.init(initialRoute);
@@ -452,6 +453,12 @@ const render = (): void => {
   }
 
   if (activeView === 'profile') {
+    const profileKey = profileView.getRenderKey(snap);
+    if (!viewChanged && profileKey === lastProfileRenderKey && mainSlot.querySelector('#profile-root')) {
+      profileView.patch(mainSlot, snap);
+      return;
+    }
+    lastProfileRenderKey = profileKey;
     mainSlot.innerHTML = profileView.render(snap);
     profileView.bind(mainSlot);
     if (viewChanged) triggerMainEnter();

@@ -274,7 +274,10 @@ export class FeedbackModalController {
         const countEl = root.querySelector('#feedback-char-count');
         if (countEl) countEl.textContent = `0 / ${MAX_FEEDBACK_LENGTH}`;
         const textarea = root.querySelector('#feedback-message-input') as HTMLTextAreaElement | null;
-        if (textarea) textarea.value = '';
+        if (textarea) {
+          textarea.value = '';
+          this.autoSizeTextarea(textarea);
+        }
         this.patchStatus(root);
       }
     } catch {
@@ -283,6 +286,16 @@ export class FeedbackModalController {
       this.statusTone = 'error';
       if (this.isOpen) this.patchStatus(root);
     }
+  }
+
+  private autoSizeTextarea(textarea: HTMLTextAreaElement): void {
+    if (!textarea.style) return;
+    textarea.style.height = 'auto';
+    const rawHeight = Number(textarea.scrollHeight) || 0;
+    if (rawHeight <= 0) return;
+    const clamped = Math.max(88, Math.min(220, rawHeight));
+    textarea.style.height = `${clamped}px`;
+    textarea.style.overflowY = rawHeight > 220 ? 'auto' : 'hidden';
   }
 
   bind(root: HTMLElement): void {
@@ -298,16 +311,20 @@ export class FeedbackModalController {
       if (!this.submitting) this.close();
     });
     const textarea = root.querySelector('#feedback-message-input') as HTMLTextAreaElement | null;
-    textarea?.addEventListener('input', () => {
-      this.draft = textarea.value.slice(0, MAX_FEEDBACK_LENGTH);
-      const countEl = root.querySelector('#feedback-char-count');
-      if (countEl) countEl.textContent = `${this.draft.length} / ${MAX_FEEDBACK_LENGTH}`;
-      if (this.statusTone === 'error') {
-        this.statusText = '';
-        this.statusTone = 'neutral';
-        this.patchStatus(root);
-      }
-    });
+    if (textarea) {
+      this.autoSizeTextarea(textarea);
+      textarea.addEventListener('input', () => {
+        this.draft = textarea.value.slice(0, MAX_FEEDBACK_LENGTH);
+        this.autoSizeTextarea(textarea);
+        const countEl = root.querySelector('#feedback-char-count');
+        if (countEl) countEl.textContent = `${this.draft.length} / ${MAX_FEEDBACK_LENGTH}`;
+        if (this.statusTone === 'error') {
+          this.statusText = '';
+          this.statusTone = 'neutral';
+          this.patchStatus(root);
+        }
+      });
+    }
     root.querySelector('#btn-feedback-submit')?.addEventListener('click', () => {
       void this.submit(root);
     });

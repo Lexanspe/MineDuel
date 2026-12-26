@@ -364,6 +364,8 @@ export class BoardRenderer {
   private wheelRenderTimer: ReturnType<typeof setTimeout> | null = null;
   private cameraAnimRafId: number | null = null;
   private cameraInputLocked = false;
+  private shakeTargetEl: HTMLElement | null = null;
+  private shakeApplied = false;
   private middlePanning = false;
   private middlePanLastX = 0;
   private middlePanLastY = 0;
@@ -388,6 +390,11 @@ export class BoardRenderer {
     this.desktopCameraControls = this.interactive && Boolean(options.desktopCameraControls);
     this.panOnLeftDrag = this.desktopCameraControls && Boolean(options.panOnLeftDrag);
     this.viewportEl = this.interactive ? (canvas.parentElement ?? canvas) : canvas;
+    this.shakeTargetEl = this.interactive
+      ? ((typeof this.viewportEl.closest === 'function'
+          ? (this.viewportEl.closest('.board-stage-frame') as HTMLElement | null)
+          : null) ?? this.viewportEl)
+      : null;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
@@ -463,6 +470,16 @@ export class BoardRenderer {
 
   setAnimationsEnabled(enabled: boolean): void {
     this.anim.setEnabled(enabled);
+    if (!enabled) {
+      this.clearShakeTransform();
+    }
+  }
+
+  private clearShakeTransform(): void {
+    if (this.shakeApplied && this.shakeTargetEl) {
+      this.shakeTargetEl.style.transform = '';
+      this.shakeApplied = false;
+    }
   }
 
   resetAnimations(): void {
@@ -1008,6 +1025,7 @@ export class BoardRenderer {
     this.clearWheelRenderTimer();
     this.cancelCameraAnimation();
     this.stopMiddlePan();
+    this.clearShakeTransform();
     this.cameraInputLocked = false;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -1588,10 +1606,14 @@ export class BoardRenderer {
     ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    // Apply damped micro screen-shake without shifting layout or input hit-testing.
-    if (effect.shakeX !== 0 || effect.shakeY !== 0) {
-      ctx.save();
-      ctx.translate(effect.shakeX, effect.shakeY);
+    // Apply damped micro screen-shake to the outer board frame so the border shakes with the grid.
+    if (this.shakeTargetEl) {
+      if (effect.shakeX !== 0 || effect.shakeY !== 0) {
+        this.shakeTargetEl.style.transform = `translate3d(${effect.shakeX.toFixed(2)}px, ${effect.shakeY.toFixed(2)}px, 0)`;
+        this.shakeApplied = true;
+      } else {
+        this.clearShakeTransform();
+      }
     }
 
     const mineSet = data.minesOverlay ? new Set(data.minesOverlay) : null;
@@ -1865,10 +1887,6 @@ export class BoardRenderer {
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1);
       }
-    }
-
-    if (effect.shakeX !== 0 || effect.shakeY !== 0) {
-      ctx.restore();
     }
 
     // Crisp geometric shockwave expanding from a detonated mine cell (no blurry gradients).
