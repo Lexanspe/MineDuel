@@ -39,7 +39,11 @@ export const CUSTOM_BOARD_LIMITS = Object.freeze({
   minHeight: 5,
   maxHeight: 30,
   minMines: 1,
+  minMineDensity: 0.05,
+  maxMineDensityNoGuess: 0.28,
+  maxMineDensityClassic: 0.6,
   reservedStartSafeCells: 9,
+  minExtraSafeCells: 2,
 });
 
 export const BOARD_PRESETS = Object.freeze([

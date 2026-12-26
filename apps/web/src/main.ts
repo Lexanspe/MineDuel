@@ -584,14 +584,18 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
 
   const isLeaveMatch = confirmModal === 'leave_match';
   const isBo1 = (snap.match?.bestOf ?? 1) === 1;
-  const title = isLeaveMatch ? 'Leave Active Match?' : 'Cancel Matchmaking Queue?';
+  const title = isLeaveMatch
+    ? isBo1
+      ? 'Forfeit Match?'
+      : 'Forfeit Series?'
+    : 'Cancel Matchmaking Queue?';
   const body = isLeaveMatch
     ? isBo1
-      ? 'Leaving now will forfeit this match and return you to the lobby.'
-      : 'Leaving now will forfeit the current round and exit this match view. The series continues running on the server.'
+      ? 'Forfeiting will award the match win to your opponent and return you to the lobby.'
+      : `Forfeiting will forfeit the entire Bo${snap.match!.bestOf} series, award the match win to your opponent, and return you to the lobby.`
     : `You are currently searching for ${snap.queueRanked === false ? 'an Unranked' : 'a Ranked'} ${escapeHtml(modeLabel(snap.queueMode!))} match. Cancel matchmaking or keep searching?`;
-  const cancelLabel = isLeaveMatch ? 'Stay in Match' : 'Keep Searching';
-  const acceptLabel = isLeaveMatch ? 'Forfeit & Leave' : 'Cancel Queue';
+  const cancelLabel = isLeaveMatch ? 'Keep Playing' : 'Keep Searching';
+  const acceptLabel = isLeaveMatch ? (isBo1 ? 'Forfeit Match' : 'Forfeit Series') : 'Cancel Queue';
 
   modalSlot.innerHTML = `
     <div class="modal-backdrop" id="confirm-modal-backdrop">

@@ -2132,8 +2132,8 @@ select {
 }
 
 .board-outcome-banner.tone-win {
-  border-bottom-color: var(--win-border);
-  background: rgba(39, 53, 34, 0.96);
+  border-bottom: 2px solid var(--win-border);
+  background: rgba(41, 61, 34, 0.98);
 }
 
 .board-outcome-banner.tone-loss {
@@ -4501,6 +4501,36 @@ select {
   background: var(--accent-subtle);
 }
 
+.clean-forfeit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  border: 1px solid rgba(202, 52, 49, 0.55);
+  background: var(--danger-subtle);
+  color: var(--loss-text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .clean-forfeit-btn:hover {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff5f5;
+  }
+}
+
+.clean-forfeit-btn:focus-visible,
 .clean-icon-btn:focus-visible,
 .clean-opp-btn:focus-visible {
   outline: 1px solid var(--accent);

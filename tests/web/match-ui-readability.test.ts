@@ -374,6 +374,28 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(unrankedHtml).not.toContain('(1216)');
     expect(unrankedHtml).not.toContain('(1184)');
     expect(unrankedHtml).not.toContain('16×16 / 40');
+
+    // Active match header shows explicit Forfeit button; ended match reverts to Exit chevron.
+    expect(unrankedHtml).toContain('class="clean-forfeit-btn" id="btn-match-clean-exit"');
+    expect(unrankedHtml).toContain('>Forfeit</span>');
+    expect(html).toContain('class="clean-icon-btn" id="btn-match-clean-exit" aria-label="Exit match"');
+
+    // Opponent mine hit suppresses automatic mine flash / Show Mines default for the winner.
+    const oppHitWinCtrl = new MatchViewController(fakeClient, () => {}, () => {}, () => true);
+    const oppHitWinMatch = makeMatch({
+      phase: 'ENDED',
+      status: 'WON',
+      lastRoundEnded: makeRoundEnded('u1', 'OPPONENT_HIT_MINE', true),
+    });
+    const shouldShow = (
+      oppHitWinCtrl as unknown as {
+        shouldShowMinesOverlay: (m: ActiveMatchView, myId: string) => boolean;
+      }
+    ).shouldShowMinesOverlay(oppHitWinMatch, 'u1');
+    expect(shouldShow).toBe(false);
+    const oppHitBannerHtml = oppHitWinCtrl.render(makeSnap(oppHitWinMatch));
+    expect(oppHitBannerHtml).toContain('class="board-outcome-banner is-visible tone-win"');
+    expect(oppHitBannerHtml).toContain('Opponent hit a mine');
   });
 
   it('computes non-destructive Settings back labels for active match, summary, room, and lobby', () => {

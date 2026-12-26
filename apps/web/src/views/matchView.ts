@@ -33,6 +33,8 @@ import {
 
 const CLEAN_ICON_BACK =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+const CLEAN_ICON_FORFEIT =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.5 4.5L16 13H5"/></svg>';
 const CLEAN_ICON_MINE_SM =
   '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
 const CLEAN_ICON_THEME =
@@ -264,6 +266,7 @@ export class MatchViewController {
   private rafId: number | null = null;
   private leftClickChord = loadLeftClickChord();
   private showMinesAfterRound = true;
+  private userToggledShowMinesRoundKey: string | null = null;
   private inputMode: BoardInputMode = loadInputMode();
   private boardZoom = 1;
   private mobileDetailsOpen = false;
@@ -356,6 +359,46 @@ export class MatchViewController {
 
   setLeftClickChord(enabled: boolean): void {
     this.leftClickChord = enabled;
+  }
+
+  private isMatchActive(m: ActiveMatchView): boolean {
+    return m.matchEnded === null && m.phase !== 'ENDED';
+  }
+
+  private shouldShowMinesOverlay(m: ActiveMatchView, myId: string): boolean {
+    const isCleared =
+      m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells);
+    if (isCleared) return false;
+    const roundKey = `${m.matchId}:${m.roundNumber}`;
+    if (this.userToggledShowMinesRoundKey === roundKey) {
+      return this.showMinesAfterRound;
+    }
+    const r = m.lastRoundEnded;
+    if (
+      r &&
+      r.roundNumber === m.roundNumber &&
+      r.winnerUserId === myId &&
+      (r.reason === 'OPPONENT_HIT_MINE' || r.reason === 'FORFEIT')
+    ) {
+      return false;
+    }
+    return this.showMinesAfterRound;
+  }
+
+  private syncCleanExitButton(root: HTMLElement, m: ActiveMatchView): void {
+    const btn = root.querySelector('#btn-match-clean-exit');
+    if (!btn) return;
+    if (this.isMatchActive(m)) {
+      btn.className = 'clean-forfeit-btn';
+      btn.setAttribute('aria-label', 'Forfeit match');
+      btn.setAttribute('title', 'Forfeit match');
+      btn.innerHTML = `${CLEAN_ICON_FORFEIT}<span>Forfeit</span>`;
+    } else {
+      btn.className = 'clean-icon-btn';
+      btn.setAttribute('aria-label', 'Exit match');
+      btn.setAttribute('title', 'Return to lobby');
+      btn.innerHTML = CLEAN_ICON_BACK;
+    }
   }
 
   private resetAudioBaseline(m: ActiveMatchView): void {
@@ -501,6 +544,7 @@ export class MatchViewController {
     this.lastMistakeCount = 0;
     this.lastResultKey = '';
     this.lastEloKey = '';
+    this.userToggledShowMinesRoundKey = null;
     this.finishedRoundKey = null;
     this.animatedResultReplayId = null;
     this.animatedEloMatchId = null;
@@ -532,12 +576,13 @@ export class MatchViewController {
         onFlag: (x, y) => {
           this.sound?.unlock();
           const m = this.client.getSnapshot().match;
-          if (m && m.phase === 'ACTIVE' && m.status === 'PLAYING') {
-            const idx = y * m.boardConfig.width + x;
-            const cell = m.cells[idx];
-            if (cell === 'hidden') this.sound?.play('flag');
-            else if (cell === 'flagged') this.sound?.play('unflag');
+          if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) {
+            return;
           }
+          const idx = y * m.boardConfig.width + x;
+          const cell = m.cells[idx];
+          if (cell === 'hidden') this.sound?.play('flag');
+          else if (cell === 'flagged') this.sound?.play('unflag');
           this.client.toggleFlag(x, y);
         },
         onChord: (x, y) => {
@@ -553,7 +598,13 @@ export class MatchViewController {
         },
         isInputEnabled: () => {
           const m = this.client.getSnapshot().match;
-          return Boolean(m && m.phase === 'ACTIVE' && m.status === 'PLAYING');
+          return Boolean(
+            m &&
+              m.phase === 'ACTIVE' &&
+              m.status === 'PLAYING' &&
+              m.lastRoundEnded === null &&
+              m.matchEnded === null,
+          );
         },
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
         getUiTheme: () => this.getUiTheme?.() ?? 'classic',
@@ -801,6 +852,7 @@ export class MatchViewController {
         <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
       `;
 
+    const showMinesChecked = this.shouldShowMinesOverlay(m, myId);
     slot.innerHTML = `
       <div class="card result-card tone-${outcomeTone}${animatePanel ? ' result-animate' : ''}">
         <div class="result-card-head">
@@ -816,8 +868,8 @@ export class MatchViewController {
           ${
             m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells)
               ? ''
-              : `<label class="pill toggle-pill${this.showMinesAfterRound ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
-                  <input type="checkbox" id="chk-show-mines" ${this.showMinesAfterRound ? 'checked' : ''} /> Show Mines
+              : `<label class="pill toggle-pill${showMinesChecked ? ' is-checked' : ''}" style="font-size:11.5px;font-weight:500;text-transform:none;letter-spacing:0">
+                  <input type="checkbox" id="chk-show-mines" ${showMinesChecked ? 'checked' : ''} /> Show Mines
                 </label>`
           }
         </div>
@@ -854,6 +906,10 @@ export class MatchViewController {
     });
     slot.querySelector('#chk-show-mines')?.addEventListener('change', (ev) => {
       const checked = (ev.target as HTMLInputElement).checked;
+      const cur = this.client.getSnapshot().match;
+      if (cur) {
+        this.userToggledShowMinesRoundKey = `${cur.matchId}:${cur.roundNumber}`;
+      }
       this.showMinesAfterRound = checked;
       (ev.target as HTMLElement).closest('.toggle-pill')?.classList.toggle('is-checked', checked);
       this.paintFrame(root);
@@ -976,13 +1032,15 @@ export class MatchViewController {
       this.lastMistakeCount = m.mistakeCount;
       this.outcomeDismissedKey = null;
       this.resultStatsOpen = false;
+      this.userToggledShowMinesRoundKey = null;
       this.prevRoundNumber = m.roundNumber;
     }
 
     const forfeitBtn = root.querySelector('#btn-forfeit') as HTMLElement | null;
     if (forfeitBtn) {
-      forfeitBtn.style.display = m.phase === 'ACTIVE' || m.phase === 'COUNTDOWN' ? '' : 'none';
+      forfeitBtn.style.display = this.isMatchActive(m) ? '' : 'none';
     }
+    this.syncCleanExitButton(root, m);
 
     const anim = this.isAnimationsEnabled();
     const isCleared =
@@ -1054,6 +1112,7 @@ export class MatchViewController {
       const finKey = `${m.matchId}:${m.lastRoundEnded.roundNumber}`;
       if (finKey !== this.finishedRoundKey) {
         this.finishedRoundKey = finKey;
+        this.renderer?.clearInteractionState();
         const outcome: BoardFinishOutcome =
           m.lastRoundEnded.winnerUserId === null
             ? 'draw'
@@ -1063,22 +1122,29 @@ export class MatchViewController {
         this.boardAnim.triggerRoundFinish(outcome, performance.now());
         if (outcome === 'win') {
           this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-finish-win');
+          this.renderer?.animateToCenter(1, shouldAnimateResultTransition(anim) ? 650 : 0);
           if (this.winConfettiRoundKey !== finKey) {
             this.winConfettiRoundKey = finKey;
             this.spawnWinConfetti(root);
           }
-          // Let the ~1.3s win auto-flag wave play out unobstructed before showing the result card.
-          if (shouldAnimateResultTransition(anim) && m.status === 'FINISHED') {
+          // Let the win auto-flag wave or green opponent-mine banner + camera zoom-out finish before showing the result card.
+          if (
+            shouldAnimateResultTransition(anim) &&
+            (m.status === 'FINISHED' || m.lastRoundEnded.reason === 'OPPONENT_HIT_MINE')
+          ) {
             this.clearResultRevealTimer();
             this.delayedResultRoundKey = finKey;
-            this.resultRevealTimer = setTimeout(() => {
-              this.resultRevealTimer = null;
-              this.delayedResultRoundKey = null;
-              const latest = this.client.getSnapshot();
-              if (latest.match) {
-                this.patchResultSlot(root, latest);
-              }
-            }, 1150);
+            this.resultRevealTimer = setTimeout(
+              () => {
+                this.resultRevealTimer = null;
+                this.delayedResultRoundKey = null;
+                const latest = this.client.getSnapshot();
+                if (latest.match) {
+                  this.patchResultSlot(root, latest);
+                }
+              },
+              m.status === 'FINISHED' ? 1150 : 700,
+            );
           }
         } else if (outcome === 'loss' || m.status === 'LOST_MINE') {
           this.clearResultRevealTimer();
@@ -1138,9 +1204,12 @@ export class MatchViewController {
         m.lastRoundEnded && m.lastRoundEnded.roundNumber === m.roundNumber
           ? m.lastRoundEnded
           : null;
+      const myId = snap.user?.userId ?? '';
       const autoFlagMines = isCleared && roundEnded ? roundEnded.mines : undefined;
       const minesOverlay =
-        !isCleared && this.showMinesAfterRound && roundEnded ? roundEnded.mines : undefined;
+        !isCleared && roundEnded && this.shouldShowMinesOverlay(m, myId)
+          ? roundEnded.mines
+          : undefined;
 
       this.renderer?.render({
         boardKey: `${m.matchId}:${m.roundNumber}`,
@@ -1278,7 +1347,7 @@ export class MatchViewController {
     const fallbackNotice = m.noGuessFallback
       ? `<span class="pill classic" style="font-size:11px">Solver Fallback Board</span>`
       : '';
-    const showForfeit = m.phase === 'ACTIVE' || m.phase === 'COUNTDOWN';
+    const showForfeit = this.isMatchActive(m);
     const meInfo = m.players.find((p) => p.userId === myId);
     const oppInfo = m.players.find((p) => p.userId !== myId);
     const meName = meInfo?.username ?? 'You';
@@ -1302,7 +1371,11 @@ export class MatchViewController {
     return `
       <div class="clean-play-header" id="match-clean-header">
         <div class="clean-header-left">
-          <button type="button" class="clean-icon-btn" id="btn-match-clean-exit" aria-label="Exit match" title="Exit match">${CLEAN_ICON_BACK}</button>
+          ${
+            showForfeit
+              ? `<button type="button" class="clean-forfeit-btn" id="btn-match-clean-exit" aria-label="Forfeit match" title="Forfeit match">${CLEAN_ICON_FORFEIT}<span>Forfeit</span></button>`
+              : `<button type="button" class="clean-icon-btn" id="btn-match-clean-exit" aria-label="Exit match" title="Return to lobby">${CLEAN_ICON_BACK}</button>`
+          }
         </div>
         <div class="clean-header-center">
           <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells) ? 0 : m.remainingMinesEstimate}</span></span>
@@ -1696,7 +1769,11 @@ export class MatchViewController {
     this.syncZoomControls(root);
 
     root.querySelector('#btn-forfeit')?.addEventListener('click', () => {
-      this.client.forfeitMatch();
+      if (this.onRequestExit) {
+        this.onRequestExit();
+      } else {
+        this.client.forfeitMatch();
+      }
     });
     root.querySelector('#board-outcome-banner')?.addEventListener('click', (ev) => {
       const target = ev.target as HTMLElement | null;

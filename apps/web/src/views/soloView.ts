@@ -3,6 +3,8 @@ import type { SoundEngine } from '../audio/soundEngine';
 import {
   BOARD_PRESETS,
   CUSTOM_BOARD_LIMITS,
+  getMineCountBounds,
+  validateCustomBoardConfig,
   type BoardConfig,
   type GameMode,
   type Point,
@@ -380,21 +382,12 @@ export class SoloViewController {
     const width = Math.floor(this.customWidth);
     const height = Math.floor(this.customHeight);
     const mines = Math.floor(this.customMines);
-    if (
-      width < CUSTOM_BOARD_LIMITS.minWidth ||
-      width > CUSTOM_BOARD_LIMITS.maxWidth ||
-      height < CUSTOM_BOARD_LIMITS.minHeight ||
-      height > CUSTOM_BOARD_LIMITS.maxHeight
-    ) {
-      this.setupError = `Board size must be ${CUSTOM_BOARD_LIMITS.minWidth}–${CUSTOM_BOARD_LIMITS.maxWidth} × ${CUSTOM_BOARD_LIMITS.minHeight}–${CUSTOM_BOARD_LIMITS.maxHeight}.`;
+    const res = validateCustomBoardConfig({ width, height, mines }, this.mode);
+    if (!res.ok) {
+      this.setupError = res.message;
       return null;
     }
-    const maxMines = width * height - CUSTOM_BOARD_LIMITS.reservedStartSafeCells;
-    if (mines < CUSTOM_BOARD_LIMITS.minMines || mines > maxMines) {
-      this.setupError = `Mines must be between ${CUSTOM_BOARD_LIMITS.minMines} and ${maxMines}.`;
-      return null;
-    }
-    return { width, height, mines };
+    return res.value;
   }
 
   startRun(opts?: {
@@ -513,6 +506,7 @@ export class SoloViewController {
       this.lastRunDiscarded = false;
       this.resultDismissed = false;
       const outcome = record.won ? 'win' : 'loss';
+      this.renderer?.clearInteractionState();
       this.boardAnim.triggerRoundFinish(outcome, performance.now());
 
       // Auto-save winning runs locally by default and queue cloud sync when authenticated.
@@ -993,6 +987,17 @@ export class SoloViewController {
       btn.classList.toggle('is-active', btn.dataset.soloMode === this.mode);
     });
     root.querySelector('#solo-custom-fields')?.classList.toggle('is-hidden', this.preset !== 'custom');
+    const mineBounds = getMineCountBounds(this.customWidth, this.customHeight, this.mode);
+    const minesLabel = root.querySelector('#solo-custom-mines-label');
+    if (minesLabel) minesLabel.textContent = `Mines (${mineBounds.minMines}–${mineBounds.maxMines})`;
+    const minesInput = root.querySelector('#solo-custom-mines') as HTMLInputElement | null;
+    if (minesInput) {
+      minesInput.min = String(mineBounds.minMines);
+      minesInput.max = String(mineBounds.maxMines);
+      if (this.preset === 'custom' && (typeof document === 'undefined' || document.activeElement !== minesInput)) {
+        minesInput.value = String(this.customMines);
+      }
+    }
 
     const errEl = root.querySelector('#solo-setup-error');
     if (errEl) {
@@ -1017,6 +1022,7 @@ export class SoloViewController {
 
   private renderMenu(): string {
     const { presetMeta, rowsHtml } = this.buildLeaderboardMetaAndRows();
+    const mineBounds = getMineCountBounds(this.customWidth, this.customHeight, this.mode);
     const saved = this.getSavedActiveRun();
     const savedClock = saved ? formatSavedRunClock(saved.elapsedMs) : '';
 
@@ -1079,8 +1085,8 @@ export class SoloViewController {
                 <input class="input mono" type="number" id="solo-custom-height" min="${CUSTOM_BOARD_LIMITS.minHeight}" max="${CUSTOM_BOARD_LIMITS.maxHeight}" value="${this.customHeight}" />
               </div>
               <div class="field">
-                <label>Mines</label>
-                <input class="input mono" type="number" id="solo-custom-mines" min="${CUSTOM_BOARD_LIMITS.minMines}" value="${this.customMines}" />
+                <label id="solo-custom-mines-label" for="solo-custom-mines">Mines (${mineBounds.minMines}–${mineBounds.maxMines})</label>
+                <input class="input mono" type="number" id="solo-custom-mines" min="${mineBounds.minMines}" max="${mineBounds.maxMines}" value="${this.customMines}" />
               </div>
             </div>
             <div class="profile-filter-group">
@@ -1230,6 +1236,11 @@ export class SoloViewController {
           const next = btn.dataset.soloMode as GameMode | undefined;
           if (!next) return;
           this.mode = next;
+          if (this.preset === 'custom') {
+            const bounds = getMineCountBounds(this.customWidth, this.customHeight, next);
+            this.customMines = Math.max(bounds.minMines, Math.min(bounds.maxMines, this.customMines));
+          }
+          this.setupError = '';
           this.patchMenu(root);
         });
       });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getMineCountBounds, validateCustomBoardConfig } from '@minesweeper/protocol';
 import {
   applyFlag,
   applyReveal,
@@ -163,5 +164,30 @@ describe('Flood-fill boundaries (corners & edges) & No-Flag win', () => {
       expect(st.status).toBe('FINISHED');
       expect(st.finalTimeMs).toBe(200);
     }
+  });
+
+  it('enforces mode-aware minimum and maximum mine count bounds across custom board sizes', () => {
+    // 5x5 = 25 cells, hardMax = 25 - 9 - 2 = 14
+    expect(getMineCountBounds(5, 5, 'no_guess')).toEqual({ minMines: 1, maxMines: 7, maxDensityPct: 28 });
+    expect(getMineCountBounds(5, 5, 'classic')).toEqual({ minMines: 1, maxMines: 14, maxDensityPct: 60 });
+
+    // 40x30 = 1200 cells -> 5% floor = 60, NG cap = 336 (28%), Classic cap = 720 (60%)
+    expect(getMineCountBounds(40, 30, 'no_guess')).toEqual({ minMines: 60, maxMines: 336, maxDensityPct: 28 });
+    expect(getMineCountBounds(40, 30, 'classic')).toEqual({ minMines: 60, maxMines: 720, maxDensityPct: 60 });
+
+    // Degenerate 40x30/1191 mines (0.00s auto-draw bug) is strictly rejected in both modes.
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 1191 }, 'classic').ok).toBe(false);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 1191 }, 'no_guess').ok).toBe(false);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 59 }, 'classic').ok).toBe(false);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 60 }, 'no_guess').ok).toBe(true);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 336 }, 'no_guess').ok).toBe(true);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 337 }, 'no_guess').ok).toBe(false);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 720 }, 'classic').ok).toBe(true);
+    expect(validateCustomBoardConfig({ width: 40, height: 30, mines: 721 }, 'classic').ok).toBe(false);
+
+    // Standard presets remain valid in both modes.
+    expect(validateCustomBoardConfig({ width: 9, height: 9, mines: 10 }, 'no_guess').ok).toBe(true);
+    expect(validateCustomBoardConfig({ width: 16, height: 16, mines: 40 }, 'no_guess').ok).toBe(true);
+    expect(validateCustomBoardConfig({ width: 30, height: 16, mines: 99 }, 'no_guess').ok).toBe(true);
   });
 });

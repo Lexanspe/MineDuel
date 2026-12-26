@@ -4,6 +4,12 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **MP Forfeit button** — Replaced the active multiplayer back button with an explicit `Forfeit` button wired through the confirmation modal (`Forfeit Match?` / `Forfeit Series?`), reverting to the exit chevron once ended.
+- [x] **BO3 / BO5 match-wide forfeit** — Made `handleForfeit` forfeit the entire series immediately (including during intermission), cancel `nextRoundTimer`, guard `MATCH_COUNTDOWN` against recently ended IDs, and record the opponent's win.
+- [x] **Mine count bounds & 0.00s auto-draw fix** — Added shared mode-aware `getMineCountBounds` / `validateCustomBoardConfig` (5% min, 28% max No-Guess, 60% max Classic, at least 11 safe cells) enforced on protocol, server rooms/solo API, Solo setup, and Private Room setup with auto-clamping on mode switch.
+- [x] **Draws end as Draw** — Ended tied Bo1 matches (and final/unwinnable tied series rounds) immediately as `DRAW` with zero auto-replay or extra round timer.
+- [x] **Opponent mine hit feedback & endgame board lock** — Locked `BoardRenderer` interaction immediately on any round/match end, suppressed automatic mine flashes on the winner's board for opponent mine hit / forfeit, emphasized the green top outcome banner, and triggered the endgame camera zoom-out animation on win.
+
 - [x] **Solo tap-to-reveal & first-click seed** — Started normal Solo boards blank with a subtle `Tap to reveal` prompt, deferred seed & mine generation until the first click with a guaranteed safe 3×3 opening centered on that cell, started the timer on first reveal, and kept `Replay this Seed` deterministic.
 - [x] **BO3 / BO5 replay & match history** — Exposed all series `replayIds` in match history and match end summaries, and added `Game 1..N` tabs with round winner badges plus `Prev / Next` controls in `ReplayViewController` while keeping single-game records clean.
 - [x] **Mobile touch hover fix & setting** — Made touch hover pan-aware (65ms delay, 8px drag/pinch cancel, steady press-and-hold without premature flicker), added a persisted **Touch Hover Highlight** toggle in Settings, and scoped CSS `:hover` to `@media (hover: hover) and (pointer: fine)`.

@@ -817,7 +817,8 @@ export class GameClient {
 
   forfeitMatch(): void {
     const m = this.state.match;
-    if (!m || m.matchEnded !== null || m.phase === 'ENDED' || m.phase === 'INTERMISSION') return;
+    if (!m || m.matchEnded !== null || m.phase === 'ENDED') return;
+    this.markMatchEnded(m.matchId);
     this.send(C2S_EVENTS.GAME_FORFEIT, { matchId: m.matchId });
   }
 
@@ -944,6 +945,7 @@ export class GameClient {
 
       case S2C_EVENTS.MATCH_COUNTDOWN: {
         const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_COUNTDOWN>['payload'];
+        if (this.recentlyEndedMatchIds.has(p.matchId)) return;
         this.pendingFlags.clear();
         const total = p.boardConfig.width * p.boardConfig.height;
         const myId = this.state.user?.userId;

@@ -4,6 +4,8 @@ import {
   INITIAL_ELO,
   RANKED_BOARD_CONFIG,
   S2C_EVENTS,
+  getMineCountBounds,
+  validateCustomBoardConfig,
   type BoardConfig,
   type GameMode,
   type RoomConfig,
@@ -115,6 +117,13 @@ export class RoomManager {
       return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: 'Already in an active match' };
     }
 
+    const nextMode: GameMode = opts.mode ?? 'no_guess';
+    const nextBoard: BoardConfig = opts.boardConfig ? { ...opts.boardConfig } : { ...RANKED_BOARD_CONFIG };
+    const boardRes = validateCustomBoardConfig(nextBoard, nextMode);
+    if (!boardRes.ok) {
+      return { ok: false, code: boardRes.code, message: boardRes.message };
+    }
+
     let roomCode = generateRoomCode();
     while (this.rooms.has(roomCode)) {
       roomCode = generateRoomCode();
@@ -123,8 +132,8 @@ export class RoomManager {
     const room: RoomStateInternal = {
       roomCode,
       config: {
-        mode: opts.mode ?? 'no_guess',
-        boardConfig: opts.boardConfig ? { ...opts.boardConfig } : { ...RANKED_BOARD_CONFIG },
+        mode: nextMode,
+        boardConfig: boardRes.value,
         bestOf: opts.bestOf ?? 1,
       },
       members: [
@@ -228,8 +237,23 @@ export class RoomManager {
       return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Cannot change settings during a match' };
     }
     const nextMode = opts.mode ?? room.config.mode;
-    const nextBoard = opts.boardConfig ? { ...opts.boardConfig } : room.config.boardConfig;
+    let nextBoard: BoardConfig = opts.boardConfig ? { ...opts.boardConfig } : { ...room.config.boardConfig };
     const nextBestOf = opts.bestOf ?? room.config.bestOf;
+    if (opts.boardConfig) {
+      const boardRes = validateCustomBoardConfig(nextBoard, nextMode);
+      if (!boardRes.ok) {
+        return { ok: false, code: boardRes.code, message: boardRes.message };
+      }
+      nextBoard = boardRes.value;
+    } else if (opts.mode !== undefined) {
+      const bounds = getMineCountBounds(nextBoard.width, nextBoard.height, nextMode);
+      if (nextBoard.mines < bounds.minMines || nextBoard.mines > bounds.maxMines) {
+        nextBoard = {
+          ...nextBoard,
+          mines: Math.max(bounds.minMines, Math.min(bounds.maxMines, nextBoard.mines)),
+        };
+      }
+    }
     const changed =
       nextMode !== room.config.mode ||
       nextBestOf !== room.config.bestOf ||
@@ -277,6 +301,11 @@ export class RoomManager {
     }
     if (!room.members.every((m) => m.ready || m.isHost)) {
       return { ok: false, code: ERROR_CODES.ROOM_NOT_READY, message: 'Both players must be ready' };
+    }
+
+    const boardRes = validateCustomBoardConfig(room.config.boardConfig, room.config.mode);
+    if (!boardRes.ok) {
+      return { ok: false, code: boardRes.code, message: boardRes.message };
     }
 
     const userA = await this.authService.getStoredUser(room.members[0]!.userId);

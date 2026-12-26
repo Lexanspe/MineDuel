@@ -472,13 +472,14 @@ export function createApiHandler(deps: ApiDeps) {
         }
         const body = await readJsonBody(req, 262144);
         const validPresets = new Set<SoloPresetId>(['beginner', 'intermediate', 'expert', 'custom']);
-        const boardRes = validateCustomBoardConfig(body.boardConfig);
+        const validatedMode: GameMode | null = isGameMode(body.mode) ? body.mode : null;
+        const boardRes = validateCustomBoardConfig(body.boardConfig, validatedMode ?? 'classic');
         const startCell = body.startCell as { x?: unknown; y?: unknown } | undefined;
         const clicks = body.clicks as { left?: unknown; right?: unknown; chord?: unknown; wasted?: unknown } | undefined;
         if (
           typeof body.id !== 'string' ||
           !/^[a-zA-Z0-9_-]{4,80}$/.test(body.id) ||
-          !isGameMode(body.mode) ||
+          validatedMode === null ||
           typeof body.preset !== 'string' ||
           !validPresets.has(body.preset as SoloPresetId) ||
           !boardRes.ok ||
@@ -520,7 +521,7 @@ export function createApiHandler(deps: ApiDeps) {
         }
         const run: SoloRunRecord = {
           id: body.id,
-          mode: body.mode,
+          mode: validatedMode,
           preset: body.preset as SoloPresetId,
           boardConfig: boardRes.value,
           seed: body.seed,

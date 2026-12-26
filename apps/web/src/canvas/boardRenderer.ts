@@ -1032,6 +1032,10 @@ export class BoardRenderer {
     return out;
   }
 
+  clearInteractionState(): void {
+    this.clearPlayInputState();
+  }
+
   private clearPlayInputState(): void {
     this.clearLongPressTimer();
     this.clearTouchHoverTimer();

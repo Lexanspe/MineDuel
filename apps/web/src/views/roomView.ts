@@ -1,5 +1,13 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
-import { BOARD_PRESETS, SERIES_LENGTHS, type GameMode, type SeriesLength } from '@minesweeper/protocol';
+import {
+  BOARD_PRESETS,
+  CUSTOM_BOARD_LIMITS,
+  SERIES_LENGTHS,
+  getMineCountBounds,
+  validateCustomBoardConfig,
+  type GameMode,
+  type SeriesLength,
+} from '@minesweeper/protocol';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
@@ -54,6 +62,7 @@ export class RoomViewController {
   private draftW = 16;
   private draftH = 16;
   private draftM = 40;
+  private boardError = '';
 
   constructor(
     private readonly client: GameClient,
@@ -81,6 +90,7 @@ export class RoomViewController {
     this.copiedCode = false;
     this.customModeOpen = false;
     this.draftRoomCode = null;
+    this.boardError = '';
   }
 
   render(snap: ClientSnapshot): string {
@@ -104,7 +114,9 @@ export class RoomViewController {
       this.draftW = room.config.boardConfig.width;
       this.draftH = room.config.boardConfig.height;
       this.draftM = room.config.boardConfig.mines;
+      this.boardError = '';
     }
+    const mineBounds = getMineCountBounds(this.draftW, this.draftH, room.config.mode);
 
     const isCustomDirty =
       this.draftW !== room.config.boardConfig.width ||
@@ -238,18 +250,19 @@ export class RoomViewController {
                       <div class="room-custom-section">
                         <div class="room-custom-row">
                           <div class="field">
-                            <label for="room-width">Width</label>
-                            <input class="input mono" type="number" id="room-width" min="5" max="40" value="${this.draftW}" />
+                            <label for="room-width">Width (${CUSTOM_BOARD_LIMITS.minWidth}–${CUSTOM_BOARD_LIMITS.maxWidth})</label>
+                            <input class="input mono" type="number" id="room-width" min="${CUSTOM_BOARD_LIMITS.minWidth}" max="${CUSTOM_BOARD_LIMITS.maxWidth}" value="${this.draftW}" />
                           </div>
                           <div class="field">
-                            <label for="room-height">Height</label>
-                            <input class="input mono" type="number" id="room-height" min="5" max="30" value="${this.draftH}" />
+                            <label for="room-height">Height (${CUSTOM_BOARD_LIMITS.minHeight}–${CUSTOM_BOARD_LIMITS.maxHeight})</label>
+                            <input class="input mono" type="number" id="room-height" min="${CUSTOM_BOARD_LIMITS.minHeight}" max="${CUSTOM_BOARD_LIMITS.maxHeight}" value="${this.draftH}" />
                           </div>
                           <div class="field">
-                            <label for="room-mines">Mines</label>
-                            <input class="input mono" type="number" id="room-mines" min="1" value="${this.draftM}" />
+                            <label for="room-mines" id="room-mines-label">Mines (${mineBounds.minMines}–${mineBounds.maxMines})</label>
+                            <input class="input mono" type="number" id="room-mines" min="${mineBounds.minMines}" max="${mineBounds.maxMines}" value="${this.draftM}" />
                           </div>
                         </div>
+                        <div class="toast-error${this.boardError ? '' : ' is-hidden'}" id="room-board-error" style="margin-bottom:0">${escapeHtml(this.boardError)}</div>
                         <button class="btn btn-sm room-apply-btn" type="button" id="btn-apply-board"${isCustomDirty ? '' : ' disabled'}>Apply Custom Board</button>
                       </div>
                     `
@@ -338,6 +351,7 @@ export class RoomViewController {
     });
 
     root.querySelector('#room-mode')?.addEventListener('change', (ev) => {
+      this.boardError = '';
       this.client.updateRoomConfig({ mode: (ev.target as HTMLSelectElement).value as GameMode });
     });
     root.querySelector('#room-bestof')?.addEventListener('change', (ev) => {
@@ -353,12 +367,14 @@ export class RoomViewController {
           this.draftW = room.config.boardConfig.width;
           this.draftH = room.config.boardConfig.height;
           this.draftM = room.config.boardConfig.mines;
+          this.boardError = '';
           this.onRerender();
           return;
         }
         const preset = BOARD_PRESETS.find((p) => p.id === id);
         if (!preset) return;
         this.customModeOpen = false;
+        this.boardError = '';
         this.client.updateRoomConfig({
           boardConfig: { width: preset.width, height: preset.height, mines: preset.mines },
         });
@@ -376,14 +392,45 @@ export class RoomViewController {
       btn.disabled = !dirty;
     };
 
+    const syncBoardError = () => {
+      const errEl = root.querySelector('#room-board-error');
+      if (errEl) {
+        errEl.textContent = this.boardError;
+        errEl.classList.toggle('is-hidden', !this.boardError);
+      }
+    };
+
+    const syncMineBoundsUi = () => {
+      const curRoom = this.client.getSnapshot().room;
+      if (!curRoom) return;
+      const bounds = getMineCountBounds(this.draftW, this.draftH, curRoom.config.mode);
+      const minesLabel = root.querySelector('#room-mines-label');
+      if (minesLabel) minesLabel.textContent = `Mines (${bounds.minMines}–${bounds.maxMines})`;
+      const minesInput = root.querySelector('#room-mines') as HTMLInputElement | null;
+      if (minesInput) {
+        minesInput.min = String(bounds.minMines);
+        minesInput.max = String(bounds.maxMines);
+      }
+    };
+
     const applyBoard = () => {
+      const curRoom = this.client.getSnapshot().room;
+      if (!curRoom) return;
       const w = Number((root.querySelector('#room-width') as HTMLInputElement)?.value);
       const h = Number((root.querySelector('#room-height') as HTMLInputElement)?.value);
       const m = Number((root.querySelector('#room-mines') as HTMLInputElement)?.value);
       this.draftW = w;
       this.draftH = h;
       this.draftM = m;
-      this.client.updateRoomConfig({ boardConfig: { width: w, height: h, mines: m } });
+      const res = validateCustomBoardConfig({ width: w, height: h, mines: m }, curRoom.config.mode);
+      if (!res.ok) {
+        this.boardError = res.message;
+        syncBoardError();
+        return;
+      }
+      this.boardError = '';
+      syncBoardError();
+      this.client.updateRoomConfig({ boardConfig: res.value });
     };
     root.querySelector('#btn-apply-board')?.addEventListener('click', applyBoard);
     for (const [sel, key] of [
@@ -396,6 +443,9 @@ export class RoomViewController {
         if (key === 'w') this.draftW = val;
         else if (key === 'h') this.draftH = val;
         else this.draftM = val;
+        this.boardError = '';
+        syncBoardError();
+        if (key === 'w' || key === 'h') syncMineBoundsUi();
         syncApplyDirty();
       });
       root.querySelector(sel)?.addEventListener('keydown', (ev) => {

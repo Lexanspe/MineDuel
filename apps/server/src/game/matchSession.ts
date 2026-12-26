@@ -600,18 +600,33 @@ export class MatchSession {
   }
 
   handleForfeit(userId: string): void {
-    if (this.matchEnded || this.round.roundFinalized) return;
+    if (this.matchEnded || this.disposed || !this.round) return;
     const pr = this.round.players.get(userId);
-    if (!pr || pr.state.status !== 'PLAYING') return;
+    if (!pr) return;
 
     const nowMs = this.opts.config.clockNowMs();
+    const opponentId = this.getOpponentId(userId);
+
+    // Forfeit during intermission between BO3/BO5 rounds cancels the next round timer
+    // and forfeits the entire series immediately.
+    if (this.round.roundFinalized) {
+      if (this.round.phase !== 'INTERMISSION') return;
+      this.clearTimers();
+      this.matchEnded = true;
+      this.round.phase = 'ENDED';
+      void this.finalizeMatch(opponentId, nowMs);
+      return;
+    }
+
+    if (pr.state.status !== 'PLAYING') return;
+
     const elapsedMs = this.round.phase === 'ACTIVE' ? Math.max(0, nowMs - this.round.playStartMs) : 0;
     pr.state.status = 'FORFEITED';
     pr.state.finishedAtMs = elapsedMs;
     pr.state.finalTimeMs = null;
     this.round.moves.push({ userId, offsetMs: elapsedMs, type: 'forfeit', x: 0, y: 0 });
     this.sendOpponentProgress(userId, nowMs);
-    this.evaluateAndAdvanceRound(nowMs);
+    this.finalizeRound(opponentId, 'FORFEIT', nowMs, { forceSeriesWinner: opponentId });
   }
 
   handleRoundNext(userId: string, roundNumber: number): void {
@@ -771,7 +786,12 @@ export class MatchSession {
     this.evaluateAndAdvanceRound(nowMs);
   }
 
-  private finalizeRound(winnerUserId: string | null, reason: CoreRoundEndReason, nowMs: number): void {
+  private finalizeRound(
+    winnerUserId: string | null,
+    reason: CoreRoundEndReason,
+    nowMs: number,
+    opts?: { forceSeriesWinner?: string },
+  ): void {
     if (this.round.roundFinalized || this.matchEnded) return;
     this.round.roundFinalized = true;
     this.clearTimers();
@@ -878,15 +898,32 @@ export class MatchSession {
     };
     this.replayIds.push(replay.replayId);
 
-    const scoreA = this.scores[this.playerOrder[0]!] ?? 0;
-    const scoreB = this.scores[this.playerOrder[1]!] ?? 0;
-    const seriesWinner =
-      scoreA >= this.winsNeeded
-        ? this.playerOrder[0]!
-        : scoreB >= this.winsNeeded
-          ? this.playerOrder[1]!
-          : null;
-    const seriesComplete = seriesWinner !== null;
+    const idA = this.playerOrder[0]!;
+    const idB = this.playerOrder[1]!;
+    const scoreA = this.scores[idA] ?? 0;
+    const scoreB = this.scores[idB] ?? 0;
+    const roundsRemaining = Math.max(0, this.bestOf - this.round.roundNumber);
+    let seriesWinner: string | null = null;
+    let seriesComplete = false;
+    if (opts?.forceSeriesWinner) {
+      seriesWinner = opts.forceSeriesWinner;
+      seriesComplete = true;
+    } else if (scoreA >= this.winsNeeded) {
+      seriesWinner = idA;
+      seriesComplete = true;
+    } else if (scoreB >= this.winsNeeded) {
+      seriesWinner = idB;
+      seriesComplete = true;
+    } else if (roundsRemaining === 0) {
+      seriesComplete = true;
+      seriesWinner = scoreA > scoreB ? idA : scoreB > scoreA ? idB : null;
+    } else if (scoreA > scoreB + roundsRemaining) {
+      seriesWinner = idA;
+      seriesComplete = true;
+    } else if (scoreB > scoreA + roundsRemaining) {
+      seriesWinner = idB;
+      seriesComplete = true;
+    }
     const nextRoundStartsAtMs = seriesComplete ? null : nowMs + this.opts.config.intermissionMs;
 
     this.round.phase = seriesComplete ? 'ENDED' : 'INTERMISSION';

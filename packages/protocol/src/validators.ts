@@ -46,7 +46,44 @@ export function isSeriesLength(v: unknown): v is SeriesLength {
   return typeof v === 'number' && (SERIES_LENGTHS as readonly number[]).includes(v);
 }
 
-export function validateCustomBoardConfig(input: unknown): ValidationResult<BoardConfig> {
+export function getMineCountBounds(
+  width: number,
+  height: number,
+  mode: GameMode = 'classic',
+): { readonly minMines: number; readonly maxMines: number; readonly maxDensityPct: number } {
+  const safeW = Math.max(
+    CUSTOM_BOARD_LIMITS.minWidth,
+    Math.min(CUSTOM_BOARD_LIMITS.maxWidth, Math.floor(Number.isFinite(width) ? width : 16)),
+  );
+  const safeH = Math.max(
+    CUSTOM_BOARD_LIMITS.minHeight,
+    Math.min(CUSTOM_BOARD_LIMITS.maxHeight, Math.floor(Number.isFinite(height) ? height : 16)),
+  );
+  const totalCells = safeW * safeH;
+  const hardMax = Math.max(
+    1,
+    totalCells - CUSTOM_BOARD_LIMITS.reservedStartSafeCells - CUSTOM_BOARD_LIMITS.minExtraSafeCells,
+  );
+  const maxDensity =
+    mode === 'no_guess'
+      ? CUSTOM_BOARD_LIMITS.maxMineDensityNoGuess
+      : CUSTOM_BOARD_LIMITS.maxMineDensityClassic;
+  const maxMines = Math.max(1, Math.min(hardMax, Math.floor(totalCells * maxDensity)));
+  const minMines = Math.min(
+    maxMines,
+    Math.max(CUSTOM_BOARD_LIMITS.minMines, Math.floor(totalCells * CUSTOM_BOARD_LIMITS.minMineDensity)),
+  );
+  return {
+    minMines,
+    maxMines,
+    maxDensityPct: Math.round(maxDensity * 100),
+  };
+}
+
+export function validateCustomBoardConfig(
+  input: unknown,
+  mode: GameMode = 'classic',
+): ValidationResult<BoardConfig> {
   if (!isPlainObject(input)) {
     return { ok: false, code: ERROR_CODES.INVALID_BOARD_CONFIG, message: 'Board config must be an object' };
   }
@@ -70,12 +107,13 @@ export function validateCustomBoardConfig(input: unknown): ValidationResult<Boar
       message: `Board size must be within ${CUSTOM_BOARD_LIMITS.minWidth}-${CUSTOM_BOARD_LIMITS.maxWidth} x ${CUSTOM_BOARD_LIMITS.minHeight}-${CUSTOM_BOARD_LIMITS.maxHeight}`,
     };
   }
-  const maxMines = width * height - CUSTOM_BOARD_LIMITS.reservedStartSafeCells;
-  if (mines < CUSTOM_BOARD_LIMITS.minMines || mines > maxMines) {
+  const { minMines, maxMines } = getMineCountBounds(width, height, mode);
+  if (mines < minMines || mines > maxMines) {
+    const modeLabel = mode === 'no_guess' ? 'No-Guess' : 'Classic';
     return {
       ok: false,
       code: ERROR_CODES.INVALID_BOARD_CONFIG,
-      message: `Mines must be between ${CUSTOM_BOARD_LIMITS.minMines} and ${maxMines}`,
+      message: `Mines must be between ${minMines} and ${maxMines} for ${width}x${height} (${modeLabel})`,
     };
   }
   return { ok: true, value: { width, height, mines } };
@@ -180,7 +218,7 @@ export function validateC2SPayload<E extends C2SEventName>(
         out.mode = payload.mode;
       }
       if (payload.boardConfig !== undefined) {
-        const boardRes = validateCustomBoardConfig(payload.boardConfig);
+        const boardRes = validateCustomBoardConfig(payload.boardConfig, out.mode ?? 'classic');
         if (!boardRes.ok) return boardRes;
         out.boardConfig = boardRes.value;
       }
