@@ -9,7 +9,7 @@ import {
   type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
-import { BoardAnimationController, sampleMineSweepCell } from './boardAnimations';
+import { BoardAnimationController, easeInOutExpo, sampleMineSweepCell } from './boardAnimations';
 import {
   adjustCameraForViewportResize,
   centerCamera,
@@ -748,7 +748,7 @@ export class BoardRenderer {
     const startTime = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
-      const eased = this.easeInOutQuartLocal(t);
+      const eased = easeInOutExpo(t);
       const curZoom = start.zoom * Math.pow(zoomRatio, eased);
       const curBoardX = startBoardX + (targetBoardX - startBoardX) * eased;
       const curBoardY = startBoardY + (targetBoardY - startBoardY) * eased;
@@ -1871,13 +1871,6 @@ export class BoardRenderer {
   private easeOutCubicLocal(t: number): number {
     const inv = 1 - Math.max(0, Math.min(1, t));
     return 1 - inv * inv * inv;
-  }
-
-  private easeInOutQuartLocal(t: number): number {
-    const clamped = Math.max(0, Math.min(1, t));
-    return clamped < 0.5
-      ? 8 * clamped * clamped * clamped * clamped
-      : 1 - Math.pow(-2 * clamped + 2, 4) / 2;
   }
 
   private drawRoundedRectPath(

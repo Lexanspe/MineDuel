@@ -143,25 +143,31 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
     );
   });
 
-  it('computes dynamic Solo opening focus zoom for ~6x10 visible cells in portrait and landscape', () => {
+  it('computes separate Solo opening zoom targets for mobile (~6x10) and desktop (~30x15)', () => {
     // Portrait mobile: 375x640, Intermediate cell 23px -> min(375/(6*23), 640/(10*23)) = 2.717
     const portraitZoom = computeOpeningFocusZoom(375, 640, 23, 1);
     expect(portraitZoom).toBeCloseTo(375 / (6 * 23), 2);
     expect(375 / (23 * portraitZoom)).toBeCloseTo(6, 1);
 
-    // Landscape desktop: 1100x620, Intermediate cell 35px -> min(1100/(10*35), 620/(6*35)) = 2.952
-    const landscapeZoom = computeOpeningFocusZoom(1100, 620, 35, 1);
-    expect(landscapeZoom).toBeCloseTo(620 / (6 * 35), 2);
-    expect(620 / (35 * landscapeZoom)).toBeCloseTo(6, 1);
+    // Narrow landscape mobile (<=768px): keeps ~10x6 framing.
+    const narrowLandscapeZoom = computeOpeningFocusZoom(720, 420, 24, 1);
+    expect(narrowLandscapeZoom).toBeCloseTo(420 / (6 * 24), 2);
 
-    // Expert (30x16, 20px cell) on desktop zooms closer to frame ~10x6 cells.
-    const expertZoom = computeOpeningFocusZoom(1100, 620, 20, 1);
-    expect(expertZoom).toBeGreaterThan(4);
-    expect(expertZoom).toBeLessThanOrEqual(BOARD_MAX_ZOOM);
+    // Desktop wide viewport: 1280x700, Intermediate cell 35px -> min(1280/(30*35), 700/(15*35)) = 1.219
+    const desktopIntZoom = computeOpeningFocusZoom(1280, 700, 35, 1);
+    expect(desktopIntZoom).toBeCloseTo(1280 / (30 * 35), 2);
+    expect(1280 / (35 * desktopIntZoom)).toBeCloseTo(30, 1);
+
+    // Desktop wide viewport: 1280x700, Expert cell 29px -> min(1280/(30*29), 700/(15*29)) = 1.471
+    const desktopExpZoom = computeOpeningFocusZoom(1280, 700, 29, 1);
+    expect(desktopExpZoom).toBeCloseTo(1280 / (30 * 29), 2);
+
+    // Smaller desktop viewport with large cells clamps cleanly to 1.0 (never zooms out past full board).
+    expect(computeOpeningFocusZoom(1024, 620, 35, 1)).toBe(BOARD_MIN_ZOOM);
 
     // Always safely clamped within [BOARD_MIN_ZOOM, BOARD_MAX_ZOOM].
     expect(computeOpeningFocusZoom(300, 400, 80, 1)).toBe(BOARD_MIN_ZOOM);
-    expect(computeOpeningFocusZoom(2000, 1600, 10, 1)).toBe(BOARD_MAX_ZOOM);
+    expect(computeOpeningFocusZoom(2000, 1600, 6, 1)).toBe(BOARD_MAX_ZOOM);
     expect(computeOpeningFocusZoom(0, 0, 24, 1)).toBe(1);
   });
 });

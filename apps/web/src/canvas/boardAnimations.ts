@@ -119,24 +119,28 @@ function easeOutCubic(t: number): number {
   return 1 - inv * inv * inv;
 }
 
-export function easeInOutCubic(t: number): number {
+export function easeInOutExpo(t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
+  if (clamped === 0) return 0;
+  if (clamped === 1) return 1;
   return clamped < 0.5
-    ? 4 * clamped * clamped * clamped
-    : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+    ? Math.pow(2, 20 * clamped - 10) / 2
+    : (2 - Math.pow(2, -20 * clamped + 10)) / 2;
 }
 
 /**
- * Inverse of easeInOutCubic: maps uniform flag index fraction u in [0, 1] to
- * normalized delay time t in [0, 1] so the cascade rate du/dt follows a bell-shaped
- * ease-in-out velocity curve (slow start, peak speed in the middle, smooth deceleration).
+ * Inverse of easeInOutExpo: maps uniform flag index fraction u in [0, 1] to
+ * normalized delay time t in [0, 1] so the cascade rate concentrates sharply
+ * in the middle (~10% / 80% / 10% bell-shaped velocity profile).
  */
-export function inverseEaseInOutCubic(u: number): number {
+export function inverseEaseInOutExpo(u: number): number {
   const clamped = Math.max(0, Math.min(1, u));
+  if (clamped <= 0) return 0;
+  if (clamped >= 1) return 1;
   if (clamped < 0.5) {
-    return 0.5 * Math.cbrt(2 * clamped);
+    return Math.max(0, (10 + Math.log2(2 * clamped)) / 20);
   }
-  return 1 - 0.5 * Math.cbrt(2 * (1 - clamped));
+  return Math.min(1, 1 - Math.max(0, (10 + Math.log2(2 * (1 - clamped))) / 20));
 }
 
 /**
@@ -362,7 +366,7 @@ export class BoardAnimationController {
     for (let i = 0; i < count; i++) {
       const idx = sorted[i]!;
       const frac = i / (count - 1);
-      const delayMs = Math.round((isSolo ? inverseEaseInOutCubic(frac) : frac) * maxDelayMs);
+      const delayMs = Math.round((isSolo ? inverseEaseInOutExpo(frac) : frac) * maxDelayMs);
       this.cellAnims.set(idx, {
         type: 'flag_place',
         startedAtMs: nowMs,
@@ -722,7 +726,7 @@ export class BoardAnimationController {
     return {
       type: anim.type,
       raw,
-      progress: anim.easing === 'inOut' ? easeInOutCubic(raw) : easeOutCubic(raw),
+      progress: anim.easing === 'inOut' ? easeInOutExpo(raw) : easeOutCubic(raw),
     };
   }
 

@@ -7,9 +7,9 @@ import {
   WIN_AUTO_FLAG_TOTAL_MS,
   computeChaseDrainRatio,
   createConfettiSpecs,
-  easeInOutCubic,
+  easeInOutExpo,
   getChaseUrgency,
-  inverseEaseInOutCubic,
+  inverseEaseInOutExpo,
   sampleEloTick,
   sampleMineSweepCell,
 } from '../../apps/web/src/canvas/boardAnimations';
@@ -477,12 +477,12 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     solo.triggerOpeningWave('solo_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
     mp.triggerOpeningWave('mp_open', cells, 10, { x: 0, y: 0 }, 1000, 0);
 
-    // Origin cell: default lasts 220ms, Solo lasts 460ms with ease-in-out curve.
+    // Origin cell: default lasts 220ms, Solo lasts 460ms with easeInOutExpo curve.
     expect(mp.getCellAnim(0, 1215)?.type).toBe('reveal');
     expect(mp.getCellAnim(0, 1225)).toBeNull();
-    const soloEarly = solo.getCellAnim(0, 1000 + 115);
+    const soloEarly = solo.getCellAnim(0, 1000 + 161);
     expect(soloEarly?.type).toBe('reveal');
-    expect(soloEarly!.progress).toBeCloseTo(easeInOutCubic(soloEarly!.raw), 4);
+    expect(soloEarly!.progress).toBeCloseTo(easeInOutExpo(soloEarly!.raw), 4);
     expect(solo.getCellAnim(0, 1455)?.type).toBe('reveal');
     expect(solo.getCellAnim(0, 1465)).toBeNull();
 
@@ -493,12 +493,15 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(solo.getCellAnim(99, 1985)).toBeNull();
   });
 
-  it('applies bell-shaped ease-in-out speed curve to Solo win auto-flags while keeping MP linear', () => {
-    expect(inverseEaseInOutCubic(0)).toBe(0);
-    expect(inverseEaseInOutCubic(0.5)).toBeCloseTo(0.5, 5);
-    expect(inverseEaseInOutCubic(1)).toBe(1);
-    expect(easeInOutCubic(inverseEaseInOutCubic(0.25))).toBeCloseTo(0.25, 5);
-    expect(easeInOutCubic(inverseEaseInOutCubic(0.75))).toBeCloseTo(0.75, 5);
+  it('applies sharp easeInOutExpo bell curve to Solo win auto-flags while keeping MP linear', () => {
+    expect(inverseEaseInOutExpo(0)).toBe(0);
+    expect(inverseEaseInOutExpo(0.5)).toBeCloseTo(0.5, 5);
+    expect(inverseEaseInOutExpo(1)).toBe(1);
+    // Steep 10% / 80% / 10% velocity profile check.
+    expect(easeInOutExpo(0.35)).toBeLessThan(0.1);
+    expect(easeInOutExpo(0.65)).toBeGreaterThan(0.9);
+    expect(easeInOutExpo(inverseEaseInOutExpo(0.25))).toBeCloseTo(0.25, 5);
+    expect(easeInOutExpo(inverseEaseInOutExpo(0.75))).toBeCloseTo(0.75, 5);
 
     const n = 21;
     const before = new Array<PublicCellState>(n).fill('hidden');
@@ -517,16 +520,16 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     const dPrevLast = soloMap.get(19)?.delayMs ?? 0;
     const dLast = soloMap.get(20)?.delayMs ?? 0;
 
-    // Bell-shaped velocity curve: middle gap is strictly smaller (faster) than start & end gaps.
-    expect(dMidB - dMidA).toBeLessThan(d1 - d0);
-    expect(dMidB - dMidA).toBeLessThan(dLast - dPrevLast);
+    // Bell-shaped velocity curve: middle gap is dramatically smaller (faster) than start & end gaps.
+    expect(dMidB - dMidA).toBeLessThan((d1 - d0) / 5);
+    expect(dMidB - dMidA).toBeLessThan((dLast - dPrevLast) / 5);
     expect(Math.abs((d1 - d0) - (dLast - dPrevLast))).toBeLessThanOrEqual(2);
     expect(soloMap.get(0)?.easing).toBe('inOut');
 
-    // Individual Solo win auto-flag uses easeInOutCubic (slower early progress than easeOutCubic).
-    const earlySample = solo.getCellAnim(0, 1000 + d0 + 80);
+    // Individual Solo win auto-flag uses easeInOutExpo.
+    const earlySample = solo.getCellAnim(0, 1000 + d0 + 100);
     expect(earlySample?.waiting).toBeUndefined();
-    const expectedEaseInOut = easeInOutCubic(earlySample!.raw);
+    const expectedEaseInOut = easeInOutExpo(earlySample!.raw);
     expect(earlySample!.progress).toBeCloseTo(expectedEaseInOut, 4);
 
     // Multiplayer remains linear stagger with easeOutCubic.

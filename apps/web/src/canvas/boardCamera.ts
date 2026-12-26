@@ -4,10 +4,14 @@ export const OVERSCROLL_MIN_PX = 44;
 export const OVERSCROLL_MAX_PX = 64;
 export const SOLO_OPENING_SHORT_CELLS = 6;
 export const SOLO_OPENING_LONG_CELLS = 10;
+export const SOLO_OPENING_DESKTOP_MIN_WIDTH = 768;
+export const SOLO_OPENING_DESKTOP_COLS = 30;
+export const SOLO_OPENING_DESKTOP_ROWS = 15;
 
 /**
- * Computes the dynamic Solo opening focus zoom so roughly 6x10 cells
- * (oriented to match portrait vs landscape viewports) fill the viewport.
+ * Computes the dynamic Solo opening focus zoom:
+ * - Mobile / narrow viewports: roughly 6x10 visible cells (oriented to portrait/landscape).
+ * - Desktop / wide viewports: roughly 30x15 visible cells, clamped cleanly to never zoom out past the full board.
  */
 export function computeOpeningFocusZoom(
   viewportWidth: number,
@@ -19,9 +23,18 @@ export function computeOpeningFocusZoom(
   if (viewportWidth <= 0 || viewportHeight <= 0 || effectiveCell <= 0) {
     return 1;
   }
-  const isPortrait = viewportHeight >= viewportWidth;
-  const targetCols = isPortrait ? SOLO_OPENING_SHORT_CELLS : SOLO_OPENING_LONG_CELLS;
-  const targetRows = isPortrait ? SOLO_OPENING_LONG_CELLS : SOLO_OPENING_SHORT_CELLS;
+  const isDesktopWide =
+    viewportWidth > SOLO_OPENING_DESKTOP_MIN_WIDTH && viewportWidth > viewportHeight;
+  let targetCols: number;
+  let targetRows: number;
+  if (isDesktopWide) {
+    targetCols = SOLO_OPENING_DESKTOP_COLS;
+    targetRows = SOLO_OPENING_DESKTOP_ROWS;
+  } else {
+    const isPortrait = viewportHeight >= viewportWidth;
+    targetCols = isPortrait ? SOLO_OPENING_SHORT_CELLS : SOLO_OPENING_LONG_CELLS;
+    targetRows = isPortrait ? SOLO_OPENING_LONG_CELLS : SOLO_OPENING_SHORT_CELLS;
+  }
   const fitColsZoom = viewportWidth / (targetCols * effectiveCell);
   const fitRowsZoom = viewportHeight / (targetRows * effectiveCell);
   return clampZoom(Math.min(fitColsZoom, fitRowsZoom));
