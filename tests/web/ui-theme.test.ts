@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PublicCellState } from '@minesweeper/protocol';
+import { BoardAnimationController } from '../../apps/web/src/canvas/boardAnimations';
 import {
   getContrastRatio,
   getRelativeLuminance,
@@ -1402,10 +1403,12 @@ describe('Clean UI & board theme', () => {
     }
   });
 
-  it('keeps Clean unrevealed contour corners and dividers deferred until reveal wave cells settle', () => {
-    const { canvas, pathFills, pathStrokes } = createMockCanvas();
+  it('renders Clean reveal wave as cover overlay over final rounded contour with synced corner patches and divider fade', () => {
+    const { canvas, fills, pathFills, pathStrokes } = createMockCanvas();
+    const anim = new BoardAnimationController({ pacing: 'solo' });
     const renderer = new BoardRenderer(canvas, {
       interactive: false,
+      anim,
       callbacks: {
         isAnimationsEnabled: () => true,
         getUiTheme: () => 'clean',
@@ -1425,13 +1428,16 @@ describe('Clean UI & board theme', () => {
       nowMs: 1000,
     });
 
-    // Reveal a 3x3 top-left pocket at t = 1050 (wave cells are waiting/animating).
+    // Reveal top-left 3x3 minus (2,2) so (2,2) is a permanently hidden cell with a convex
+    // top-left corner touching waiting wave cells (2,1) and (1,2) from origin (0,0).
     const pocketBoard: PublicCellState[] = [
       'revealed', 'revealed', 'revealed', 'hidden',
       'revealed', 'revealed', 'revealed', 'hidden',
-      'revealed', 'revealed', 'revealed', 'hidden',
+      'revealed', 'revealed', 'hidden', 'hidden',
       'hidden', 'hidden', 'hidden', 'hidden',
     ];
+    anim.setNextRevealOrigin({ x: 0, y: 0 });
+    fills.length = 0;
     pathFills.length = 0;
     pathStrokes.length = 0;
     renderer.render({
@@ -1444,13 +1450,30 @@ describe('Clean UI & board theme', () => {
     });
 
     expect(renderer.hasActiveAnimations(1050)).toBe(true);
-    const pendingHiddenFill = pathFills.find(
+    const waveHiddenFill = pathFills.find(
       (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
     );
-    expect(pendingHiddenFill?.arcTos).toHaveLength(4);
+    expect(waveHiddenFill).toBeDefined();
+    expect(waveHiddenFill!.arcTos.length).toBeGreaterThan(4);
+
+    // Permanently hidden cell (2,2) gets a convex corner cover patch while (2,1) & (1,2) are waiting.
+    const s = canvas.width / 4;
+    const cornerPatch = fills.find(
+      (f) =>
+        f.style === CLEAN_HIDDEN_BG &&
+        Math.abs(f.x - 2 * s) < 0.01 &&
+        Math.abs(f.y - 2 * s) < 0.01 &&
+        f.w < s * 0.5 &&
+        f.h < s * 0.5,
+    );
+    expect(cornerPatch).toBeDefined();
+    // Waiting cells must not produce settled divider ticks ahead of the wave.
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
 
-    // After reveal wave finishes at t = 2000, unrevealed contour carves the L-shape (>4 corners) and dividers render.
+    // After reveal wave finishes at t = 2000, the final Layer 2 contour arcTos match mid-wave
+    // identically (zero transient inner holes / stray corner triangles), corner patch disappears,
+    // and settled interior divider ticks render.
+    fills.length = 0;
     pathFills.length = 0;
     pathStrokes.length = 0;
     renderer.render({
@@ -1466,7 +1489,16 @@ describe('Clean UI & board theme', () => {
     const settledHiddenFill = pathFills.find(
       (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
     );
-    expect((settledHiddenFill?.arcTos.length ?? 0)).toBeGreaterThan(4);
+    expect(settledHiddenFill?.arcTos).toEqual(waveHiddenFill?.arcTos);
+    const settledCornerPatch = fills.find(
+      (f) =>
+        f.style === CLEAN_HIDDEN_BG &&
+        Math.abs(f.x - 2 * s) < 0.01 &&
+        Math.abs(f.y - 2 * s) < 0.01 &&
+        f.w < s * 0.5 &&
+        f.h < s * 0.5,
+    );
+    expect(settledCornerPatch).toBeUndefined();
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(1);
   });
 

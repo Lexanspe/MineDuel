@@ -2144,7 +2144,6 @@ export class BoardRenderer {
     const radius = Math.max(3, Math.min(6, s * 0.22));
     const frameW = Math.max(1.5, Math.min(2.6, s * 0.085));
     const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
-    const rInnerConvex = Math.max(1.4, rOuter - frameW);
     const rConcaveOuter = Math.max(2.6, Math.min(6.0, s * 0.19));
 
     ctx.save();
@@ -2155,114 +2154,99 @@ export class BoardRenderer {
     ctx.fillStyle = palette.cleanRevealedBg;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Revealed cells still waiting/animating in a reveal wave keep contributing to the unrevealed
-    // contour, so its rounded corners, concave fillets, and edge patches only change once each
-    // adjacent cell finishes its own reveal (never popping in ahead of the wave).
-    // 0 = settled, 1 = waiting, 2 = animating.
-    const revealPending = this.anim.hasCellAnims() ? new Uint8Array(data.cells.length) : null;
-    let anyRevealPending = false;
-    if (revealPending) {
+    // Sample per-cell reveal progress once when animations are active so Layer 1 (opaque revealed
+    // geometry + divider ticks), Layer 2a (unrevealed cover wave overlay), and Layer 2b (digits)
+    // all stay in exact lockstep without altering the final rounded boundary contour.
+    let revealProg: Float32Array | null = null;
+    let revealRaw: Float32Array | null = null;
+    let anyRevealActive = false;
+    if (this.anim.hasCellAnims()) {
       for (let i = 0; i < data.cells.length; i++) {
         if (data.cells[i] !== 'revealed') continue;
         const ca = this.anim.getCellAnim(i, nowMs);
         if (ca && ca.type === 'reveal') {
-          revealPending[i] = ca.waiting ? 1 : 2;
-          anyRevealPending = true;
+          if (!revealProg) {
+            revealProg = new Float32Array(data.cells.length).fill(1);
+            revealRaw = new Float32Array(data.cells.length).fill(1);
+          }
+          revealProg[i] = ca.waiting ? 0 : ca.progress;
+          revealRaw![i] = ca.waiting ? 0 : ca.raw;
+          anyRevealActive = true;
         }
       }
     }
-    const isRevealSettled = (idx: number): boolean =>
-      (data.cells[idx] ?? 'hidden') === 'revealed' && (!revealPending || revealPending[idx] === 0);
 
-    // Subtle, short, low-contrast centered tick marks strictly between adjacent settled revealed cells.
+    // Subtle, short, low-contrast centered tick marks strictly between adjacent revealed cells.
+    // Settled pairs batch into one stroke; active wave pairs fade in smoothly with min(pA, pB).
     const tickInset = s * 0.36;
+    const dividerLineWidth = Math.max(1, Math.min(1.25, s * 0.038));
+    const fadingDividers: Array<{ x0: number; y0: number; x1: number; y1: number; alpha: number }> = [];
     ctx.beginPath();
-    let hasDividers = false;
-    for (let y = visMinY; y <= visMaxY; y++) {
-      for (let x = visMinX; x <= visMaxX; x++) {
-        if (!isRevealSettled(y * data.width + x)) continue;
-        const px = x * s;
-        const py = y * s;
-        if (x + 1 < data.width && isRevealSettled(y * data.width + (x + 1))) {
-          ctx.moveTo(px + s, py + tickInset);
-          ctx.lineTo(px + s, py + s - tickInset);
-          hasDividers = true;
-        }
-        if (y + 1 < data.height && isRevealSettled((y + 1) * data.width + x)) {
-          ctx.moveTo(px + tickInset, py + s);
-          ctx.lineTo(px + s - tickInset, py + s);
-          hasDividers = true;
-        }
-      }
-    }
-    if (hasDividers) {
-      ctx.strokeStyle = palette.cleanRevealedDivider;
-      ctx.lineWidth = Math.max(1, Math.min(1.25, s * 0.038));
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-
-    // Reveal pop-in transitions and crisp centered digits.
-    const drawRevealedCell = (x: number, y: number, idx: number): void => {
-      const px = x * s;
-      const py = y * s;
-      const cellAnim = this.anim.getCellAnim(idx, nowMs);
-
-      if (cellAnim && cellAnim.type === 'reveal') {
-        // Waiting cells are covered by the unrevealed contour itself (exact rounded geometry).
-        if (cellAnim.waiting) return;
-        const fillP = cellAnim.progress;
-        // Composites to the same color as fading the hidden backdrop out, but drawn over the
-        // unrevealed contour that still includes this cell until its reveal completes.
-        if (fillP > 0.01) {
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, fillP);
-          ctx.fillStyle = palette.cleanRevealedBg;
-          ctx.fillRect(px, py, s, s);
-          ctx.restore();
-        }
-
-        const coreScale = 0.34 + 0.66 * fillP;
-        const coreSize = s * coreScale;
-        const coreX = px + (s - coreSize) / 2;
-        const coreY = py + (s - coreSize) / 2;
-        ctx.fillStyle = palette.cleanRevealedBg;
-        this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, rInnerConvex * coreScale);
-        ctx.fill();
-
-        const accentAlpha = 0.16 * (1 - cellAnim.progress);
-        if (accentAlpha > 0.005) {
-          ctx.fillStyle = `rgba(129, 182, 76, ${accentAlpha.toFixed(3)})`;
-          ctx.fill();
-        }
-      }
-
-      const v = data.values[idx] ?? 0;
-      if (v > 0) {
-        ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
-        if (cellAnim && cellAnim.type === 'reveal') {
-          if (cellAnim.raw <= 0.18) return;
-          const numT = cellAnim.progress;
-          const scale = 0.66 + 0.34 * numT + 0.04 * Math.sin(numT * Math.PI);
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, numT * 1.25);
-          ctx.translate(px + s / 2, py + s / 2 + 0.5);
-          ctx.scale(scale, scale);
-          ctx.fillText(String(v), 0, 0);
-          ctx.restore();
-        } else {
-          ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
-        }
-      }
-    };
-
+    let hasSettledDividers = false;
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
         if ((data.cells[idx] ?? 'hidden') !== 'revealed') continue;
-        // Pending reveal cells are drawn after the unrevealed contour (which still covers them).
-        if (revealPending && revealPending[idx] !== 0) continue;
-        drawRevealedCell(x, y, idx);
+        const px = x * s;
+        const py = y * s;
+        if (x + 1 < data.width) {
+          const rightIdx = y * data.width + (x + 1);
+          if ((data.cells[rightIdx] ?? 'hidden') === 'revealed') {
+            const tickP = revealProg ? Math.min(revealProg[idx]!, revealProg[rightIdx]!) : 1;
+            if (tickP >= 0.999) {
+              ctx.moveTo(px + s, py + tickInset);
+              ctx.lineTo(px + s, py + s - tickInset);
+              hasSettledDividers = true;
+            } else if (tickP > 0.01) {
+              fadingDividers.push({
+                x0: px + s,
+                y0: py + tickInset,
+                x1: px + s,
+                y1: py + s - tickInset,
+                alpha: tickP,
+              });
+            }
+          }
+        }
+        if (y + 1 < data.height) {
+          const downIdx = (y + 1) * data.width + x;
+          if ((data.cells[downIdx] ?? 'hidden') === 'revealed') {
+            const tickP = revealProg ? Math.min(revealProg[idx]!, revealProg[downIdx]!) : 1;
+            if (tickP >= 0.999) {
+              ctx.moveTo(px + tickInset, py + s);
+              ctx.lineTo(px + s - tickInset, py + s);
+              hasSettledDividers = true;
+            } else if (tickP > 0.01) {
+              fadingDividers.push({
+                x0: px + tickInset,
+                y0: py + s,
+                x1: px + s - tickInset,
+                y1: py + s,
+                alpha: tickP,
+              });
+            }
+          }
+        }
+      }
+    }
+    if (hasSettledDividers) {
+      ctx.strokeStyle = palette.cleanRevealedDivider;
+      ctx.lineWidth = dividerLineWidth;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+    if (fadingDividers.length > 0) {
+      ctx.strokeStyle = palette.cleanRevealedDivider;
+      ctx.lineWidth = dividerLineWidth;
+      ctx.lineCap = 'round';
+      for (const d of fadingDividers) {
+        ctx.save();
+        ctx.globalAlpha = d.alpha;
+        ctx.beginPath();
+        ctx.moveTo(d.x0, d.y0);
+        ctx.lineTo(d.x1, d.y1);
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -2279,17 +2263,10 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2: Unrevealed (`hidden`) regions only (flagged cells are outside so borders stay straight under flags).
-    // Pending reveal-wave cells stay inside the traced contour until their own reveal completes.
-    let contourCells: readonly PublicCellState[] = visualCells;
-    if (revealPending && anyRevealPending) {
-      const next = visualCells.slice();
-      for (let i = 0; i < next.length; i++) {
-        if (revealPending[i] !== 0) next[i] = 'hidden';
-      }
-      contourCells = next;
-    }
-    const unrevLoops = tracePaddedUnrevealedLoops(contourCells, data.width, data.height, 'split');
+    // Layer 2: Final unrevealed (`hidden`) contour (flagged cells are outside so borders stay straight under flags).
+    // Pending reveal cells are NOT injected into the contour, so no transient inner holes or stray corner
+    // triangles ever form around early-settling center cells.
+    const unrevLoops = tracePaddedUnrevealedLoops(visualCells, data.width, data.height, 'split');
     if (unrevLoops.length > 0) {
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
       this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
@@ -2354,18 +2331,131 @@ export class BoardRenderer {
       ctx.restore();
     }
 
-    // Layer 2a: Animating reveal-wave cells drawn on top of the contour that still includes them.
-    if (revealPending && anyRevealPending) {
+    // Layer 2a: Unrevealed cover-wave overlay drawn over the final 100%-opaque revealed slab.
+    if (revealProg && anyRevealActive) {
+      const isHiddenOrWaiting = (cx: number, cy: number): boolean => {
+        if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return false;
+        const ci = cy * data.width + cx;
+        return visualCells[ci] === 'hidden' || (data.cells[ci] === 'revealed' && revealProg![ci] === 0);
+      };
+
+      // Part A: Single unified zero-seam cover for waiting reveal cells (no double-drawn seams).
+      ctx.beginPath();
+      let hasWaitingCover = false;
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * data.width + x;
-          if (revealPending[idx] !== 2) continue;
-          drawRevealedCell(x, y, idx);
+          if (data.cells[idx] !== 'revealed' || revealProg[idx] !== 0) continue;
+          const padL = isHiddenOrWaiting(x - 1, y) ? 0.5 : 0;
+          const padR = isHiddenOrWaiting(x + 1, y) ? 0.5 : 0;
+          const padT = isHiddenOrWaiting(x, y - 1) ? 0.5 : 0;
+          const padB = isHiddenOrWaiting(x, y + 1) ? 0.5 : 0;
+          ctx.rect(x * s - padL, y * s - padT, s + padL + padR, s + padT + padB);
+          hasWaitingCover = true;
+        }
+      }
+      if (hasWaitingCover) {
+        ctx.fillStyle = palette.cleanHiddenBg;
+        ctx.fill();
+      }
+
+      // Part B: Shrinking & fading unrevealed cover tiles for actively animating reveal cells.
+      for (let y = visMinY; y <= visMaxY; y++) {
+        for (let x = visMinX; x <= visMaxX; x++) {
+          const idx = y * data.width + x;
+          if (data.cells[idx] !== 'revealed') continue;
+          const p = revealProg[idx]!;
+          if (p <= 0 || p >= 1) continue;
+          const coverAlpha = Math.max(0, 1 - p);
+          if (coverAlpha <= 0.01) continue;
+          const px = x * s;
+          const py = y * s;
+          const coverScale = 1 - 0.62 * p;
+          const coverSize = s * coverScale;
+          const cx = px + (s - coverSize) / 2;
+          const cy = py + (s - coverSize) / 2;
+          const coverR = Math.min(rOuter * 0.8, coverSize * 0.28) * Math.min(1, p * 2.5);
+          ctx.save();
+          ctx.globalAlpha = coverAlpha;
+          ctx.fillStyle = palette.cleanHiddenBg;
+          this.drawRoundedRectPath(ctx, cx, cy, coverSize, coverSize, coverR);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Part C: Synced convex corner cover patches on permanently hidden cells touching the wave.
+      const rPatch = Math.min(s * 0.45, rOuter + 0.5);
+      const neighborRevealProg = (nx: number, ny: number): number => {
+        if (nx < 0 || ny < 0 || nx >= data.width || ny >= data.height) return -1;
+        const ni = ny * data.width + nx;
+        if (visualCells[ni] === 'hidden') return -1;
+        if (data.cells[ni] === 'revealed') return revealProg![ni]!;
+        return 1;
+      };
+      const drawCornerPatch = (rx: number, ry: number, p1: number, p2: number): void => {
+        if (p1 < 0 || p2 < 0) return;
+        const cornerP = Math.min(p1, p2);
+        if (cornerP >= 0.999) return;
+        const alpha = Math.max(0, 1 - cornerP);
+        if (alpha <= 0.01) return;
+        if (alpha < 0.999) {
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = palette.cleanHiddenBg;
+          ctx.fillRect(rx, ry, rPatch, rPatch);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = palette.cleanHiddenBg;
+          ctx.fillRect(rx, ry, rPatch, rPatch);
+        }
+      };
+      for (let y = visMinY; y <= visMaxY; y++) {
+        for (let x = visMinX; x <= visMaxX; x++) {
+          const idx = y * data.width + x;
+          if ((visualCells[idx] ?? 'hidden') !== 'hidden') continue;
+          const px = x * s;
+          const py = y * s;
+          const pTop = neighborRevealProg(x, y - 1);
+          const pBottom = neighborRevealProg(x, y + 1);
+          const pLeft = neighborRevealProg(x - 1, y);
+          const pRight = neighborRevealProg(x + 1, y);
+          drawCornerPatch(px, py, pTop, pLeft);
+          drawCornerPatch(px + s - rPatch, py, pTop, pRight);
+          drawCornerPatch(px, py + s - rPatch, pBottom, pLeft);
+          drawCornerPatch(px + s - rPatch, py + s - rPatch, pBottom, pRight);
         }
       }
     }
 
-    // Layer 2b: Flagged tiles rendered independently with distinct bg and clipped revealed-bg border.
+    // Layer 2b: Crisp centered digits on revealed cells (drawn above the cover wave).
+    for (let y = visMinY; y <= visMaxY; y++) {
+      for (let x = visMinX; x <= visMaxX; x++) {
+        const idx = y * data.width + x;
+        if ((data.cells[idx] ?? 'hidden') !== 'revealed') continue;
+        const v = data.values[idx] ?? 0;
+        if (v <= 0) continue;
+        const px = x * s;
+        const py = y * s;
+        ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
+        if (revealProg && revealProg[idx]! < 1) {
+          const raw = revealRaw![idx]!;
+          if (raw <= 0.22) continue;
+          const numT = Math.min(1, (raw - 0.22) / 0.78);
+          const scale = 0.72 + 0.28 * numT + 0.03 * Math.sin(numT * Math.PI);
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, numT * 1.15);
+          ctx.translate(px + s / 2, py + s / 2 + 0.5);
+          ctx.scale(scale, scale);
+          ctx.fillText(String(v), 0, 0);
+          ctx.restore();
+        } else {
+          ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
+        }
+      }
+    }
+
+    // Layer 2c: Flagged tiles rendered independently with distinct bg and clipped revealed-bg border.
     const flagLoops = tracePaddedPredicateLoops(
       visualCells,
       data.width,
