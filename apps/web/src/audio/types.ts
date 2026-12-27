@@ -10,7 +10,9 @@ export type GameplaySoundEvent =
   | 'mineHit'
   | 'win'
   | 'danger90'
-  | 'danger95';
+  | 'danger95'
+  | 'both90Drop'
+  | 'heartbeat';
 
 export type SoundRecipeKey =
   | 'reveal'
@@ -22,7 +24,9 @@ export type SoundRecipeKey =
   | 'mineHitFatal'
   | 'win'
   | 'danger90'
-  | 'danger95';
+  | 'danger95'
+  | 'both90Drop'
+  | 'heartbeat';
 
 export interface SoundToneVoice {
   readonly type: 'tone';

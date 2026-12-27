@@ -15,7 +15,10 @@ export const SOUND_PRESET_OPTIONS: readonly SoundPresetOption[] = [
   { id: 'muted_retro', label: 'Muted Retro' },
 ];
 
-const DANGER_ALERT_RECIPES: Pick<Record<SoundRecipeKey, SoundEventRecipe>, 'danger90' | 'danger95'> = {
+const DANGER_ALERT_RECIPES: Pick<
+  Record<SoundRecipeKey, SoundEventRecipe>,
+  'danger90' | 'danger95' | 'both90Drop' | 'heartbeat'
+> = {
   danger90: {
     voices: [
       {
@@ -99,6 +102,66 @@ const DANGER_ALERT_RECIPES: Pick<Record<SoundRecipeKey, SoundEventRecipe>, 'dang
         gain: 0.16,
         lowpassHz: 880,
         q: 0.8,
+      },
+    ],
+  },
+  both90Drop: {
+    voices: [
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 132,
+        endHz: 78,
+        pitchDropMs: 380,
+        delayMs: 0,
+        attackMs: 42,
+        decayMs: 410,
+        gain: 0.24,
+        lowpassHz: 340,
+        q: 0.7,
+      },
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 264,
+        endHz: 156,
+        pitchDropMs: 340,
+        delayMs: 22,
+        attackMs: 42,
+        decayMs: 320,
+        gain: 0.1,
+        lowpassHz: 480,
+        q: 0.75,
+      },
+    ],
+  },
+  heartbeat: {
+    voices: [
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 76,
+        endHz: 56,
+        pitchDropMs: 95,
+        delayMs: 0,
+        attackMs: 20,
+        decayMs: 115,
+        gain: 0.1,
+        lowpassHz: 240,
+        q: 0.7,
+      },
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 66,
+        endHz: 48,
+        pitchDropMs: 85,
+        delayMs: 145,
+        attackMs: 20,
+        decayMs: 100,
+        gain: 0.075,
+        lowpassHz: 210,
+        q: 0.7,
       },
     ],
   },

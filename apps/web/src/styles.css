@@ -4530,6 +4530,15 @@ select {
   animation: match-alarm-line-95 1.35s ease-in-out infinite;
 }
 
+.clean-play-header.is-match-header.is-both-90::after {
+  opacity: 1;
+  height: var(--sd-line-height, 2.5px);
+  background: #dc2626;
+  box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
+    rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
+  animation: match-alarm-line-95 var(--sd-period, 833ms) ease-in-out infinite;
+}
+
 .match-danger-vignette {
   position: fixed;
   inset: 0;
@@ -4585,6 +4594,53 @@ select {
 .match-danger-vignette.is-danger-95::after {
   opacity: 1;
   animation: match-vignette-heartbeat-95 1.35s ease-in-out infinite;
+}
+
+.match-danger-vignette.is-both-90 {
+  opacity: var(--sd-vignette-max, 0.7);
+}
+
+.match-danger-vignette.is-both-90::after {
+  opacity: 1;
+  animation: match-vignette-sudden-death var(--sd-period, 833ms) ease-in-out infinite;
+}
+
+@keyframes match-vignette-sudden-death {
+  0%,
+  100% {
+    opacity: 0.58;
+  }
+  16% {
+    opacity: 1;
+  }
+  30% {
+    opacity: 0.72;
+  }
+  44% {
+    opacity: 0.94;
+  }
+  68% {
+    opacity: 0.58;
+  }
+}
+
+@keyframes match-pill-sudden-death {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.08);
+  }
+  16% {
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, var(--sd-pill-ring, 0.28));
+  }
+  32% {
+    box-shadow: 0 0 0 1px rgba(220, 38, 38, calc(var(--sd-pill-ring, 0.28) * 0.5));
+  }
+  46% {
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, calc(var(--sd-pill-ring, 0.28) * 0.85));
+  }
+  70% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.08);
+  }
 }
 
 @keyframes match-vignette-breathe-90 {
@@ -4831,6 +4887,14 @@ select {
   color: var(--accent);
 }
 
+.clean-progress-pill.is-sudden-death {
+  animation: match-pill-sudden-death var(--sd-period, 833ms) ease-in-out infinite;
+}
+
+.clean-progress-pill.is-sudden-death:not(.is-leader) {
+  border-color: rgba(202, 52, 49, calc(0.32 + var(--sd-intensity, 0.5) * 0.42));
+}
+
 .clean-progress-pill.is-trailing:not(.is-danger-90):not(.is-danger-95) .clean-opp-dot,
 .clean-progress-pill.is-trailing:not(.is-danger-90):not(.is-danger-95) .clean-opp-fill {
   background: var(--text-dim);
@@ -4933,9 +4997,20 @@ select {
 
 .no-animations .clean-play-header.is-match-header.is-danger-90::after,
 .no-animations .clean-play-header.is-match-header.is-danger-95::after,
+.no-animations .clean-play-header.is-match-header.is-both-90::after,
 .no-animations .match-danger-vignette.is-danger-90::before,
-.no-animations .match-danger-vignette.is-danger-95::after {
+.no-animations .match-danger-vignette.is-danger-95::after,
+.no-animations .match-danger-vignette.is-both-90::after,
+.no-animations .clean-progress-pill.is-sudden-death {
   animation: none;
+}
+
+.no-animations .clean-play-header.is-match-header.is-danger-90::after,
+.no-animations .clean-play-header.is-match-header.is-danger-95::after,
+.no-animations .clean-play-header.is-match-header.is-both-90::after,
+.no-animations .match-danger-vignette.is-danger-90::before,
+.no-animations .match-danger-vignette.is-danger-95::after,
+.no-animations .match-danger-vignette.is-both-90::after {
   opacity: 0.85;
 }
 
@@ -4951,10 +5026,15 @@ select {
     background: rgba(202, 52, 49, 0.32);
     box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.7);
   }
+  .clean-progress-pill.is-sudden-death {
+    animation: none !important;
+  }
   .clean-play-header.is-match-header.is-danger-90::after,
   .clean-play-header.is-match-header.is-danger-95::after,
+  .clean-play-header.is-match-header.is-both-90::after,
   .match-danger-vignette.is-danger-90::before,
-  .match-danger-vignette.is-danger-95::after {
+  .match-danger-vignette.is-danger-95::after,
+  .match-danger-vignette.is-both-90::after {
     animation: none !important;
     opacity: 0.85;
   }
@@ -8537,6 +8617,15 @@ body.replay-inspect-open {
   animation: match-vignette-heartbeat-95 1.35s ease-in-out infinite;
 }
 
+.debug-pov-vignette.is-both-90 {
+  opacity: var(--sd-vignette-max, 0.7);
+}
+
+.debug-pov-vignette.is-both-90::after {
+  opacity: 1;
+  animation: match-vignette-sudden-death var(--sd-period, 833ms) ease-in-out infinite;
+}
+
 .debug-pov-header {
   position: relative;
   z-index: 6;
@@ -8573,6 +8662,15 @@ body.replay-inspect-open {
   height: 3px;
   background: #ef4444;
   animation: match-alarm-line-95 1.35s ease-in-out infinite;
+}
+
+.debug-pov-header.is-both-90::after {
+  opacity: 1;
+  height: var(--sd-line-height, 2.5px);
+  background: #dc2626;
+  box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
+    rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
+  animation: match-alarm-line-95 var(--sd-period, 833ms) ease-in-out infinite;
 }
 
 .debug-pov-toprow {
@@ -8676,8 +8774,10 @@ body.replay-inspect-open {
 
 .no-animations .debug-pov-vignette.is-danger-90::before,
 .no-animations .debug-pov-vignette.is-danger-95::after,
+.no-animations .debug-pov-vignette.is-both-90::after,
 .no-animations .debug-pov-header.is-danger-90::after,
-.no-animations .debug-pov-header.is-danger-95::after {
+.no-animations .debug-pov-header.is-danger-95::after,
+.no-animations .debug-pov-header.is-both-90::after {
   animation: none;
   opacity: 0.85;
 }
@@ -8685,8 +8785,10 @@ body.replay-inspect-open {
 @media (prefers-reduced-motion: reduce) {
   .debug-pov-vignette.is-danger-90::before,
   .debug-pov-vignette.is-danger-95::after,
+  .debug-pov-vignette.is-both-90::after,
   .debug-pov-header.is-danger-90::after,
-  .debug-pov-header.is-danger-95::after {
+  .debug-pov-header.is-danger-95::after,
+  .debug-pov-header.is-both-90::after {
     animation: none !important;
     opacity: 0.85;
   }

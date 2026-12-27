@@ -6,6 +6,7 @@ import type { PlayerRoundStats } from '@minesweeper/protocol';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import {
   buildBoardOutcomeBanner,
+  computeSuddenDeathMetrics,
   evaluateMatchProgressState,
   formatHumanOutcomeReason,
   MatchViewController,
@@ -521,13 +522,50 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: false,
       oppTrailing: false,
       dangerLevel: 'none',
+      suddenDeath: null,
     });
 
-    // Self ahead -> theme highlight on self pill only (even if opponent >= 95%).
+    // Both >= 90% enters Sudden Death (both90), keeps leader highlight on whoever leads, and scales smoothly.
+    const selfLeadSd = evaluateMatchProgressState({
+      myProgress: 96,
+      opponentProgress: 95,
+      isLive: true,
+      dangerAlertEnabled: true,
+    });
+    expect(selfLeadSd.leader).toBe('self');
+    expect(selfLeadSd.selfLeaderHighlight).toBe(true);
+    expect(selfLeadSd.oppLeaderHighlight).toBe(false);
+    expect(selfLeadSd.dangerLevel).toBe('both90');
+    expect(selfLeadSd.suddenDeath?.leaderProgress).toBe(96);
+
+    const tieSd = evaluateMatchProgressState({
+      myProgress: 95,
+      opponentProgress: 95,
+      isLive: true,
+      dangerAlertEnabled: true,
+    });
+    expect(tieSd.leader).toBe('none');
+    expect(tieSd.selfLeaderHighlight).toBe(false);
+    expect(tieSd.oppLeaderHighlight).toBe(false);
+    expect(tieSd.dangerLevel).toBe('both90');
+
+    // Continuous BPM & gain curve check: 72 BPM at 90%, ~95 BPM at 95%, ~120 BPM at 99%.
+    const sd90 = computeSuddenDeathMetrics(90);
+    const sd95 = computeSuddenDeathMetrics(95);
+    const sd99 = computeSuddenDeathMetrics(99);
+    expect(sd90.bpm).toBe(72);
+    expect(sd95.bpm).toBe(95);
+    expect(sd99.bpm).toBe(120);
+    expect(sd95.periodMs).toBeLessThan(sd90.periodMs);
+    expect(sd99.periodMs).toBeLessThan(sd95.periodMs);
+    expect(sd99.audioGainScale).toBeGreaterThan(sd95.audioGainScale);
+    expect(sd95.audioGainScale).toBeGreaterThan(sd90.audioGainScale);
+
+    // Self >= 90% while opponent < 90% stays completely normal.
     expect(
       evaluateMatchProgressState({
-        myProgress: 96,
-        opponentProgress: 95,
+        myProgress: 94,
+        opponentProgress: 60,
         isLive: true,
         dangerAlertEnabled: true,
       }),
@@ -538,6 +576,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: false,
       oppTrailing: true,
       dangerLevel: 'none',
+      suddenDeath: null,
     });
 
     // Opponent ahead below 90% -> normal theme leader wrap on opponent.
@@ -555,6 +594,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: true,
       oppTrailing: false,
       dangerLevel: 'none',
+      suddenDeath: null,
     });
 
     // Behind at 90%-94% -> semantic danger90 overrides theme leader wrap.
@@ -572,6 +612,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: true,
       oppTrailing: false,
       dangerLevel: 'danger90',
+      suddenDeath: null,
     });
 
     // Behind at 95%+ -> intensified danger95 overrides theme leader wrap.
@@ -589,6 +630,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: true,
       oppTrailing: false,
       dangerLevel: 'danger95',
+      suddenDeath: null,
     });
 
     // Danger alert OFF -> suppresses danger while preserving normal leader wrap.
@@ -606,6 +648,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: true,
       oppTrailing: false,
       dangerLevel: 'none',
+      suddenDeath: null,
     });
 
     // Round ended -> no danger pulse.
@@ -623,10 +666,16 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       selfTrailing: true,
       oppTrailing: false,
       dangerLevel: 'none',
+      suddenDeath: null,
     });
 
     // Anti-spam per-round audio capping.
-    const state: DangerAlertAudioState = { roundKey: null, played90Alert: false, played95Alert: false };
+    const state: DangerAlertAudioState = {
+      roundKey: null,
+      played90Alert: false,
+      played95Alert: false,
+      playedBoth90Alert: false,
+    };
     expect(resolveDangerAlertSound(state, 'm1:1', 'danger90')).toBe('danger90');
     expect(resolveDangerAlertSound(state, 'm1:1', 'none')).toBeNull();
     expect(resolveDangerAlertSound(state, 'm1:1', 'danger90')).toBeNull();
@@ -639,6 +688,14 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(state.played95Alert).toBe(true);
     expect(resolveDangerAlertSound(state, 'm1:2', 'danger90')).toBeNull();
     expect(resolveDangerAlertSound(state, 'm1:2', 'danger95')).toBeNull();
+
+    // Both 90+ Sudden Death plays both90Drop once and suppresses any separate 95% spike.
+    expect(resolveDangerAlertSound(state, 'm1:3', 'both90')).toBe('both90Drop');
+    expect(state.playedBoth90Alert).toBe(true);
+    expect(state.played90Alert).toBe(true);
+    expect(state.played95Alert).toBe(true);
+    expect(resolveDangerAlertSound(state, 'm1:3', 'both90')).toBeNull();
+    expect(resolveDangerAlertSound(state, 'm1:3', 'danger95')).toBeNull();
   });
 
   it('renders dual progress pills across Both/Opponent/Self modes, preserves core stats, and themes active match chrome', () => {
@@ -722,5 +779,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).toMatch(/\.match-danger-vignette\s*\{[^}]*pointer-events:\s*none;[^}]*transition:\s*opacity\s+500ms\s+ease;/);
     expect(css).toMatch(/\.clean-play-header\.is-match-header::after\s*\{/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.match-danger-vignette\.is-danger-95::after/);
+    expect(css).toMatch(/\.match-danger-vignette\.is-both-90::after\s*\{[^}]*var\(--sd-period/);
+    expect(css).toMatch(/\.clean-play-header\.is-match-header\.is-both-90::after\s*\{[^}]*var\(--sd-line-height/);
+    expect(css).toMatch(/\.clean-progress-pill\.is-sudden-death\s*\{[^}]*var\(--sd-period/);
   });
 });

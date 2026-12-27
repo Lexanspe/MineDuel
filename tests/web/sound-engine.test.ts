@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HeartbeatAudioController } from '../../apps/web/src/audio/heartbeatLoop';
 import { SOUND_PRESETS } from '../../apps/web/src/audio/presets';
 import {
   EVENT_COOLDOWN_MS,
@@ -375,5 +376,87 @@ describe('SoloGameSession sound event classification', () => {
     });
     expect(zeroVol.play('danger90', { force: true })).toBe(false);
     expect(zeroVol.play('danger95', { force: true })).toBe(false);
+  });
+
+  it('provides muffled both90Drop and heartbeat recipes with gainScale and phase-continuous HeartbeatAudioController', () => {
+    const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
+    for (const id of presetIds) {
+      const preset = SOUND_PRESETS[id];
+      const revealTone = preset.events.reveal.voices.find((v) => v.type === 'tone');
+      const revealGain = revealTone && revealTone.type === 'tone' ? revealTone.gain : 0.3;
+
+      for (const key of ['both90Drop', 'heartbeat'] as const) {
+        const recipe = preset.events[key];
+        expect(recipe.voices.length).toBeGreaterThanOrEqual(2);
+        for (const v of recipe.voices) {
+          expect(v.type).toBe('tone');
+          expect(v.attackMs).toBeGreaterThanOrEqual(20);
+          if (v.type === 'tone') {
+            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(600);
+            if (key === 'heartbeat') {
+              expect(v.gain).toBeLessThan(revealGain * 0.5);
+            }
+          }
+        }
+      }
+
+      const mock = createMockAudioContext();
+      const engine = new SoundEngine({
+        preset: id,
+        volume: 0.6,
+        contextFactory: () => mock.ctx,
+      });
+      expect(engine.play('both90Drop', { force: true })).toBe(true);
+      expect(engine.play('heartbeat', { force: true, gainScale: 1.2 })).toBe(true);
+      const gainLow = createMockAudioContext();
+      const engLow = new SoundEngine({
+        preset: id,
+        volume: 0.6,
+        contextFactory: () => gainLow.ctx,
+      });
+      engLow.play('heartbeat', { force: true, gainScale: 0.5 });
+      const gainHigh = createMockAudioContext();
+      const engHigh = new SoundEngine({
+        preset: id,
+        volume: 0.6,
+        contextFactory: () => gainHigh.ctx,
+      });
+      engHigh.play('heartbeat', { force: true, gainScale: 1.2 });
+      expect(Math.max(...gainHigh.startedOscGains)).toBeGreaterThan(Math.max(...gainLow.startedOscGains));
+    }
+
+    // HeartbeatAudioController updates tempo smoothly without resetting active timer and stops cleanly.
+    const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+    const beats: number[] = [];
+    const loop = new HeartbeatAudioController((g) => beats.push(g), {
+      setTimer: (fn, ms) => {
+        const entry = { fn, ms, cleared: false };
+        scheduled.push(entry);
+        return entry as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: (handle) => {
+        (handle as unknown as { cleared: boolean }).cleared = true;
+      },
+    });
+
+    loop.update(true, 833, 0.8);
+    expect(loop.isActive()).toBe(true);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]!.ms).toBe(Math.round(833 * 0.65));
+
+    // Smooth tempo/gain update mid-cycle does NOT cancel or re-schedule the in-flight beat.
+    loop.update(true, 632, 1.05);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]!.cleared).toBe(false);
+
+    // Firing beat 1 uses updated gainScale and schedules next beat at updated periodMs.
+    scheduled[0]!.fn();
+    expect(beats).toEqual([1.05]);
+    expect(scheduled).toHaveLength(2);
+    expect(scheduled[1]!.ms).toBe(632);
+
+    loop.stop();
+    expect(loop.isActive()).toBe(false);
+    expect(scheduled[1]!.cleared).toBe(true);
   });
 });

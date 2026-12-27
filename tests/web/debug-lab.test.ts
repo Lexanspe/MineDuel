@@ -20,8 +20,18 @@ import {
 } from '../../apps/web/src/views/matchView';
 
 function simulateScenarioAlerts(scenario: DebugScenarioDefinition, roundKey: string) {
-  const stateA: DangerAlertAudioState = { roundKey: null, played90Alert: false, played95Alert: false };
-  const stateB: DangerAlertAudioState = { roundKey: null, played90Alert: false, played95Alert: false };
+  const stateA: DangerAlertAudioState = {
+    roundKey: null,
+    played90Alert: false,
+    played95Alert: false,
+    playedBoth90Alert: false,
+  };
+  const stateB: DangerAlertAudioState = {
+    roundKey: null,
+    played90Alert: false,
+    played95Alert: false,
+    playedBoth90Alert: false,
+  };
   const playedA: string[] = [];
   const playedB: string[] = [];
 
@@ -138,28 +148,35 @@ describe('Debug Scenario Sandbox', () => {
       playedB: ['danger95'],
     });
 
-    // 3. Relentless Lead Swap (90%+ Ping-Pong): max once per threshold per POV despite 7 swaps.
+    // 3. Relentless Lead Swap (90%+ Ping-Pong): enters Both 90+ once with both90Drop and zero 95% spike across swaps.
     expect(simulateScenarioAlerts(getDebugScenario('lead_swap_ping_pong'), 's3:1')).toEqual({
-      playedA: ['danger90', 'danger95'],
-      playedB: ['danger90', 'danger95'],
+      playedA: ['both90Drop'],
+      playedB: ['danger90', 'both90Drop'],
     });
 
-    // 4. Tie Standoff: zero leader wrap and zero danger alert while tied at 90% and 95%.
+    // 4. Tie Standoff: no leader wrap while tied at 90% and 95%, and continuous Both 90+ scaling climbs smoothly.
     const tie = getDebugScenario('tie_standoff');
-    for (const atMs of [1200, 3400]) {
-      const frame = sampleDebugScenarioFrame(tie, atMs);
-      expect(frame.playerA.progressPct).toBe(frame.playerB.progressPct);
-      const evalA = evaluateMatchProgressState({
-        myProgress: frame.playerA.progressPct,
-        opponentProgress: frame.playerB.progressPct,
-        isLive: frame.isLive,
-        dangerAlertEnabled: true,
-      });
-      expect(evalA.leader).toBe('none');
-      expect(evalA.dangerLevel).toBe('none');
-      expect(evalA.selfLeaderHighlight).toBe(false);
-      expect(evalA.oppLeaderHighlight).toBe(false);
-    }
+    const tie90 = sampleDebugScenarioFrame(tie, 1200);
+    const tie95 = sampleDebugScenarioFrame(tie, 3400);
+    const evalTie90 = evaluateMatchProgressState({
+      myProgress: tie90.playerA.progressPct,
+      opponentProgress: tie90.playerB.progressPct,
+      isLive: tie90.isLive,
+      dangerAlertEnabled: true,
+    });
+    const evalTie95 = evaluateMatchProgressState({
+      myProgress: tie95.playerA.progressPct,
+      opponentProgress: tie95.playerB.progressPct,
+      isLive: tie95.isLive,
+      dangerAlertEnabled: true,
+    });
+    expect(evalTie90.leader).toBe('none');
+    expect(evalTie90.selfLeaderHighlight).toBe(false);
+    expect(evalTie90.oppLeaderHighlight).toBe(false);
+    expect(evalTie90.dangerLevel).toBe('both90');
+    expect(evalTie95.leader).toBe('none');
+    expect(evalTie95.dangerLevel).toBe('both90');
+    expect(evalTie95.suddenDeath!.bpm).toBeGreaterThan(evalTie90.suddenDeath!.bpm);
 
     // 5. Comeback / Late Mine: A hits mine at 97% in Classic mode, then B ties (clearing B danger) and wins.
     const comeback = getDebugScenario('comeback_late_mine');
@@ -168,14 +185,14 @@ describe('Debug Scenario Sandbox', () => {
     expect(mineStep.playerA.mineHitNow).toBe(true);
     expect(mineStep.playerA.cells.includes('mine_hit')).toBe(true);
     const tiedComeback = sampleDebugScenarioFrame(comeback, 6500);
-    expect(
-      evaluateMatchProgressState({
-        myProgress: tiedComeback.playerB.progressPct,
-        opponentProgress: tiedComeback.playerA.progressPct,
-        isLive: tiedComeback.isLive,
-        dangerAlertEnabled: true,
-      }).dangerLevel,
-    ).toBe('none');
+    const tiedComebackEval = evaluateMatchProgressState({
+      myProgress: tiedComeback.playerB.progressPct,
+      opponentProgress: tiedComeback.playerA.progressPct,
+      isLive: tiedComeback.isLive,
+      dangerAlertEnabled: true,
+    });
+    expect(tiedComebackEval.leader).toBe('none');
+    expect(tiedComebackEval.dangerLevel).toBe('both90');
     const finalComeback = sampleDebugScenarioFrame(comeback, comeback.finishAtMs);
     expect(finalComeback.isLive).toBe(false);
     expect(finalComeback.winner).toBe('B');
@@ -259,32 +276,44 @@ describe('Debug Scenario Sandbox', () => {
       expect(panelA.classList.contains('is-audio-dimmed')).toBe(false);
       expect(panelB.classList.contains('is-audio-dimmed')).toBe(true);
 
-      // Simulate alert flags set, then scrub backward -> both alert flags reset cleanly.
+      // Simulate alert flags set, then scrub backward -> all 3 alert flags reset cleanly and heartbeat stops.
       const internal = ctrl as unknown as {
         dangerAudio: { A: DangerAlertAudioState; B: DangerAlertAudioState };
+        heartbeat: { isActive: () => boolean; update: (a: boolean, p: number, g: number) => void };
         roundToken: number;
         offsetMs: number;
         paintFrame: (root: HTMLElement, allowAudio: boolean) => void;
       };
       internal.dangerAudio.B.played90Alert = true;
       internal.dangerAudio.B.played95Alert = true;
+      internal.dangerAudio.B.playedBoth90Alert = true;
+      internal.heartbeat.update(true, 700, 0.9);
+      expect(internal.heartbeat.isActive()).toBe(true);
       const prevToken = internal.roundToken;
       scrubber.value = '0';
       scrubber.dispatch('input', { target: scrubber });
       expect(internal.roundToken).toBeGreaterThan(prevToken);
       expect(internal.dangerAudio.B.played90Alert).toBe(false);
       expect(internal.dangerAudio.B.played95Alert).toBe(false);
+      expect(internal.dangerAudio.B.playedBoth90Alert).toBe(false);
+      expect(internal.heartbeat.isActive()).toBe(false);
 
-      // Restart resets flags too.
+      // Restart resets flags and stops heartbeat too.
       internal.dangerAudio.B.played90Alert = true;
+      internal.dangerAudio.B.playedBoth90Alert = true;
+      internal.heartbeat.update(true, 700, 0.9);
       restartBtn.dispatch('click', {});
       expect(internal.dangerAudio.B.played90Alert).toBe(false);
+      expect(internal.dangerAudio.B.playedBoth90Alert).toBe(false);
+      expect(internal.heartbeat.isActive()).toBe(false);
       expect(internal.offsetMs).toBe(0);
 
       // Switching scenarios resets flags and selects direct_jump_85_97.
       internal.dangerAudio.B.played95Alert = true;
+      internal.dangerAudio.B.playedBoth90Alert = true;
       scenarioBtn2.dispatch('click', {});
       expect(internal.dangerAudio.B.played95Alert).toBe(false);
+      expect(internal.dangerAudio.B.playedBoth90Alert).toBe(false);
 
       // Confirm audioFocus=A suppresses danger95 audio from POV B while allowing POV A.
       soundPlay.mockClear();

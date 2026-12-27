@@ -162,7 +162,7 @@ export class SoundEngine {
     return true;
   }
 
-  play(event: GameplaySoundEvent, opts?: { fatal?: boolean; force?: boolean }): boolean {
+  play(event: GameplaySoundEvent, opts?: { fatal?: boolean; force?: boolean; gainScale?: number }): boolean {
     if (this.preset === 'off' || this.volume <= 0.001) return false;
 
     const now = this.nowMs();
@@ -193,7 +193,12 @@ export class SoundEngine {
     const applyJitter =
       event === 'reveal' || event === 'flag' || event === 'unflag' || event === 'chord';
     const pitchMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.pitchPct : 1;
-    const gainMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.gainPct : 1;
+    const baseGainMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.gainPct : 1;
+    const extraScale =
+      typeof opts?.gainScale === 'number' && Number.isFinite(opts.gainScale)
+        ? Math.max(0.05, Math.min(2.0, opts.gainScale))
+        : 1;
+    const gainMul = baseGainMul * extraScale;
 
     const baseTime = ctx.currentTime;
     for (const voice of recipe.voices) {
