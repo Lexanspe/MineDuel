@@ -258,20 +258,35 @@ describe('Debug Scenario Sandbox', () => {
       expect(panelA.classList.contains('is-audio-dimmed')).toBe(false);
       expect(panelB.classList.contains('is-audio-dimmed')).toBe(true);
 
-      // Simulate alert flags set, then scrub backward -> all 4 alert/latch flags reset cleanly and heartbeat stops.
+      // Simulate alert flags set, then scrub backward -> all 4 alert/latch flags reset cleanly and groove stops silently.
       const internal = ctrl as unknown as {
         dangerAudio: { A: DangerAlertAudioState; B: DangerAlertAudioState };
-        heartbeat: { isActive: () => boolean; update: (a: boolean, p: number, g: number, t?: boolean) => void };
+        groove: {
+          isActive: () => boolean;
+          update: (
+            a: boolean,
+            p: { stepMs: number; gainScale: number; filterScale: number; tickGainScale: number; highTensionTick: boolean },
+          ) => void;
+        };
         roundToken: number;
         offsetMs: number;
         paintFrame: (root: HTMLElement, allowAudio: boolean) => void;
+        triggerEndgame: (root: HTMLElement, nowMs: number) => void;
+        endgameTriggered: boolean;
+      };
+      const grooveParams = {
+        stepMs: 220,
+        gainScale: 0.9,
+        filterScale: 1.0,
+        tickGainScale: 0.8,
+        highTensionTick: false,
       };
       internal.dangerAudio.B.played50Alert = true;
       internal.dangerAudio.B.played70Alert = true;
       internal.dangerAudio.B.playedSuddenDeathEntry = true;
       internal.dangerAudio.B.suddenDeathLatched = true;
-      internal.heartbeat.update(true, 700, 0.9, false);
-      expect(internal.heartbeat.isActive()).toBe(true);
+      internal.groove.update(true, grooveParams);
+      expect(internal.groove.isActive()).toBe(true);
       const prevToken = internal.roundToken;
       scrubber.value = '0';
       scrubber.dispatch('input', { target: scrubber });
@@ -280,17 +295,19 @@ describe('Debug Scenario Sandbox', () => {
       expect(internal.dangerAudio.B.played70Alert).toBe(false);
       expect(internal.dangerAudio.B.playedSuddenDeathEntry).toBe(false);
       expect(internal.dangerAudio.B.suddenDeathLatched).toBe(false);
-      expect(internal.heartbeat.isActive()).toBe(false);
+      expect(internal.groove.isActive()).toBe(false);
+      expect(soundPlay).not.toHaveBeenCalledWith('suddenDeathFinish', expect.anything());
 
-      // Restart resets flags and stops heartbeat too.
+      // Restart resets flags and stops groove silently too.
       internal.dangerAudio.B.played50Alert = true;
       internal.dangerAudio.B.suddenDeathLatched = true;
-      internal.heartbeat.update(true, 700, 0.9, true);
+      internal.groove.update(true, { ...grooveParams, highTensionTick: true });
       restartBtn.dispatch('click', {});
       expect(internal.dangerAudio.B.played50Alert).toBe(false);
       expect(internal.dangerAudio.B.suddenDeathLatched).toBe(false);
-      expect(internal.heartbeat.isActive()).toBe(false);
+      expect(internal.groove.isActive()).toBe(false);
       expect(internal.offsetMs).toBe(0);
+      expect(soundPlay).not.toHaveBeenCalledWith('suddenDeathFinish', expect.anything());
 
       // Switching scenarios resets flags and selects direct_jump_45_74.
       internal.dangerAudio.B.played70Alert = true;
@@ -298,6 +315,14 @@ describe('Debug Scenario Sandbox', () => {
       scenarioBtn2.dispatch('click', {});
       expect(internal.dangerAudio.B.played70Alert).toBe(false);
       expect(internal.dangerAudio.B.suddenDeathLatched).toBe(false);
+
+      // Confirm triggerEndgame stops an active groove cleanly and plays finish chime once.
+      soundPlay.mockClear();
+      internal.groove.update(true, grooveParams);
+      internal.endgameTriggered = false;
+      internal.triggerEndgame(fakeRoot, 100);
+      expect(internal.groove.isActive()).toBe(false);
+      expect(soundPlay).toHaveBeenCalledWith('suddenDeathFinish', { force: true });
 
       // Confirm audioFocus=A suppresses warn70 audio from POV B while allowing POV A.
       soundPlay.mockClear();

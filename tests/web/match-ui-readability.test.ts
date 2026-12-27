@@ -579,20 +579,28 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(latchedWidened.suddenDeath?.leaderProgress).toBe(98);
     expect(latchedWidened.suddenDeath?.highTensionTick).toBe(true);
 
-    // Continuous BPM, gain, and highTensionTick curve across 70% -> 89% -> 90% -> 99%.
+    // Continuous BPM, stepMs, visualPeriodMs, brightness, and highTensionTick curve across 70% -> 85% -> 90% -> 99%.
     const sd70 = computeSuddenDeathMetrics(70);
-    const sd89 = computeSuddenDeathMetrics(89);
+    const sd85 = computeSuddenDeathMetrics(85);
     const sd90 = computeSuddenDeathMetrics(90);
     const sd99 = computeSuddenDeathMetrics(99);
-    expect(sd70.bpm).toBe(82);
+    expect(sd70.bpm).toBe(126);
+    expect(sd70.stepMs).toBe(238);
+    expect(sd70.visualPeriodMs).toBe(952);
     expect(sd70.highTensionTick).toBe(false);
-    expect(sd89.highTensionTick).toBe(false);
+    expect(sd85.highTensionTick).toBe(false);
     expect(sd90.highTensionTick).toBe(true);
-    expect(sd99.bpm).toBe(134);
+    expect(sd99.bpm).toBe(162);
+    expect(sd99.stepMs).toBe(185);
+    expect(sd99.visualPeriodMs).toBe(740);
     expect(sd99.periodMs).toBeLessThan(sd90.periodMs);
     expect(sd90.periodMs).toBeLessThan(sd70.periodMs);
     expect(sd99.audioGainScale).toBeGreaterThan(sd90.audioGainScale);
     expect(sd90.audioGainScale).toBeGreaterThan(sd70.audioGainScale);
+    expect(sd99.filterScale).toBeGreaterThan(sd90.filterScale);
+    expect(sd90.filterScale).toBeGreaterThan(sd85.filterScale);
+    expect(sd99.tickGainScale).toBeGreaterThan(sd90.tickGainScale);
+    expect(sd90.tickGainScale).toBeGreaterThan(sd85.tickGainScale);
 
     // Danger alert OFF or round ended -> suppresses Sudden Death while preserving leader wrap.
     expect(

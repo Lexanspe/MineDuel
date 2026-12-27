@@ -1,5 +1,8 @@
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
-import { HeartbeatAudioController } from '../audio/heartbeatLoop';
+import {
+  playSuddenDeathGrooveStep,
+  SuddenDeathGrooveController,
+} from '../audio/suddenDeathGroove';
 import type { SoundEngine } from '../audio/soundEngine';
 import type { EloDelta, GameMode, MatchPhase, PlayerRoundStatus, RoundEndedPayload } from '@minesweeper/protocol';
 import {
@@ -269,13 +272,21 @@ export interface SuddenDeathMetrics {
   readonly leaderProgress: number;
   /** Normalized progress in [0, 1] from 70% to 99%. */
   readonly intensity: number;
-  /** Smoothly scaled pulse BPM (~82 at 70%, ~100 at 80%, ~118 at 90%, ~134 at 99%). */
+  /** Smoothly scaled groove BPM (126 at 70%, ~145 at 85%, ~151 at 90%, 162 at 99%). */
   readonly bpm: number;
-  /** Cycle period in milliseconds matching BPM. */
+  /** Quarter-note beat period in milliseconds matching BPM. */
   readonly periodMs: number;
+  /** Eighth-note groove step interval in milliseconds. */
+  readonly stepMs: number;
+  /** Two-beat half-bar visual pulse period in ms so the vignette breathes cleanly without strobing. */
+  readonly visualPeriodMs: number;
   /** Smooth audio gain multiplier tucked under SFX levels. */
   readonly audioGainScale: number;
-  /** Adds the faint crisp upper tick layer once leaderProgress >= 90%. */
+  /** Filter brightness multiplier scaling smoothly past 85%. */
+  readonly filterScale: number;
+  /** Dry tick/hat presence multiplier scaling smoothly past 85%. */
+  readonly tickGainScale: number;
+  /** Enables the syncopated upbeat bass accent once leaderProgress >= 90%. */
   readonly highTensionTick: boolean;
   /** Edge vignette peak opacity factor in [0.46, 1.0]. */
   readonly vignetteMaxOpacity: number;
@@ -288,9 +299,14 @@ export interface SuddenDeathMetrics {
 export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMetrics {
   const p = Math.max(70, Math.min(99, leaderProgress));
   const intensity = Number(((p - 70) / 29).toFixed(4));
-  const bpm = Math.round(82 + intensity * 52);
+  const highPresence = Math.max(0, (p - 85) / 14);
+  const bpm = Math.round(126 + intensity * 36);
   const periodMs = Math.round(60000 / bpm);
-  const audioGainScale = Number((0.76 + intensity * 0.42).toFixed(3));
+  const stepMs = Math.round(periodMs / 2);
+  const visualPeriodMs = periodMs * 2;
+  const audioGainScale = Number((0.78 + intensity * 0.34).toFixed(3));
+  const filterScale = Number((0.92 + intensity * 0.2 + highPresence * 0.33).toFixed(3));
+  const tickGainScale = Number((0.68 + intensity * 0.22 + highPresence * 0.35).toFixed(3));
   const highTensionTick = p >= 90;
   const vignetteMaxOpacity = Number((0.46 + intensity * 0.54).toFixed(3));
   const lineHeightPx = Number((2 + intensity * 1.5).toFixed(2));
@@ -300,7 +316,11 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
     intensity,
     bpm,
     periodMs,
+    stepMs,
+    visualPeriodMs,
     audioGainScale,
+    filterScale,
+    tickGainScale,
     highTensionTick,
     vignetteMaxOpacity,
     lineHeightPx,
@@ -310,7 +330,7 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
 
 export function formatSuddenDeathStyle(sd: SuddenDeathMetrics | null): string {
   if (!sd) return '';
-  return `--sd-period:${sd.periodMs}ms;--sd-intensity:${sd.intensity};--sd-vignette-max:${sd.vignetteMaxOpacity};--sd-line-height:${sd.lineHeightPx}px;--sd-pill-ring:${sd.pillRingAlpha}`;
+  return `--sd-period:${sd.visualPeriodMs}ms;--sd-intensity:${sd.intensity};--sd-vignette-max:${sd.vignetteMaxOpacity};--sd-line-height:${sd.lineHeightPx}px;--sd-pill-ring:${sd.pillRingAlpha}`;
 }
 
 export function applySuddenDeathStyleVars(
@@ -329,7 +349,7 @@ export function applySuddenDeathStyleVars(
     style.removeProperty('--sd-pill-ring');
     return;
   }
-  style.setProperty('--sd-period', `${sd.periodMs}ms`);
+  style.setProperty('--sd-period', `${sd.visualPeriodMs}ms`);
   style.setProperty('--sd-intensity', String(sd.intensity));
   style.setProperty('--sd-vignette-max', String(sd.vignetteMaxOpacity));
   style.setProperty('--sd-line-height', `${sd.lineHeightPx}px`);
@@ -536,12 +556,16 @@ export class MatchViewController {
     playedSuddenDeathEntry: false,
     suddenDeathLatched: false,
   };
-  private readonly heartbeat = new HeartbeatAudioController((gainScale, highTensionTick) => {
-    this.sound?.play('suddenDeathPulse', { force: true, gainScale });
-    if (highTensionTick) {
-      this.sound?.play('suddenDeathTick', { force: true, gainScale });
-    }
-  });
+  private readonly groove = new SuddenDeathGrooveController(
+    (stepIndex, params) => {
+      playSuddenDeathGrooveStep(this.sound, stepIndex, params);
+    },
+    {
+      onFinishChime: () => {
+        this.sound?.play('suddenDeathFinish', { force: true });
+      },
+    },
+  );
 
   constructor(
     private readonly client: GameClient,
@@ -751,7 +775,7 @@ export class MatchViewController {
 
   destroy(): void {
     this.stopLoop();
-    this.heartbeat.stop();
+    this.groove.stop();
     this.clearChaseExitTimer();
     this.clearPenaltyToastTimer();
     this.clearResultRevealTimer();
@@ -1275,7 +1299,7 @@ export class MatchViewController {
       this.outcomeDismissedKey = null;
       this.resultStatsOpen = false;
       this.endgameMinesRevealedRoundKey = null;
-      this.heartbeat.stop();
+      this.groove.stop();
       this.dangerAudioState.roundKey = roundKey;
       this.dangerAudioState.played50Alert = false;
       this.dangerAudioState.played70Alert = false;
@@ -1990,14 +2014,21 @@ export class MatchViewController {
       if (step.audioCue) {
         this.sound?.play(step.audioCue, { force: true });
       }
-      this.heartbeat.update(
-        isSuddenDeath && evalState.suddenDeath !== null,
-        evalState.suddenDeath?.periodMs ?? 732,
-        evalState.suddenDeath?.audioGainScale ?? 0.76,
-        evalState.suddenDeath?.highTensionTick ?? false,
-      );
+      if (isSuddenDeath && evalState.suddenDeath !== null) {
+        this.groove.update(true, {
+          stepMs: evalState.suddenDeath.stepMs,
+          gainScale: evalState.suddenDeath.audioGainScale,
+          filterScale: evalState.suddenDeath.filterScale,
+          tickGainScale: evalState.suddenDeath.tickGainScale,
+          highTensionTick: evalState.suddenDeath.highTensionTick,
+        });
+      } else if (!isRoundLive && (m.lastRoundEnded !== null || m.matchEnded !== null)) {
+        this.groove.stop({ playFinishChime: true });
+      } else {
+        this.groove.stop();
+      }
     } else if (!isSuddenDeath) {
-      this.heartbeat.stop();
+      this.groove.stop();
     }
   }
 
@@ -2064,7 +2095,7 @@ export class MatchViewController {
     this.eloAnim = null;
     const bindRoundKey = `${m.matchId}:${m.roundNumber}`;
     if (this.dangerAudioState.roundKey !== bindRoundKey) {
-      this.heartbeat.stop();
+      this.groove.stop();
       this.dangerAudioState.roundKey = bindRoundKey;
       this.dangerAudioState.played50Alert = false;
       this.dangerAudioState.played70Alert = false;

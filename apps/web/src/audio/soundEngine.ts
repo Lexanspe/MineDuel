@@ -162,7 +162,16 @@ export class SoundEngine {
     return true;
   }
 
-  play(event: GameplaySoundEvent, opts?: { fatal?: boolean; force?: boolean; gainScale?: number }): boolean {
+  play(
+    event: GameplaySoundEvent,
+    opts?: {
+      fatal?: boolean;
+      force?: boolean;
+      gainScale?: number;
+      pitchScale?: number;
+      filterScale?: number;
+    },
+  ): boolean {
     if (this.preset === 'off' || this.volume <= 0.001) return false;
 
     const now = this.nowMs();
@@ -192,7 +201,15 @@ export class SoundEngine {
 
     const applyJitter =
       event === 'reveal' || event === 'flag' || event === 'unflag' || event === 'chord';
-    const pitchMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.pitchPct : 1;
+    const extraPitch =
+      typeof opts?.pitchScale === 'number' && Number.isFinite(opts.pitchScale)
+        ? Math.max(0.5, Math.min(2.0, opts.pitchScale))
+        : 1;
+    const filterScale =
+      typeof opts?.filterScale === 'number' && Number.isFinite(opts.filterScale)
+        ? Math.max(0.5, Math.min(2.0, opts.filterScale))
+        : 1;
+    const pitchMul = (applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.pitchPct : 1) * extraPitch;
     const baseGainMul = applyJitter ? 1 + (this.rng() * 2 - 1) * def.jitter.gainPct : 1;
     const extraScale =
       typeof opts?.gainScale === 'number' && Number.isFinite(opts.gainScale)
@@ -203,9 +220,27 @@ export class SoundEngine {
     const baseTime = ctx.currentTime;
     for (const voice of recipe.voices) {
       if (voice.type === 'tone') {
-        this.scheduleTone(ctx, this.masterFilter, voice, def.masterLowpassHz, baseTime, pitchMul, gainMul);
+        this.scheduleTone(
+          ctx,
+          this.masterFilter,
+          voice,
+          def.masterLowpassHz,
+          baseTime,
+          pitchMul,
+          gainMul,
+          filterScale,
+        );
       } else {
-        this.scheduleNoise(ctx, this.masterFilter, voice, def.masterLowpassHz, baseTime, pitchMul, gainMul);
+        this.scheduleNoise(
+          ctx,
+          this.masterFilter,
+          voice,
+          def.masterLowpassHz,
+          baseTime,
+          pitchMul,
+          gainMul,
+          filterScale,
+        );
       }
     }
     return true;
@@ -225,6 +260,7 @@ export class SoundEngine {
     baseTime: number,
     pitchMul: number,
     gainMul: number,
+    filterScale: number,
   ): void {
     const startAt = baseTime + (voice.delayMs ?? 0) / 1000;
     const attackSec = Math.max(0.001, voice.attackMs / 1000);
@@ -251,7 +287,7 @@ export class SoundEngine {
     if (voice.lowpassHz !== undefined) {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(Math.min(masterCapHz, voice.lowpassHz), startAt);
+      lp.frequency.setValueAtTime(Math.min(masterCapHz, voice.lowpassHz * filterScale), startAt);
       if (voice.q !== undefined) lp.Q.setValueAtTime(voice.q, startAt);
       osc.connect(lp);
       tail = lp;
@@ -281,6 +317,7 @@ export class SoundEngine {
     baseTime: number,
     pitchMul: number,
     gainMul: number,
+    filterScale: number,
   ): void {
     if (!this.noiseBuffer) return;
     const startAt = baseTime + (voice.delayMs ?? 0) / 1000;
@@ -293,11 +330,11 @@ export class SoundEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = voice.filterType;
-    const f0 = Math.max(40, Math.min(masterCapHz, voice.freqHz * pitchMul));
+    const f0 = Math.max(40, Math.min(masterCapHz, voice.freqHz * pitchMul * filterScale));
     filter.frequency.setValueAtTime(f0, startAt);
     if (voice.q !== undefined) filter.Q.setValueAtTime(voice.q, startAt);
     if (voice.endFreqHz !== undefined && Math.abs(voice.endFreqHz - voice.freqHz) > 0.5) {
-      const f1 = Math.max(40, Math.min(masterCapHz, voice.endFreqHz * pitchMul));
+      const f1 = Math.max(40, Math.min(masterCapHz, voice.endFreqHz * pitchMul * filterScale));
       filter.frequency.exponentialRampToValueAtTime(f1, startAt + attackSec + decaySec);
     }
 

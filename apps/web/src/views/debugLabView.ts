@@ -1,4 +1,7 @@
-import { HeartbeatAudioController } from '../audio/heartbeatLoop';
+import {
+  playSuddenDeathGrooveStep,
+  SuddenDeathGrooveController,
+} from '../audio/suddenDeathGroove';
 import type { SoundEngine } from '../audio/soundEngine';
 import { BoardAnimationController, type BoardFinishOutcome } from '../canvas/boardAnimations';
 import { BoardRenderer } from '../canvas/boardRenderer';
@@ -70,12 +73,16 @@ export class DebugLabViewController {
       suddenDeathLatched: false,
     },
   };
-  private readonly heartbeat = new HeartbeatAudioController((gainScale, highTensionTick) => {
-    this.sound?.play('suddenDeathPulse', { force: true, gainScale });
-    if (highTensionTick) {
-      this.sound?.play('suddenDeathTick', { force: true, gainScale });
-    }
-  });
+  private readonly groove = new SuddenDeathGrooveController(
+    (stepIndex, params) => {
+      playSuddenDeathGrooveStep(this.sound, stepIndex, params);
+    },
+    {
+      onFinishChime: () => {
+        this.sound?.play('suddenDeathFinish', { force: true });
+      },
+    },
+  );
   private renderers: { A: BoardRenderer | null; B: BoardRenderer | null } = { A: null, B: null };
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
@@ -131,7 +138,7 @@ export class DebugLabViewController {
 
   private stopPlaybackRaf(): void {
     this.playing = false;
-    this.heartbeat.stop();
+    this.groove.stop();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -139,7 +146,7 @@ export class DebugLabViewController {
   }
 
   private resetAlertAndEndgameState(resetRenderers = true): void {
-    this.heartbeat.stop();
+    this.groove.stop();
     if (this.endgameRafId !== null) {
       cancelAnimationFrame(this.endgameRafId);
       this.endgameRafId = null;
@@ -420,12 +427,13 @@ export class DebugLabViewController {
       (evalA.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'A')) ||
       (evalB.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'B'));
     const sd = evalA.suddenDeath ?? evalB.suddenDeath;
-    this.heartbeat.update(
-      allowAudio && this.playing && audibleSd && sd !== null,
-      sd?.periodMs ?? 732,
-      sd?.audioGainScale ?? 0.76,
-      sd?.highTensionTick ?? false,
-    );
+    this.groove.update(allowAudio && this.playing && audibleSd && sd !== null, {
+      stepMs: sd?.stepMs ?? 238,
+      gainScale: sd?.audioGainScale ?? 0.78,
+      filterScale: sd?.filterScale ?? 0.92,
+      tickGainScale: sd?.tickGainScale ?? 0.68,
+      highTensionTick: sd?.highTensionTick ?? false,
+    });
 
     this.syncControls(root);
   }
@@ -458,7 +466,9 @@ export class DebugLabViewController {
   private triggerEndgame(root: HTMLElement, nowMs: number): void {
     if (this.endgameTriggered) return;
     this.endgameTriggered = true;
-    this.heartbeat.stop();
+    const audibleEnd =
+      shouldPlayDebugAudio(this.audioFocus, 'A') || shouldPlayDebugAudio(this.audioFocus, 'B');
+    this.groove.stop({ playFinishChime: audibleEnd });
     const scenario = this.getActiveScenario();
     const frame = sampleDebugScenarioFrame(scenario, this.offsetMs);
 
