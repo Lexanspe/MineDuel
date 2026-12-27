@@ -14,6 +14,7 @@ export type GameplaySoundEvent =
   | 'suddenDeathEntry'
   | 'suddenDeathBass'
   | 'suddenDeathTick'
+  | 'suddenDeathHighTick'
   | 'suddenDeathAccent'
   | 'suddenDeathFinish';
 
@@ -31,6 +32,7 @@ export type SoundRecipeKey =
   | 'suddenDeathEntry'
   | 'suddenDeathBass'
   | 'suddenDeathTick'
+  | 'suddenDeathHighTick'
   | 'suddenDeathAccent'
   | 'suddenDeathFinish';
 

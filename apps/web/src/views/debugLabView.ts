@@ -428,11 +428,12 @@ export class DebugLabViewController {
       (evalB.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'B'));
     const sd = evalA.suddenDeath ?? evalB.suddenDeath;
     this.groove.update(allowAudio && this.playing && audibleSd && sd !== null, {
-      stepMs: sd?.stepMs ?? 238,
+      stepMs: sd?.stepMs ?? 263,
       gainScale: sd?.audioGainScale ?? 0.78,
       filterScale: sd?.filterScale ?? 0.92,
       tickGainScale: sd?.tickGainScale ?? 0.68,
       highTensionTick: sd?.highTensionTick ?? false,
+      highLayerGainScale: sd?.highLayerGainScale ?? 0,
     });
 
     this.syncControls(root);

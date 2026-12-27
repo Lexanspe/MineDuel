@@ -6,6 +6,7 @@ export interface SuddenDeathGrooveParams {
   readonly filterScale: number;
   readonly tickGainScale: number;
   readonly highTensionTick: boolean;
+  readonly highLayerGainScale?: number;
 }
 
 export interface SuddenDeathVoiceTrigger {
@@ -17,6 +18,7 @@ export interface SuddenDeathGrooveStepSpec {
   readonly bass?: SuddenDeathVoiceTrigger;
   readonly highTensionBass?: SuddenDeathVoiceTrigger;
   readonly tick?: SuddenDeathVoiceTrigger;
+  readonly highTick?: SuddenDeathVoiceTrigger;
   readonly accent?: SuddenDeathVoiceTrigger;
 }
 
@@ -31,14 +33,14 @@ export interface SuddenDeathGrooveOptions {
  * Alternates bouncy staccato bass intervals, dry woodblock/hi-hat ticks, and light marimba accents.
  */
 export const SUDDEN_DEATH_GROOVE_STEPS: readonly SuddenDeathGrooveStepSpec[] = Object.freeze([
-  { bass: { pitchScale: 1.0, gain: 1.08 }, accent: { pitchScale: 1.0, gain: 1.0 }, tick: { pitchScale: 0.95, gain: 0.65 } },
-  { tick: { pitchScale: 1.0, gain: 0.64 } },
-  { bass: { pitchScale: 1.498, gain: 0.9 }, tick: { pitchScale: 0.92, gain: 0.72 } },
-  { tick: { pitchScale: 1.08, gain: 0.74 }, accent: { pitchScale: 1.189, gain: 0.68 } },
-  { bass: { pitchScale: 1.189, gain: 0.95 }, tick: { pitchScale: 0.88, gain: 0.76 } },
-  { tick: { pitchScale: 1.0, gain: 0.66 } },
-  { bass: { pitchScale: 1.335, gain: 0.92 }, accent: { pitchScale: 1.335, gain: 0.78 } },
-  { tick: { pitchScale: 1.16, gain: 0.9 }, highTensionBass: { pitchScale: 1.498, gain: 0.72 } },
+  { bass: { pitchScale: 1.0, gain: 1.08 }, accent: { pitchScale: 1.0, gain: 1.0 }, tick: { pitchScale: 0.95, gain: 0.65 }, highTick: { pitchScale: 1.08, gain: 0.9 } },
+  { tick: { pitchScale: 1.0, gain: 0.64 }, highTick: { pitchScale: 0.98, gain: 0.65 } },
+  { bass: { pitchScale: 1.498, gain: 0.9 }, tick: { pitchScale: 0.92, gain: 0.72 }, highTick: { pitchScale: 1.0, gain: 0.8 } },
+  { tick: { pitchScale: 1.08, gain: 0.74 }, accent: { pitchScale: 1.189, gain: 0.68 }, highTick: { pitchScale: 1.04, gain: 0.72 } },
+  { bass: { pitchScale: 1.189, gain: 0.95 }, tick: { pitchScale: 0.88, gain: 0.76 }, highTick: { pitchScale: 1.02, gain: 0.85 } },
+  { tick: { pitchScale: 1.0, gain: 0.66 }, highTick: { pitchScale: 0.98, gain: 0.65 } },
+  { bass: { pitchScale: 1.335, gain: 0.92 }, accent: { pitchScale: 1.335, gain: 0.78 }, highTick: { pitchScale: 1.06, gain: 0.82 } },
+  { tick: { pitchScale: 1.16, gain: 0.9 }, highTensionBass: { pitchScale: 1.498, gain: 0.72 }, highTick: { pitchScale: 1.12, gain: 1.0 } },
 ]);
 
 export function playSuddenDeathGrooveStep(
@@ -81,6 +83,18 @@ export function playSuddenDeathGrooveStep(
     });
   }
 
+  if (params.highTensionTick && spec.highTick) {
+    const highScale = params.highLayerGainScale ?? 1;
+    if (highScale > 0) {
+      sound.play('suddenDeathHighTick', {
+        force: true,
+        gainScale: params.gainScale * highScale * spec.highTick.gain * velJitter,
+        pitchScale: spec.highTick.pitchScale * tickPitchJitter,
+        filterScale: params.filterScale,
+      });
+    }
+  }
+
   if (spec.accent) {
     sound.play('suddenDeathAccent', {
       force: true,
@@ -92,11 +106,12 @@ export function playSuddenDeathGrooveStep(
 }
 
 const DEFAULT_GROOVE_PARAMS: SuddenDeathGrooveParams = {
-  stepMs: 238,
+  stepMs: 263,
   gainScale: 0.78,
   filterScale: 0.92,
   tickGainScale: 0.68,
   highTensionTick: false,
+  highLayerGainScale: 0,
 };
 
 /**
@@ -145,6 +160,7 @@ export class SuddenDeathGrooveController {
       filterScale: Math.max(0.5, Math.min(2.0, params.filterScale)),
       tickGainScale: Math.max(0.2, Math.min(2.0, params.tickGainScale)),
       highTensionTick: params.highTensionTick,
+      highLayerGainScale: Math.max(0, Math.min(2.0, params.highLayerGainScale ?? 0)),
     };
     if (this.active) {
       return;

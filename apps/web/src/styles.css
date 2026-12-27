@@ -4522,7 +4522,7 @@ select {
   background: #dc2626;
   box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
     rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
-  animation: match-alarm-line-sd var(--sd-period, 952ms) linear infinite;
+  animation: match-alarm-line-sd var(--sd-period, 1052ms) linear infinite;
 }
 
 .match-danger-vignette {
@@ -4556,7 +4556,7 @@ select {
 
 .match-danger-vignette.is-sudden-death::after {
   opacity: 1;
-  animation: match-vignette-sudden-death var(--sd-period, 952ms) linear infinite;
+  animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
 }
 
 @keyframes match-vignette-sudden-death {
@@ -4776,7 +4776,7 @@ select {
 }
 
 .clean-progress-pill.is-sudden-death {
-  animation: match-pill-sudden-death var(--sd-period, 952ms) linear infinite;
+  animation: match-pill-sudden-death var(--sd-period, 1052ms) linear infinite;
 }
 
 .clean-progress-pill.is-sudden-death:not(.is-leader) {
@@ -8418,7 +8418,7 @@ body.replay-inspect-open {
 
 .debug-pov-vignette.is-sudden-death::after {
   opacity: 1;
-  animation: match-vignette-sudden-death var(--sd-period, 952ms) linear infinite;
+  animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
 }
 
 .debug-pov-header {
@@ -8451,7 +8451,7 @@ body.replay-inspect-open {
   background: #dc2626;
   box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
     rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
-  animation: match-alarm-line-sd var(--sd-period, 952ms) linear infinite;
+  animation: match-alarm-line-sd var(--sd-period, 1052ms) linear infinite;
 }
 
 .debug-pov-toprow {

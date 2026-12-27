@@ -272,7 +272,7 @@ export interface SuddenDeathMetrics {
   readonly leaderProgress: number;
   /** Normalized progress in [0, 1] from 70% to 99%. */
   readonly intensity: number;
-  /** Smoothly scaled groove BPM (126 at 70%, ~145 at 85%, ~151 at 90%, 162 at 99%). */
+  /** Smoothly scaled groove BPM (114 at 70%, ~151 at 85%, ~164 at 90%, 186 at 99%). */
   readonly bpm: number;
   /** Quarter-note beat period in milliseconds matching BPM. */
   readonly periodMs: number;
@@ -286,8 +286,10 @@ export interface SuddenDeathMetrics {
   readonly filterScale: number;
   /** Dry tick/hat presence multiplier scaling smoothly past 85%. */
   readonly tickGainScale: number;
-  /** Enables the syncopated upbeat bass accent once leaderProgress >= 90%. */
+  /** Enables the crisp upper clock/hi-hat layer & syncopated bass accent once leaderProgress >= 90%. */
   readonly highTensionTick: boolean;
+  /** Smooth entry gain multiplier for the 90%+ upper percussion layer (0 below 90%, 0.55..1.10 from 90%..99%). */
+  readonly highLayerGainScale: number;
   /** Edge vignette peak opacity factor in [0.46, 1.0]. */
   readonly vignetteMaxOpacity: number;
   /** Bottom alarm line height in px [2.0, 3.5]. */
@@ -300,7 +302,7 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
   const p = Math.max(70, Math.min(99, leaderProgress));
   const intensity = Number(((p - 70) / 29).toFixed(4));
   const highPresence = Math.max(0, (p - 85) / 14);
-  const bpm = Math.round(126 + intensity * 36);
+  const bpm = Math.round(114 + intensity * 72);
   const periodMs = Math.round(60000 / bpm);
   const stepMs = Math.round(periodMs / 2);
   const visualPeriodMs = periodMs * 2;
@@ -308,6 +310,8 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
   const filterScale = Number((0.92 + intensity * 0.2 + highPresence * 0.33).toFixed(3));
   const tickGainScale = Number((0.68 + intensity * 0.22 + highPresence * 0.35).toFixed(3));
   const highTensionTick = p >= 90;
+  const highLayerGainScale =
+    p >= 90 ? Number((0.55 + ((p - 90) / 9) * 0.55).toFixed(3)) : 0;
   const vignetteMaxOpacity = Number((0.46 + intensity * 0.54).toFixed(3));
   const lineHeightPx = Number((2 + intensity * 1.5).toFixed(2));
   const pillRingAlpha = Number((0.16 + intensity * 0.32).toFixed(3));
@@ -322,6 +326,7 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
     filterScale,
     tickGainScale,
     highTensionTick,
+    highLayerGainScale,
     vignetteMaxOpacity,
     lineHeightPx,
     pillRingAlpha,
@@ -2021,6 +2026,7 @@ export class MatchViewController {
           filterScale: evalState.suddenDeath.filterScale,
           tickGainScale: evalState.suddenDeath.tickGainScale,
           highTensionTick: evalState.suddenDeath.highTensionTick,
+          highLayerGainScale: evalState.suddenDeath.highLayerGainScale,
         });
       } else if (!isRoundLive && (m.lastRoundEnded !== null || m.matchEnded !== null)) {
         this.groove.stop({ playFinishChime: true });

@@ -22,6 +22,7 @@ const DANGER_ALERT_RECIPES: Pick<
   | 'suddenDeathEntry'
   | 'suddenDeathBass'
   | 'suddenDeathTick'
+  | 'suddenDeathHighTick'
   | 'suddenDeathAccent'
   | 'suddenDeathFinish'
 > = {
@@ -384,6 +385,34 @@ const DANGER_ALERT_RECIPES: Pick<
         attackMs: 1,
         decayMs: 14,
         gain: 0.034,
+      },
+    ],
+  },
+  suddenDeathHighTick: {
+    voices: [
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 1960,
+        endHz: 1780,
+        pitchDropMs: 12,
+        delayMs: 0,
+        attackMs: 1,
+        decayMs: 22,
+        gain: 0.042,
+        lowpassHz: 2500,
+        q: 1.8,
+      },
+      {
+        type: 'noise',
+        filterType: 'highpass',
+        freqHz: 2450,
+        endFreqHz: 2250,
+        q: 1.6,
+        delayMs: 0,
+        attackMs: 1,
+        decayMs: 15,
+        gain: 0.032,
       },
     ],
   },

@@ -472,6 +472,19 @@ describe('SoloGameSession sound event classification', () => {
         }
       }
 
+      // 90%+ upper clock/hi-hat layer stays well-balanced and pairs sine tick with high-passed noise.
+      const highTick = preset.events.suddenDeathHighTick;
+      expect(highTick.voices).toHaveLength(2);
+      for (const v of highTick.voices) {
+        expect(v.gain).toBeLessThan(revealGain * 0.5);
+        if (v.type === 'tone') {
+          expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2600);
+        } else {
+          expect(v.filterType).toBe('highpass');
+          expect(v.freqHz).toBeLessThanOrEqual(2600);
+        }
+      }
+
       // Woodblock/tick pairs high-Q resonant tone with high-passed noise snap.
       const tickTone = preset.events.suddenDeathTick.voices.find((v) => v.type === 'tone');
       const tickNoise = preset.events.suddenDeathTick.voices.find((v) => v.type === 'noise');
@@ -546,6 +559,38 @@ describe('SoloGameSession sound event classification', () => {
     playSuddenDeathGrooveStep(mockSoundHigh, 1, baseParams, () => 0.95);
     expect(stepCallsHigh[0]!.opts!.gainScale!).toBeGreaterThan(stepCallsLow[0]!.opts!.gainScale!);
     expect(stepCallsHigh[0]!.opts!.pitchScale!).toBeGreaterThan(stepCallsLow[0]!.opts!.pitchScale!);
+    expect(stepCallsLow.some((c) => c.event === 'suddenDeathHighTick')).toBe(false);
+
+    // At 90%+, suddenDeathHighTick activates smoothly scaled by highLayerGainScale.
+    const highCalls55: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
+    const highCalls110: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
+    playSuddenDeathGrooveStep(
+      {
+        play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
+          highCalls55.push({ event, opts });
+          return true;
+        },
+      } as unknown as SoundEngine,
+      1,
+      { ...baseParams, highTensionTick: true, highLayerGainScale: 0.55 },
+      () => 0.5,
+    );
+    playSuddenDeathGrooveStep(
+      {
+        play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
+          highCalls110.push({ event, opts });
+          return true;
+        },
+      } as unknown as SoundEngine,
+      1,
+      { ...baseParams, highTensionTick: true, highLayerGainScale: 1.1 },
+      () => 0.5,
+    );
+    const ht55 = highCalls55.find((c) => c.event === 'suddenDeathHighTick');
+    const ht110 = highCalls110.find((c) => c.event === 'suddenDeathHighTick');
+    expect(ht55).toBeDefined();
+    expect(ht110).toBeDefined();
+    expect(ht110!.opts!.gainScale!).toBeCloseTo(ht55!.opts!.gainScale! * 2, 4);
 
     // 8-step scheduler updates params mid-cycle without resetting timer, stops silently or with finish chime.
     const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];

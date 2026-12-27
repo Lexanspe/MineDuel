@@ -579,20 +579,26 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(latchedWidened.suddenDeath?.leaderProgress).toBe(98);
     expect(latchedWidened.suddenDeath?.highTensionTick).toBe(true);
 
-    // Continuous BPM, stepMs, visualPeriodMs, brightness, and highTensionTick curve across 70% -> 85% -> 90% -> 99%.
+    // Continuous BPM (72 BPM spread: 114 -> 186), stepMs, visualPeriodMs, brightness, and 90%+ upper layer curve.
     const sd70 = computeSuddenDeathMetrics(70);
     const sd85 = computeSuddenDeathMetrics(85);
     const sd90 = computeSuddenDeathMetrics(90);
     const sd99 = computeSuddenDeathMetrics(99);
-    expect(sd70.bpm).toBe(126);
-    expect(sd70.stepMs).toBe(238);
-    expect(sd70.visualPeriodMs).toBe(952);
+    expect(sd70.bpm).toBe(114);
+    expect(sd70.stepMs).toBe(263);
+    expect(sd70.visualPeriodMs).toBe(1052);
     expect(sd70.highTensionTick).toBe(false);
+    expect(sd70.highLayerGainScale).toBe(0);
     expect(sd85.highTensionTick).toBe(false);
+    expect(sd85.highLayerGainScale).toBe(0);
+    expect(sd90.bpm).toBe(164);
     expect(sd90.highTensionTick).toBe(true);
-    expect(sd99.bpm).toBe(162);
-    expect(sd99.stepMs).toBe(185);
-    expect(sd99.visualPeriodMs).toBe(740);
+    expect(sd90.highLayerGainScale).toBe(0.55);
+    expect(sd99.bpm).toBe(186);
+    expect(sd99.bpm - sd70.bpm).toBe(72);
+    expect(sd99.stepMs).toBe(162);
+    expect(sd99.visualPeriodMs).toBe(646);
+    expect(sd99.highLayerGainScale).toBe(1.1);
     expect(sd99.periodMs).toBeLessThan(sd90.periodMs);
     expect(sd90.periodMs).toBeLessThan(sd70.periodMs);
     expect(sd99.audioGainScale).toBeGreaterThan(sd90.audioGainScale);

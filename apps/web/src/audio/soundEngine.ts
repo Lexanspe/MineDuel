@@ -55,6 +55,7 @@ function isAlertSoundEvent(event: GameplaySoundEvent): boolean {
     event === 'suddenDeathEntry' ||
     event === 'suddenDeathBass' ||
     event === 'suddenDeathTick' ||
+    event === 'suddenDeathHighTick' ||
     event === 'suddenDeathAccent' ||
     event === 'suddenDeathFinish'
   );
