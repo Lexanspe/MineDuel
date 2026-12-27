@@ -2369,10 +2369,10 @@ select {
 }
 
 .progress-card[data-role='opponent'] .progress-fill {
-  background: var(--info);
+  background: var(--text-dim);
 }
 
-.progress-fill.classic {
+.progress-card[data-role='self'] .progress-fill.classic {
   background: var(--accent);
 }
 
@@ -2381,7 +2381,8 @@ select {
   background: var(--danger);
 }
 
-.progress-fill.done {
+.progress-fill.done,
+.progress-card[data-role='opponent'] .progress-fill.done {
   background: var(--win);
 }
 

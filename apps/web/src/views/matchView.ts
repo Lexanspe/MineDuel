@@ -1915,8 +1915,8 @@ export class MatchViewController {
         <aside class="progress-drawer${this.mobileDetailsOpen ? ' is-open' : ''}" id="match-progress-drawer">
           <div class="progress-drawer-inner">
             <div class="progress-drawer-grid">
-              ${renderProgressCard(panelPair.opponent)}
               ${renderProgressCard(panelPair.self)}
+              ${renderProgressCard(panelPair.opponent)}
             </div>
           </div>
         </aside>
