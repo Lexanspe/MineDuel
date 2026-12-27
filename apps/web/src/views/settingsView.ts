@@ -16,11 +16,14 @@ import {
   DEFAULT_DANGER_ALERT_ENABLED,
   DEFAULT_DEBUG_MODE,
   DEFAULT_MATCH_PROGRESS_DISPLAY,
+  DEFAULT_MATCH_WIPE_SPEED,
   DEFAULT_NUMBER_COLOR_MODE,
   DEFAULT_SITE_COLOR_PRESET,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
+  MATCH_WIPE_MAX_SPEED,
+  MATCH_WIPE_MIN_SPEED,
   SOLO_CURVE_MAX_DURATION_MS,
   SOLO_CURVE_MIN_DURATION_MS,
   SOLO_WIN_CURVE_MAX_AGGRESSIVENESS,
@@ -30,6 +33,7 @@ import {
   getDefaultBoardColors,
   matchBoardColorPreset,
   normalizeHexColor,
+  normalizeMatchWipeSpeed,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   type BoardColors,
@@ -41,6 +45,7 @@ import {
 } from '../settings/preferences';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
+import { computeWipeTimings } from './matchWipeTransition';
 
 export type SettingsTab = 'board' | 'audio' | 'account';
 
@@ -231,6 +236,7 @@ export interface SettingsViewOptions {
   readonly onOpenAppUpdate?: () => void;
   readonly getSoloWinCurve?: () => SoloWinCurveConfig;
   readonly getSoloOpeningCurve?: () => SoloAnimationCurveConfig;
+  readonly getMatchWipeSpeed?: () => number;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
   readonly onChangeSoundVolume: (volume: number, commit: boolean) => void;
   readonly onChangeUiTheme?: (theme: UiTheme) => void;
@@ -247,6 +253,9 @@ export interface SettingsViewOptions {
   readonly onResetSoloWinCurve?: () => void;
   readonly onChangeSoloOpeningCurve?: (curve: SoloAnimationCurveConfig) => void;
   readonly onResetSoloOpeningCurve?: () => void;
+  readonly onChangeMatchWipeSpeed?: (speed: number) => void;
+  readonly onResetMatchWipeSpeed?: () => void;
+  readonly onPreviewMatchWipe?: () => void;
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
@@ -502,7 +511,12 @@ export class SettingsViewController {
     );
     const isDefaultWinCurve = curvesEqual(soloWinCurve, DEFAULT_SOLO_WIN_CURVE);
     const isDefaultOpeningCurve = curvesEqual(soloOpeningCurve, DEFAULT_SOLO_OPENING_CURVE);
-    const isAllDefaultCurves = isDefaultWinCurve && isDefaultOpeningCurve;
+    const wipeSpeed = normalizeMatchWipeSpeed(
+      this.opts.getMatchWipeSpeed?.() ?? DEFAULT_MATCH_WIPE_SPEED,
+    );
+    const isDefaultWipeSpeed = Math.abs(wipeSpeed - DEFAULT_MATCH_WIPE_SPEED) < 0.001;
+    const wipeTimings = computeWipeTimings(wipeSpeed);
+    const isAllDefaultCurves = isDefaultWinCurve && isDefaultOpeningCurve && isDefaultWipeSpeed;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const colorsSynced = this.opts.isColorsSynced?.() ?? DEFAULT_COLORS_SYNCED;
@@ -939,6 +953,38 @@ export class SettingsViewController {
                 </div>
                 <div class="mono muted settings-debug-summary" id="settings-debug-win-curve-summary">${escapeHtml(formatSoloCurveSummary(soloWinCurve))}</div>
               </div>
+
+              <div class="settings-debug-section" data-debug-section="wipe">
+                <div class="settings-debug-head">
+                  <div class="settings-group-label">Match Wipe Transition</div>
+                  <div class="settings-debug-section-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-debug-preview-wipe">Preview</button>
+                    <button
+                      type="button"
+                      class="btn btn-sm settings-color-reset"
+                      id="btn-settings-reset-wipe-speed"
+                      ${isDefaultWipeSpeed ? 'disabled' : ''}
+                    >Reset</button>
+                  </div>
+                </div>
+                <div class="settings-debug-slider-row">
+                  <div class="settings-debug-slider-head">
+                    <label class="settings-group-label" for="settings-debug-wipe-speed">Speed Multiplier</label>
+                    <span class="mono settings-debug-val" id="settings-debug-wipe-speed-val">${wipeSpeed.toFixed(2)}x</span>
+                  </div>
+                  <input
+                    class="settings-volume-slider"
+                    id="settings-debug-wipe-speed"
+                    type="range"
+                    min="${MATCH_WIPE_MIN_SPEED}"
+                    max="${MATCH_WIPE_MAX_SPEED}"
+                    step="0.05"
+                    value="${wipeSpeed.toFixed(2)}"
+                    aria-label="Match wipe transition speed multiplier"
+                  />
+                </div>
+                <div class="mono muted settings-debug-summary" id="settings-debug-wipe-summary">Enter ${wipeTimings.enterMs}ms · Hold ${wipeTimings.holdMs}ms · Exit ${wipeTimings.exitMs}ms (Total ${wipeTimings.enterMs + wipeTimings.holdMs + wipeTimings.exitMs}ms)</div>
+              </div>
             </div>
           </section>
         </div>
@@ -1039,7 +1085,12 @@ export class SettingsViewController {
     );
     const isDefaultWinCurve = curvesEqual(soloWinCurve, DEFAULT_SOLO_WIN_CURVE);
     const isDefaultOpeningCurve = curvesEqual(soloOpeningCurve, DEFAULT_SOLO_OPENING_CURVE);
-    const isAllDefaultCurves = isDefaultWinCurve && isDefaultOpeningCurve;
+    const wipeSpeed = normalizeMatchWipeSpeed(
+      this.opts.getMatchWipeSpeed?.() ?? DEFAULT_MATCH_WIPE_SPEED,
+    );
+    const isDefaultWipeSpeed = Math.abs(wipeSpeed - DEFAULT_MATCH_WIPE_SPEED) < 0.001;
+    const wipeTimings = computeWipeTimings(wipeSpeed);
+    const isAllDefaultCurves = isDefaultWinCurve && isDefaultOpeningCurve && isDefaultWipeSpeed;
     const boardColors = this.getBoardColors();
     const defaultColors = getDefaultBoardColors(uiTheme);
     const customUnrevealed = normalizeHexColor(boardColors.unrevealed);
@@ -1193,6 +1244,19 @@ export class SettingsViewController {
     if (debugPanel) debugPanel.hidden = !debugModeOn;
     const resetAllBtn = root.querySelector('#btn-settings-reset-debug-all') as HTMLButtonElement | null;
     if (resetAllBtn) resetAllBtn.disabled = isAllDefaultCurves;
+
+    const wipeSlider = root.querySelector('#settings-debug-wipe-speed') as HTMLInputElement | null;
+    if (wipeSlider && (typeof document === 'undefined' || document.activeElement !== wipeSlider)) {
+      wipeSlider.value = wipeSpeed.toFixed(2);
+    }
+    const wipeVal = root.querySelector('#settings-debug-wipe-speed-val');
+    if (wipeVal) wipeVal.textContent = `${wipeSpeed.toFixed(2)}x`;
+    const wipeSummary = root.querySelector('#settings-debug-wipe-summary');
+    if (wipeSummary) {
+      wipeSummary.textContent = `Enter ${wipeTimings.enterMs}ms · Hold ${wipeTimings.holdMs}ms · Exit ${wipeTimings.exitMs}ms (Total ${wipeTimings.enterMs + wipeTimings.holdMs + wipeTimings.exitMs}ms)`;
+    }
+    const wipeResetBtn = root.querySelector('#btn-settings-reset-wipe-speed') as HTMLButtonElement | null;
+    if (wipeResetBtn) wipeResetBtn.disabled = isDefaultWipeSpeed;
 
     const patchCurveSection = (prefix: 'win' | 'opening', curve: SoloAnimationCurveConfig, isDefault: boolean) => {
       const aggSlider = root.querySelector(`#settings-debug-${prefix}-aggressiveness`) as HTMLInputElement | null;
@@ -1494,9 +1558,36 @@ export class SettingsViewController {
       this.opts.onResetSoloOpeningCurve,
     );
 
+    const emitWipeSpeed = () => {
+      const slider = root.querySelector('#settings-debug-wipe-speed') as HTMLInputElement | null;
+      const next = normalizeMatchWipeSpeed(
+        slider ? Number(slider.value) : (this.opts.getMatchWipeSpeed?.() ?? DEFAULT_MATCH_WIPE_SPEED),
+      );
+      const valEl = root.querySelector('#settings-debug-wipe-speed-val');
+      if (valEl) valEl.textContent = `${next.toFixed(2)}x`;
+      const t = computeWipeTimings(next);
+      const summaryEl = root.querySelector('#settings-debug-wipe-summary');
+      if (summaryEl) {
+        summaryEl.textContent = `Enter ${t.enterMs}ms · Hold ${t.holdMs}ms · Exit ${t.exitMs}ms (Total ${t.enterMs + t.holdMs + t.exitMs}ms)`;
+      }
+      const resetBtn = root.querySelector('#btn-settings-reset-wipe-speed') as HTMLButtonElement | null;
+      if (resetBtn) resetBtn.disabled = Math.abs(next - DEFAULT_MATCH_WIPE_SPEED) < 0.001;
+      this.opts.onChangeMatchWipeSpeed?.(next);
+    };
+    const wipeSliderEl = root.querySelector('#settings-debug-wipe-speed');
+    wipeSliderEl?.addEventListener('input', emitWipeSpeed);
+    wipeSliderEl?.addEventListener('change', emitWipeSpeed);
+    root.querySelector('#btn-settings-reset-wipe-speed')?.addEventListener('click', () => {
+      this.opts.onResetMatchWipeSpeed?.();
+    });
+    root.querySelector('#btn-debug-preview-wipe')?.addEventListener('click', () => {
+      this.opts.onPreviewMatchWipe?.();
+    });
+
     root.querySelector('#btn-settings-reset-debug-all')?.addEventListener('click', () => {
       this.opts.onResetSoloWinCurve?.();
       this.opts.onResetSoloOpeningCurve?.();
+      this.opts.onResetMatchWipeSpeed?.();
     });
 
     root.querySelector('#btn-debug-preview-win')?.addEventListener('click', () => {

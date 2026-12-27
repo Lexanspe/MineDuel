@@ -1,17 +1,42 @@
 import { escapeHtml } from './format';
 
-export const WIPE_ENTER_MS = 280;
-export const WIPE_HOLD_MS = 500;
-export const WIPE_EXIT_MS = 280;
+export const WIPE_LAYER_MS = 330;
+export const WIPE_STAGGER_MS = 70;
+export const WIPE_ENTER_MS = WIPE_LAYER_MS + WIPE_STAGGER_MS;
+export const WIPE_HOLD_MS = 650;
+export const WIPE_EXIT_MS = WIPE_LAYER_MS + WIPE_STAGGER_MS;
 export const WIPE_COVER_LEAD_MS = WIPE_ENTER_MS + WIPE_HOLD_MS;
 export const WIPE_REDUCED_COVER_MS = 60;
 export const WIPE_REDUCED_EXIT_MS = 90;
 
 export type MatchWipePhase = 'idle' | 'entering' | 'holding' | 'exiting';
 
+export interface MatchWipeTimings {
+  readonly enterMs: number;
+  readonly holdMs: number;
+  readonly exitMs: number;
+  readonly layerMs: number;
+  readonly staggerMs: number;
+}
+
+export function computeWipeTimings(speed = 1.0): MatchWipeTimings {
+  const safeSpeed = Number.isFinite(speed) ? Math.max(0.5, Math.min(2.0, speed)) : 1.0;
+  const layerMs = Math.max(40, Math.round(WIPE_LAYER_MS / safeSpeed));
+  const staggerMs = Math.max(0, Math.round(WIPE_STAGGER_MS / safeSpeed));
+  const holdMs = Math.max(40, Math.round(WIPE_HOLD_MS / safeSpeed));
+  return {
+    enterMs: layerMs + staggerMs,
+    holdMs,
+    exitMs: layerMs + staggerMs,
+    layerMs,
+    staggerMs,
+  };
+}
+
 export interface MatchWipeTransitionOptions {
   readonly animate: boolean;
   readonly subtitle?: string;
+  readonly speed?: number;
   readonly onCovered?: () => void;
   readonly onComplete?: () => void;
 }
@@ -21,7 +46,10 @@ export class MatchWipeTransitionController {
   private runToken = 0;
   private timers: ReturnType<typeof setTimeout>[] = [];
 
-  constructor(private readonly container: HTMLElement) {}
+  constructor(
+    private readonly container: HTMLElement,
+    private readonly getSpeed?: () => number,
+  ) {}
 
   isActive(): boolean {
     return this.phase !== 'idle';
@@ -34,9 +62,13 @@ export class MatchWipeTransitionController {
   play(options: MatchWipeTransitionOptions): void {
     this.cancel();
     const token = ++this.runToken;
+    const timings = computeWipeTimings(options.speed ?? this.getSpeed?.() ?? 1.0);
     const subtitleHtml = options.subtitle
       ? `<span class="match-wipe-sub">${escapeHtml(options.subtitle)}</span>`
       : '';
+
+    this.container.style?.setProperty('--wipe-layer-ms', `${timings.layerMs}ms`);
+    this.container.style?.setProperty('--wipe-stagger-ms', `${timings.staggerMs}ms`);
 
     this.container.innerHTML = `
       <div class="match-wipe-layer match-wipe-lead" aria-hidden="true"></div>
@@ -83,16 +115,16 @@ export class MatchWipeTransitionController {
       return;
     }
 
-    schedule(WIPE_ENTER_MS, () => {
+    schedule(timings.enterMs, () => {
       this.phase = 'holding';
       this.container.className = 'match-wipe-root is-active is-blocking phase-hold';
       options.onCovered?.();
       if (token !== this.runToken) return;
-      schedule(WIPE_HOLD_MS, () => {
+      schedule(timings.holdMs, () => {
         this.phase = 'exiting';
         // Drop pointer blocking as soon as the curtain starts exiting so the board responds immediately.
         this.container.className = 'match-wipe-root is-active phase-exit';
-        schedule(WIPE_EXIT_MS, () => {
+        schedule(timings.exitMs, () => {
           this.resetDom();
           options.onComplete?.();
         });
@@ -117,5 +149,7 @@ export class MatchWipeTransitionController {
     this.phase = 'idle';
     this.container.className = 'match-wipe-root';
     this.container.innerHTML = '';
+    this.container.style?.removeProperty('--wipe-layer-ms');
+    this.container.style?.removeProperty('--wipe-stagger-ms');
   }
 }

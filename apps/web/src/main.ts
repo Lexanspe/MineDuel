@@ -6,6 +6,7 @@ import {
   applySiteColorPreset,
   BOARD_COLOR_PRESETS,
   clearPendingSettingsSync,
+  DEFAULT_MATCH_WIPE_SPEED,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   loadAnimationsEnabled,
@@ -15,6 +16,7 @@ import {
   loadDebugMode,
   loadLeftClickChord,
   loadMatchProgressDisplay,
+  loadMatchWipeSpeed,
   loadNumberColorMode,
   loadPendingSettingsSync,
   loadSiteColorPreset,
@@ -25,6 +27,7 @@ import {
   loadTouchHoverHighlight,
   loadUiTheme,
   matchBoardColorPreset,
+  normalizeMatchWipeSpeed,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   saveAnimationsEnabled,
@@ -34,6 +37,7 @@ import {
   saveDebugMode,
   saveLeftClickChord,
   saveMatchProgressDisplay,
+  saveMatchWipeSpeed,
   saveNumberColorMode,
   savePendingSettingsSync,
   saveSiteColorPreset,
@@ -65,7 +69,7 @@ import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
 import { isEditableEventTarget, isImeComposingKeyEvent } from './views/inputGuard';
 import { LobbyViewController } from './views/lobbyView';
 import { MatchViewController } from './views/matchView';
-import { MatchWipeTransitionController } from './views/matchWipeTransition';
+import { computeWipeTimings, MatchWipeTransitionController } from './views/matchWipeTransition';
 import { ProfileViewController } from './views/profileView';
 import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
@@ -109,6 +113,7 @@ root.innerHTML = `
     <div id="slot-toast" class="conn-toast-slot" aria-live="polite" aria-atomic="true"></div>
     <div id="slot-modal"></div>
     <div id="slot-feedback-modal"></div>
+    <div id="slot-match-found-banner" class="match-found-banner-root" aria-live="polite" hidden></div>
     <div id="slot-match-wipe" class="match-wipe-root" aria-hidden="true"></div>
   </div>
 `;
@@ -121,8 +126,9 @@ const bottomNavSlot = root.querySelector('#slot-bottom-nav') as HTMLElement;
 const toastSlot = root.querySelector('#slot-toast') as HTMLElement;
 const modalSlot = root.querySelector('#slot-modal') as HTMLElement;
 const feedbackModalSlot = root.querySelector('#slot-feedback-modal') as HTMLElement;
+const matchFoundBannerSlot = root.querySelector('#slot-match-found-banner') as HTMLElement;
 const matchWipeSlot = root.querySelector('#slot-match-wipe') as HTMLElement;
-const matchWipe = new MatchWipeTransitionController(matchWipeSlot);
+const matchWipe = new MatchWipeTransitionController(matchWipeSlot, () => matchWipeSpeed);
 
 const apiBaseUrl = window.location.origin;
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -160,7 +166,64 @@ let initialReplayId: string | null =
 let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | 'debug_lab' | null = null;
 let lastMatchId: string | null = null;
 let pendingMatchMountId: string | null = null;
+let pendingMatchWipeStarted = false;
+let pendingMatchBannerTimer: ReturnType<typeof setInterval> | null = null;
+let lastMatchBannerSeconds: number | null = null;
 let lastSoloMountKey = '';
+
+const clearPendingMatchBanner = (): void => {
+  if (pendingMatchBannerTimer !== null) {
+    clearInterval(pendingMatchBannerTimer);
+    pendingMatchBannerTimer = null;
+  }
+  lastMatchBannerSeconds = null;
+  matchFoundBannerSlot.hidden = true;
+  matchFoundBannerSlot.innerHTML = '';
+};
+
+const showMatchFoundBanner = (seconds: number): void => {
+  const clamped = Math.min(3, Math.max(1, seconds));
+  if (lastMatchBannerSeconds === clamped && !matchFoundBannerSlot.hidden) return;
+  lastMatchBannerSeconds = clamped;
+  matchFoundBannerSlot.hidden = false;
+  matchFoundBannerSlot.innerHTML = `<div class="match-found-banner">Match found — joining in ${clamped}</div>`;
+};
+
+const startFreshMatchWipe = (targetMatchId: string, bestOf: number): void => {
+  if (pendingMatchWipeStarted) return;
+  pendingMatchWipeStarted = true;
+  if (pendingMatchBannerTimer !== null) {
+    clearInterval(pendingMatchBannerTimer);
+    pendingMatchBannerTimer = null;
+  }
+  matchWipe.play({
+    animate: enableAnimations && !prefersReducedMotion(),
+    speed: matchWipeSpeed,
+    subtitle: bestOf > 1 ? 'ROUND 1' : undefined,
+    onCovered: () => {
+      if (pendingMatchMountId !== targetMatchId) return;
+      pendingMatchMountId = null;
+      pendingMatchWipeStarted = false;
+      clearPendingMatchBanner();
+      const latest = client.getSnapshot();
+      if (!latest.match || latest.match.matchId !== targetMatchId) return;
+      if (lastRenderedView === 'match') matchView.destroy();
+      if (lastRenderedView === 'replay') replayView.destroy();
+      if (lastRenderedView === 'lobby') lobbyView.destroy();
+      if (lastRenderedView === 'room') roomView.destroy();
+      if (lastRenderedView === 'profile') profileView.destroy();
+      if (lastRenderedView === 'solo') soloView.destroy();
+      if (lastRenderedView === 'settings') settingsView.destroy();
+      if (lastRenderedView === 'debug_lab') debugLabView.destroy();
+      lastRenderedView = 'match';
+      lastLobbyKey = '';
+      lastSoloMountKey = '';
+      lastMatchId = targetMatchId;
+      mainSlot.innerHTML = matchView.render(latest);
+      matchView.bind(mainSlot);
+    },
+  });
+};
 let lastProfileRenderKey = '';
 let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'play';
 let currentNavTab: PrimaryTab | null = activeTab;
@@ -360,6 +423,7 @@ if (viewingDebugLab && !debugModeEnabled) {
 }
 let soloWinCurve: SoloWinCurveConfig = loadSoloWinCurve();
 let soloOpeningCurve: SoloAnimationCurveConfig = loadSoloOpeningCurve();
+let matchWipeSpeed = loadMatchWipeSpeed();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -798,6 +862,8 @@ const render = (): void => {
   const viewChanged = activeView !== lastRenderedView;
   if (viewChanged && activeView !== 'match' && pendingMatchMountId !== null) {
     pendingMatchMountId = null;
+    pendingMatchWipeStarted = false;
+    clearPendingMatchBanner();
     matchWipe.cancel();
   }
   const deferFreshMatchMount =
@@ -839,30 +905,36 @@ const render = (): void => {
         return;
       }
       pendingMatchMountId = targetMatchId;
-      matchWipe.play({
-        animate: enableAnimations && !prefersReducedMotion(),
-        subtitle: snap.match.bestOf > 1 ? 'ROUND 1' : undefined,
-        onCovered: () => {
-          if (pendingMatchMountId !== targetMatchId) return;
+      pendingMatchWipeStarted = false;
+      const enterMs = computeWipeTimings(matchWipeSpeed).enterMs;
+      const remMs = Math.max(0, snap.match.playStartMs - client.getServerNowMs());
+      if (remMs <= enterMs) {
+        showMatchFoundBanner(1);
+        startFreshMatchWipe(targetMatchId, snap.match.bestOf);
+        return;
+      }
+      showMatchFoundBanner(Math.ceil(remMs / 1000));
+      if (pendingMatchBannerTimer !== null) clearInterval(pendingMatchBannerTimer);
+      pendingMatchBannerTimer = setInterval(() => {
+        if (pendingMatchMountId !== targetMatchId) {
+          clearPendingMatchBanner();
+          return;
+        }
+        const cur = client.getSnapshot().match;
+        if (!cur || cur.matchId !== targetMatchId) {
           pendingMatchMountId = null;
-          const latest = client.getSnapshot();
-          if (!latest.match || latest.match.matchId !== targetMatchId) return;
-          if (lastRenderedView === 'match') matchView.destroy();
-          if (lastRenderedView === 'replay') replayView.destroy();
-          if (lastRenderedView === 'lobby') lobbyView.destroy();
-          if (lastRenderedView === 'room') roomView.destroy();
-          if (lastRenderedView === 'profile') profileView.destroy();
-          if (lastRenderedView === 'solo') soloView.destroy();
-          if (lastRenderedView === 'settings') settingsView.destroy();
-          if (lastRenderedView === 'debug_lab') debugLabView.destroy();
-          lastRenderedView = 'match';
-          lastLobbyKey = '';
-          lastSoloMountKey = '';
-          lastMatchId = targetMatchId;
-          mainSlot.innerHTML = matchView.render(latest);
-          matchView.bind(mainSlot);
-        },
-      });
+          pendingMatchWipeStarted = false;
+          clearPendingMatchBanner();
+          return;
+        }
+        const curRem = Math.max(0, cur.playStartMs - client.getServerNowMs());
+        if (curRem <= computeWipeTimings(matchWipeSpeed).enterMs) {
+          showMatchFoundBanner(1);
+          startFreshMatchWipe(targetMatchId, cur.bestOf);
+          return;
+        }
+        showMatchFoundBanner(Math.ceil(curRem / 1000));
+      }, 80);
       return;
     }
     if (!viewChanged && lastMatchId === snap.match.matchId && mainSlot.querySelector('#match-board-canvas')) {
@@ -1804,6 +1876,25 @@ const settingsView = new SettingsViewController({
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }
+  },
+  getMatchWipeSpeed: () => matchWipeSpeed,
+  onChangeMatchWipeSpeed: (speed) => {
+    matchWipeSpeed = normalizeMatchWipeSpeed(speed);
+    saveMatchWipeSpeed(matchWipeSpeed);
+  },
+  onResetMatchWipeSpeed: () => {
+    matchWipeSpeed = DEFAULT_MATCH_WIPE_SPEED;
+    saveMatchWipeSpeed(matchWipeSpeed);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onPreviewMatchWipe: () => {
+    matchWipe.play({
+      animate: enableAnimations && !prefersReducedMotion(),
+      speed: matchWipeSpeed,
+      subtitle: 'ROUND 1',
+    });
   },
   onToggleAnimations: toggleAnimations,
   onToggleLeftClickChord: () => applyLocalLeftClickChord(!leftClickChord, true),

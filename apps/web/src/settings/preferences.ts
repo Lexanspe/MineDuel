@@ -26,6 +26,7 @@ const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
 const MATCH_PROGRESS_DISPLAY_STORAGE_KEY = 'ms_comp_match_progress_display';
 const DANGER_ALERT_STORAGE_KEY = 'ms_comp_danger_alert';
 const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
+const MATCH_WIPE_SPEED_STORAGE_KEY = 'ms_comp_match_wipe_speed';
 const SOLO_WIN_CURVE_STORAGE_KEY = 'ms_comp_solo_win_curve';
 const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
 const LOBBY_MODE_STORAGE_KEY = 'ms_comp_lobby_mode';
@@ -72,6 +73,9 @@ export const DEFAULT_TOUCH_HOVER_HIGHLIGHT = true;
 export const DEFAULT_MATCH_PROGRESS_DISPLAY: MatchProgressDisplay = 'both';
 export const DEFAULT_DANGER_ALERT_ENABLED = true;
 export const DEFAULT_DEBUG_MODE = false;
+export const DEFAULT_MATCH_WIPE_SPEED = 1.0;
+export const MATCH_WIPE_MIN_SPEED = 0.5;
+export const MATCH_WIPE_MAX_SPEED = 2.0;
 export const DEFAULT_SITE_COLOR_PRESET = 'default';
 export const DEFAULT_COLORS_SYNCED = true;
 export const SOLO_WIN_CURVE_MIN_AGGRESSIVENESS = 1;
@@ -945,6 +949,33 @@ export function savePendingSettingsSync(patch: Partial<UserSettings>): void {
 export function clearPendingSettingsSync(): void {
   try {
     window.localStorage.removeItem(PENDING_SETTINGS_SYNC_KEY);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function normalizeMatchWipeSpeed(raw: number): number {
+  if (!Number.isFinite(raw)) return DEFAULT_MATCH_WIPE_SPEED;
+  const clamped = Math.max(MATCH_WIPE_MIN_SPEED, Math.min(MATCH_WIPE_MAX_SPEED, raw));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function loadMatchWipeSpeed(): number {
+  try {
+    const raw = window.localStorage.getItem(MATCH_WIPE_SPEED_STORAGE_KEY);
+    if (raw === null) return DEFAULT_MATCH_WIPE_SPEED;
+    return normalizeMatchWipeSpeed(Number(raw));
+  } catch {
+    return DEFAULT_MATCH_WIPE_SPEED;
+  }
+}
+
+export function saveMatchWipeSpeed(speed: number): void {
+  try {
+    window.localStorage.setItem(
+      MATCH_WIPE_SPEED_STORAGE_KEY,
+      String(normalizeMatchWipeSpeed(speed)),
+    );
   } catch {
     // ignore storage access errors
   }

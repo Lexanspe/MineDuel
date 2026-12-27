@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  computeWipeTimings,
   MatchWipeTransitionController,
   WIPE_ENTER_MS,
   WIPE_EXIT_MS,
@@ -167,6 +168,30 @@ describe('MatchWipeTransitionController', () => {
     vi.advanceTimersByTime(WIPE_ENTER_MS + WIPE_HOLD_MS + WIPE_EXIT_MS);
     expect(onCovered).not.toHaveBeenCalled();
     expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('scales wipe phase timings with speed multiplier and clamps safely', () => {
+    const base = computeWipeTimings(1.0);
+    const fast = computeWipeTimings(2.0);
+    const slow = computeWipeTimings(0.5);
+    expect(fast.enterMs).toBeLessThan(base.enterMs);
+    expect(fast.holdMs).toBeLessThan(base.holdMs);
+    expect(slow.enterMs).toBeGreaterThan(base.enterMs);
+    expect(slow.holdMs).toBeGreaterThan(base.holdMs);
+    expect(computeWipeTimings(10)).toEqual(fast);
+    expect(computeWipeTimings(0.1)).toEqual(slow);
+
+    vi.useFakeTimers();
+    const container = createFakeContainer();
+    const onCovered = vi.fn();
+    const onComplete = vi.fn();
+    const controller = new MatchWipeTransitionController(container, () => 2.0);
+    controller.play({ animate: true, onCovered, onComplete });
+
+    vi.advanceTimersByTime(fast.enterMs);
+    expect(onCovered).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(fast.holdMs + fast.exitMs);
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 });
 
