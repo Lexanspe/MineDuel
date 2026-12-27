@@ -4,11 +4,6 @@
 
 ## Queued / Next
 
-### Batch C — P2 (Medium: Replay Polish & Endgame FX)
-- **Wider Replay Speed Slider (Up to 10x):** Increase the physical width of the replay speed slider and raise the maximum speed to `10x` with clean stepped values.
-- **Inspect Mode Top Speed Slider:** Add the same speed slider to the top bar when watching a replay in fullscreen `Inspect` mode.
-- **Replay Endgame Animations:** Play explosion and win animations at the final tick instead of cutting off abruptly (keep the camera static in normal replay view; enable full endgame zoom/camera animation in `Inspect` mode).
-
 ### Backlog / Future
 - **In-Match Chat (Beta):** Add a basic chat feature so early testing can uncover bugs and UX improvements.
 

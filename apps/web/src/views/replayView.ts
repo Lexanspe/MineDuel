@@ -13,10 +13,17 @@ import type {
   PublicCellState,
   StoredReplay,
 } from '@minesweeper/protocol';
+import {
+  BoardAnimationController,
+  easeInOutCubic,
+  evalSoloCurve,
+  type BoardFinishOutcome,
+} from '../canvas/boardAnimations';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
   DEFAULT_NUMBER_COLOR_MODE,
+  loadSoloWinCurve,
   type BoardColors,
   type NumberColorMode,
   type UiTheme,
@@ -100,21 +107,60 @@ export function resolveSeriesTabDot(
 }
 
 const INSPECT_ZOOM_STEP = 1.35;
+const REPLAY_ENDGAME_MAX_MS = 2600;
+const REPLAY_INSPECT_ENDGAME_CAMERA_MS = 750;
 
-export const REPLAY_SPEED_MIN = 0.25;
-export const REPLAY_SPEED_MAX = 4;
-export const REPLAY_SPEED_STEP = 0.25;
+export const REPLAY_SPEED_STOPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5, 6, 8, 10] as const;
+export const REPLAY_SPEED_MIN = REPLAY_SPEED_STOPS[0];
+export const REPLAY_SPEED_MAX = REPLAY_SPEED_STOPS[REPLAY_SPEED_STOPS.length - 1];
 
 export function snapReplaySpeed(raw: number): number {
   if (!Number.isFinite(raw)) return 1;
-  const clamped = Math.max(REPLAY_SPEED_MIN, Math.min(REPLAY_SPEED_MAX, raw));
-  const snapped = Math.round(clamped / REPLAY_SPEED_STEP) * REPLAY_SPEED_STEP;
-  return Number(Math.max(REPLAY_SPEED_MIN, Math.min(REPLAY_SPEED_MAX, snapped)).toFixed(2));
+  let best: number = REPLAY_SPEED_STOPS[0];
+  let bestDist = Math.abs(raw - best);
+  for (let i = 1; i < REPLAY_SPEED_STOPS.length; i++) {
+    const candidate = REPLAY_SPEED_STOPS[i]!;
+    const dist = Math.abs(raw - candidate);
+    if (dist < bestDist) {
+      best = candidate;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+export function replaySpeedToSliderIndex(speed: number): number {
+  const snapped = snapReplaySpeed(speed);
+  const idx = REPLAY_SPEED_STOPS.indexOf(snapped as (typeof REPLAY_SPEED_STOPS)[number]);
+  return idx >= 0 ? idx : REPLAY_SPEED_STOPS.indexOf(1);
+}
+
+export function sliderIndexToReplaySpeed(index: number): number {
+  if (!Number.isFinite(index)) return 1;
+  const clamped = Math.max(0, Math.min(REPLAY_SPEED_STOPS.length - 1, Math.round(index)));
+  return REPLAY_SPEED_STOPS[clamped]!;
 }
 
 export function formatReplaySpeed(speed: number): string {
   const s = snapReplaySpeed(speed);
   return `${Number(s.toFixed(2))}x`;
+}
+
+export function resolveReplayPlayerOutcome(
+  replay: StoredReplay,
+  userId: string,
+  finalStatus: string,
+): BoardFinishOutcome {
+  if (finalStatus === 'LOST_MINE' || finalStatus === 'FORFEITED') {
+    return 'loss';
+  }
+  if (finalStatus === 'FINISHED' && (replay.players.length === 1 || replay.winnerUserId === userId)) {
+    return 'win';
+  }
+  if (replay.winnerUserId === null) {
+    return 'draw';
+  }
+  return replay.winnerUserId === userId ? 'win' : 'loss';
 }
 
 const REPLAY_ICON_PLAY =
@@ -132,9 +178,11 @@ export class ReplayViewController {
   private durationMs = 0;
   private currentOffsetMs = 0;
   private playing = false;
+  private endgameAnimActive = false;
   private speed = 1;
   private lastTickMs = 0;
   private rafId: number | null = null;
+  private endgameRafId: number | null = null;
   private error = '';
   private loading = false;
   private renderers: BoardRenderer[] = [];
@@ -231,6 +279,7 @@ export class ReplayViewController {
       window.removeEventListener('keydown', this.inspectKeydownHandler);
     }
     this.inspectKeydownHandler = null;
+    this.inspectRenderer?.setCameraInputLocked(false);
     this.inspectRenderer?.destroy();
     this.inspectRenderer = null;
     this.inspectPlayerIdx = null;
@@ -300,9 +349,12 @@ export class ReplayViewController {
         panOnLeftDrag: true,
         maxWidthPx: Math.max(780, vpW - 24),
         maxHeightPx: Math.max(560, vpH - 24),
+        anim: new BoardAnimationController({
+          pacing: this.replay.players.length === 1 ? 'solo' : 'default',
+        }),
         callbacks: {
           isInputEnabled: () => false,
-          isAnimationsEnabled: () => this.playing && this.isAnimationsEnabled(),
+          isAnimationsEnabled: () => (this.playing || this.endgameAnimActive) && this.isAnimationsEnabled(),
           getUiTheme: () => this.getUiTheme?.() ?? 'classic',
           getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
           getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
@@ -459,12 +511,26 @@ export class ReplayViewController {
     this.onRerender();
   }
 
+  private cancelEndgameAnimations(resetRenderers = true): void {
+    if (this.endgameRafId !== null) {
+      cancelAnimationFrame(this.endgameRafId);
+      this.endgameRafId = null;
+    }
+    this.endgameAnimActive = false;
+    this.inspectRenderer?.setCameraInputLocked(false);
+    if (resetRenderers) {
+      for (const r of this.renderers) r.resetAnimations();
+      this.inspectRenderer?.resetAnimations();
+    }
+  }
+
   private stop(): void {
     this.playing = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.cancelEndgameAnimations(true);
   }
 
   destroy(): void {
@@ -519,9 +585,8 @@ export class ReplayViewController {
     };
   }
 
-  private paintBoards(root: HTMLElement): void {
+  private paintBoards(root: HTMLElement, nowMs = performance.now()): void {
     if (!this.replay || !this.board) return;
-    const nowMs = performance.now();
 
     this.replay.players.forEach((player, i) => {
       const canvas = root.querySelector(`#replay-canvas-${i}`) as HTMLCanvasElement | null;
@@ -531,8 +596,11 @@ export class ReplayViewController {
           interactive: false,
           maxWidthPx: 540,
           maxHeightPx: 420,
+          anim: new BoardAnimationController({
+            pacing: this.replay!.players.length === 1 ? 'solo' : 'default',
+          }),
           callbacks: {
-            isAnimationsEnabled: () => this.playing && this.isAnimationsEnabled(),
+            isAnimationsEnabled: () => (this.playing || this.endgameAnimActive) && this.isAnimationsEnabled(),
             getUiTheme: () => this.getUiTheme?.() ?? 'classic',
             getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
             getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
@@ -596,16 +664,21 @@ export class ReplayViewController {
       inspectPlayBtn.classList.toggle('is-playing', this.playing);
       inspectPlayBtn.innerHTML = playHtml;
     }
+    const speedIdxStr = String(replaySpeedToSliderIndex(this.speed));
     const speedLabel = formatReplaySpeed(this.speed);
-    const speedSlider = root.querySelector('#replay-speed-slider') as HTMLInputElement | null;
-    if (speedSlider) {
-      speedSlider.value = String(this.speed);
-      speedSlider.setAttribute('aria-valuetext', speedLabel);
-    }
-    const speedVal = root.querySelector('#replay-speed-value');
-    if (speedVal) {
-      speedVal.textContent = speedLabel;
-    }
+    const syncSliderPair = (sliderSel: string, valSel: string) => {
+      const speedSlider = root.querySelector(sliderSel) as HTMLInputElement | null;
+      if (speedSlider) {
+        speedSlider.value = speedIdxStr;
+        speedSlider.setAttribute('aria-valuetext', speedLabel);
+      }
+      const speedVal = root.querySelector(valSel);
+      if (speedVal) {
+        speedVal.textContent = speedLabel;
+      }
+    };
+    syncSliderPair('#replay-speed-slider', '#replay-speed-value');
+    syncSliderPair('#replay-inspect-speed-slider', '#replay-inspect-speed-value');
   }
 
   private syncFocusUi(root: HTMLElement): void {
@@ -624,6 +697,77 @@ export class ReplayViewController {
     });
   }
 
+  private startEndgameAnimationLoop(root: HTMLElement, startedAtMs: number): void {
+    if (this.endgameRafId !== null) {
+      cancelAnimationFrame(this.endgameRafId);
+      this.endgameRafId = null;
+    }
+    const step = (now: number) => {
+      if (!this.endgameAnimActive) {
+        this.endgameRafId = null;
+        return;
+      }
+      this.paintBoards(root, now);
+      const anyActive =
+        this.renderers.some((r) => r.hasActiveAnimations(now)) ||
+        Boolean(this.inspectRenderer?.hasActiveAnimations(now));
+      if (!anyActive || now - startedAtMs >= REPLAY_ENDGAME_MAX_MS) {
+        this.endgameAnimActive = false;
+        this.endgameRafId = null;
+        this.paintBoards(root, now);
+        return;
+      }
+      this.endgameRafId = requestAnimationFrame(step);
+    };
+    this.endgameRafId = requestAnimationFrame(step);
+  }
+
+  private triggerReplayEndgame(root: HTMLElement, nowMs: number): void {
+    if (!this.replay || !this.board || !this.isAnimationsEnabled()) {
+      this.paintBoards(root, nowMs);
+      return;
+    }
+    if (this.endgameRafId !== null) {
+      cancelAnimationFrame(this.endgameRafId);
+      this.endgameRafId = null;
+    }
+    this.endgameAnimActive = true;
+
+    const outcomes: BoardFinishOutcome[] = this.replay.players.map((player) => {
+      const snap = replayPlayerAtOffset(this.board!, this.replay!, player.userId, this.durationMs);
+      return resolveReplayPlayerOutcome(this.replay!, player.userId, snap.state.status);
+    });
+
+    this.replay.players.forEach((_player, i) => {
+      const outcome = outcomes[i] ?? 'draw';
+      this.renderers[i]?.triggerRoundFinish(outcome, nowMs);
+    });
+
+    if (this.inspectPlayerIdx !== null && this.inspectRenderer) {
+      const inspectOutcome = outcomes[this.inspectPlayerIdx] ?? 'draw';
+      this.inspectRenderer.triggerRoundFinish(inspectOutcome, nowMs);
+      if (this.replay.players.length === 1 && inspectOutcome === 'win') {
+        const winCurve = loadSoloWinCurve();
+        this.inspectRenderer.animateToCenter(
+          1,
+          winCurve.durationMs,
+          (t) => evalSoloCurve(t, winCurve),
+          { lockInput: true, onComplete: () => this.syncInspectZoomLabel(root) },
+        );
+      } else {
+        this.inspectRenderer.animateToCenter(
+          1,
+          REPLAY_INSPECT_ENDGAME_CAMERA_MS,
+          easeInOutCubic,
+          { lockInput: true, onComplete: () => this.syncInspectZoomLabel(root) },
+        );
+      }
+    }
+
+    this.paintBoards(root, nowMs);
+    this.startEndgameAnimationLoop(root, nowMs);
+  }
+
   private startPlaybackLoop(root: HTMLElement): void {
     if (this.rafId !== null) return;
     this.lastTickMs = performance.now();
@@ -635,13 +779,14 @@ export class ReplayViewController {
       const dt = (now - this.lastTickMs) * this.speed;
       this.lastTickMs = now;
       this.currentOffsetMs = Math.min(this.durationMs, this.currentOffsetMs + dt);
-      this.paintBoards(root);
       if (this.currentOffsetMs >= this.durationMs) {
         this.playing = false;
         this.rafId = null;
+        this.triggerReplayEndgame(root, now);
         this.syncPlaybackControls(root);
         return;
       }
+      this.paintBoards(root, now);
       this.rafId = requestAnimationFrame(step);
     };
     this.rafId = requestAnimationFrame(step);
@@ -817,10 +962,10 @@ export class ReplayViewController {
                 type="range"
                 class="replay-speed-slider"
                 id="replay-speed-slider"
-                min="${REPLAY_SPEED_MIN}"
-                max="${REPLAY_SPEED_MAX}"
-                step="${REPLAY_SPEED_STEP}"
-                value="${this.speed}"
+                min="0"
+                max="${REPLAY_SPEED_STOPS.length - 1}"
+                step="1"
+                value="${replaySpeedToSliderIndex(this.speed)}"
                 aria-label="Playback speed"
                 aria-valuetext="${formatReplaySpeed(this.speed)}"
               />
@@ -895,6 +1040,21 @@ export class ReplayViewController {
             <div class="replay-inspect-title">
               <strong id="replay-inspect-player">${escapeHtml(this.inspectPlayerIdx !== null ? (r.players[this.inspectPlayerIdx]?.username ?? '') : '')}</strong>
               <span class="muted mono replay-board-meta" id="replay-inspect-meta"></span>
+            </div>
+            <div class="replay-speed-control replay-inspect-speed-control" role="group" aria-label="Playback speed">
+              <label class="replay-speed-label muted" for="replay-inspect-speed-slider">Speed</label>
+              <input
+                type="range"
+                class="replay-speed-slider replay-inspect-speed-slider"
+                id="replay-inspect-speed-slider"
+                min="0"
+                max="${REPLAY_SPEED_STOPS.length - 1}"
+                step="1"
+                value="${replaySpeedToSliderIndex(this.speed)}"
+                aria-label="Playback speed"
+                aria-valuetext="${formatReplaySpeed(this.speed)}"
+              />
+              <span class="mono replay-speed-value" id="replay-inspect-speed-value">${formatReplaySpeed(this.speed)}</span>
             </div>
             <div class="replay-inspect-actions">
               <div class="replay-inspect-zoom" role="group" aria-label="Zoom controls">
@@ -1041,6 +1201,7 @@ export class ReplayViewController {
         this.stop();
       } else {
         if (this.currentOffsetMs >= this.durationMs) {
+          this.cancelEndgameAnimations(true);
           this.currentOffsetMs = 0;
           this.paintBoards(root);
         }
@@ -1059,6 +1220,7 @@ export class ReplayViewController {
     });
 
     root.querySelector('#btn-replay-restart')?.addEventListener('click', () => {
+      this.cancelEndgameAnimations(true);
       this.currentOffsetMs = 0;
       this.playing = true;
       this.paintBoards(root);
@@ -1073,6 +1235,7 @@ export class ReplayViewController {
         root.querySelector('#replay-inspect-time')?.classList.remove('is-scrubbing');
       };
       scrubber?.addEventListener('input', (ev) => {
+        this.cancelEndgameAnimations(true);
         this.currentOffsetMs = Number((ev.target as HTMLInputElement).value);
         root.querySelector('#replay-time')?.classList.add('is-scrubbing');
         root.querySelector('#replay-inspect-time')?.classList.add('is-scrubbing');
@@ -1084,10 +1247,14 @@ export class ReplayViewController {
     bindScrubber(root.querySelector('#replay-scrubber'));
     bindScrubber(root.querySelector('#replay-inspect-scrubber'));
 
-    root.querySelector('#replay-speed-slider')?.addEventListener('input', (ev) => {
-      this.speed = snapReplaySpeed(Number((ev.target as HTMLInputElement).value));
-      this.syncPlaybackControls(root);
-    });
+    const bindSpeedSlider = (slider: Element | null) => {
+      slider?.addEventListener('input', (ev) => {
+        this.speed = sliderIndexToReplaySpeed(Number((ev.target as HTMLInputElement).value));
+        this.syncPlaybackControls(root);
+      });
+    };
+    bindSpeedSlider(root.querySelector('#replay-speed-slider'));
+    bindSpeedSlider(root.querySelector('#replay-inspect-speed-slider'));
 
     if (typeof window !== 'undefined') {
       this.replayKeydownHandler = (ev: KeyboardEvent) => {

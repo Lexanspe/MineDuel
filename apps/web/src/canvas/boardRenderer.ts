@@ -10,7 +10,12 @@ import {
   type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
-import { BoardAnimationController, evalSoloCurve, sampleMineSweepCell } from './boardAnimations';
+import {
+  BoardAnimationController,
+  evalSoloCurve,
+  sampleMineSweepCell,
+  type BoardFinishOutcome,
+} from './boardAnimations';
 import {
   adjustCameraForViewportResize,
   centerCamera,
@@ -407,7 +412,7 @@ export class BoardRenderer {
       ? ((typeof this.viewportEl.closest === 'function'
           ? (this.viewportEl.closest('.board-stage-frame') as HTMLElement | null)
           : null) ?? this.viewportEl)
-      : null;
+      : (this.canvas?.style ? this.canvas : null);
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
@@ -497,6 +502,14 @@ export class BoardRenderer {
 
   resetAnimations(): void {
     this.anim.reset();
+    this.clearShakeTransform();
+  }
+
+  triggerRoundFinish(outcome: BoardFinishOutcome, nowMs = performance.now()): void {
+    if (this.callbacks.isAnimationsEnabled) {
+      this.anim.setEnabled(this.callbacks.isAnimationsEnabled());
+    }
+    this.anim.triggerRoundFinish(outcome, nowMs);
   }
 
   hasActiveAnimations(nowMs = performance.now()): boolean {

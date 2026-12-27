@@ -4,6 +4,10 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Wider Replay Speed Slider (up to 10x)** — Widened `.replay-speed-slider` and switched to 13 discrete speed stops (`0.25x–10x`, index-mapped) with clean float-free labels.
+- [x] **Inspect mode top speed slider** — Added `#replay-inspect-speed-slider` and live readout to `.replay-inspect-topbar`, kept synchronized with the main replay speed control across Inspect open/close.
+- [x] **Replay endgame animations** — Kept replay animations active after reaching `durationMs` to play win auto-flag and loss explosion/shake/mine-sweep FX (static board in normal view, full camera settle with input lock in Inspect mode).
+
 - [x] **Atomic `Switch Queue`** — Allowed `QueueManager.enqueue()` to silently leave an existing different pool and join the newly selected mode/tier atomically while preserving `ALREADY_IN_QUEUE` for duplicate same-pool joins.
 - [x] **Crisp viewport-aware zoom rendering** — Sized interactive canvases to visible viewport dimensions × DPR (`<= 4096px`), rendered directly at `camera.zoom * fitScale` with visible-cell culling, and removed CSS transform upscaling blur up to 800%.
 - [x] **Unified & split Site/Board color presets** — Added `Keep Site UI & Board Colors Synced` (default `ON`, persisted) with animated collapsible `Site UI Color` and `Board UI Color` pickers and CSS custom-property palettes across all 6 presets.
