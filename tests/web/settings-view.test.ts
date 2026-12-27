@@ -16,15 +16,22 @@ import {
 } from '../../apps/web/src/views/feedbackModal';
 import {
   BOARD_COLOR_PRESETS,
+  DEFAULT_COLORS_SYNCED,
+  DEFAULT_SITE_COLOR_PRESET,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
+  applySiteColorPreset,
+  loadColorsSynced,
   loadDebugMode,
+  loadSiteColorPreset,
   loadSoloOpeningCurve,
   loadSoloWinCurve,
   matchBoardColorPreset,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
+  saveColorsSynced,
   saveDebugMode,
+  saveSiteColorPreset,
   saveSoloOpeningCurve,
   saveSoloWinCurve,
   type BoardColors,
@@ -539,6 +546,81 @@ describe('SettingsViewController', () => {
       peakPositionPct: 40,
       durationMs: DEFAULT_SOLO_OPENING_CURVE.durationMs,
     });
+  });
+
+  it('supports unified color preset with collapsible split Site UI & Board UI pickers and persistence', () => {
+    const store = new Map<string, string>();
+    const props = new Map<string, string>();
+    const attrs = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    vi.stubGlobal('document', {
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        style: {
+          setProperty: (k: string, v: string) => props.set(k, v),
+          removeProperty: (k: string) => props.delete(k),
+        },
+      },
+    });
+
+    expect(loadSiteColorPreset()).toBe(DEFAULT_SITE_COLOR_PRESET);
+    expect(loadColorsSynced()).toBe(DEFAULT_COLORS_SYNCED);
+    saveColorsSynced(false);
+    saveSiteColorPreset('slate');
+    expect(loadColorsSynced()).toBe(false);
+    expect(loadSiteColorPreset()).toBe('slate');
+
+    applySiteColorPreset('parchment');
+    expect(attrs.get('data-site-theme')).toBe('parchment');
+    expect(props.get('--bg')).toBe('#e8e2d5');
+    applySiteColorPreset('default');
+    expect(attrs.get('data-site-theme')).toBe('default');
+    expect(props.has('--bg')).toBe(false);
+
+    const sound = new SoundEngine();
+    const syncedHtml = new SettingsViewController({
+      sound,
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      isColorsSynced: () => true,
+      getSiteColorPreset: () => 'forest',
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    }).render(makeSnapshot());
+    expect(syncedHtml).toContain('id="btn-settings-colors-synced"');
+    expect(syncedHtml).toContain('Keep Site UI &amp; Board Colors Synced');
+    expect(syncedHtml).toMatch(/id="btn-settings-colors-synced"[^>]*aria-checked="true"/);
+    expect(syncedHtml).not.toContain('settings-split-colors-wrap is-open');
+    expect(syncedHtml).toContain('id="settings-site-color-presets"');
+    expect(syncedHtml).toContain('id="settings-board-color-presets"');
+
+    const splitHtml = new SettingsViewController({
+      sound,
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      isColorsSynced: () => false,
+      getSiteColorPreset: () => 'midnight',
+      getBoardColors: () => ({ unrevealed: '#38463a', revealed: '#202821' }),
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    }).render(makeSnapshot());
+    expect(splitHtml).toContain('settings-split-colors-wrap is-open');
+    expect(splitHtml).toMatch(/data-site-color-preset="midnight" aria-pressed="true"/);
+    expect(splitHtml).toMatch(/data-board-color-preset="forest" aria-pressed="true"/);
   });
 
   afterEach(() => {

@@ -4,6 +4,13 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Atomic `Switch Queue`** — Allowed `QueueManager.enqueue()` to silently leave an existing different pool and join the newly selected mode/tier atomically while preserving `ALREADY_IN_QUEUE` for duplicate same-pool joins.
+- [x] **Crisp viewport-aware zoom rendering** — Sized interactive canvases to visible viewport dimensions × DPR (`<= 4096px`), rendered directly at `camera.zoom * fitScale` with visible-cell culling, and removed CSS transform upscaling blur up to 800%.
+- [x] **Unified & split Site/Board color presets** — Added `Keep Site UI & Board Colors Synced` (default `ON`, persisted) with animated collapsible `Site UI Color` and `Board UI Color` pickers and CSS custom-property palettes across all 6 presets.
+- [x] **Restored Profile open animation** — Added one-shot `shouldAnimateEnter()` / `markEnterAnimated()` tracking so opening Profile animates once without flickering on internal filter/scope updates.
+- [x] **Matched Settings toggle-back transition** — Replaced the delayed `.settings-exit` stall with direct navigation so closing Settings plays the same `.view-enter` transition as switching tabs directly.
+- [x] **Softened queue online glow + fade in/out** — Replaced the sharp border wave with a feathered ambient radial glow (`opacity` `420ms` fade in/out, gentle `3.2s` breathing loop) respecting `prefers-reduced-motion`.
+
 - [x] **Session replace auto-dequeue** — Automatically dequeued replaced WebSocket sessions (`4001`) on the server and cleared displaced client queue state so ghost queue entries cannot match.
 - [x] **Custom lobby reconnect unready** — Reset non-host guest ready status to `Not Ready` on disconnect, reconnect, and rejoin inside Custom Room lobbies.
 - [x] **Custom room host Kick button** — Added `room.kick` protocol/server validation and a host-only `Kick` button returning removed guests to the lobby with a clear notification.

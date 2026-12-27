@@ -10,6 +10,8 @@ const LEFT_CHORD_STORAGE_KEY = 'ms_comp_left_chord';
 const UI_THEME_STORAGE_KEY = 'ms_comp_ui_theme';
 const BOARD_COLOR_UNREVEALED_STORAGE_KEY = 'ms_comp_board_color_unrevealed';
 const BOARD_COLOR_REVEALED_STORAGE_KEY = 'ms_comp_board_color_revealed';
+const SITE_COLOR_PRESET_STORAGE_KEY = 'ms_comp_site_color_preset';
+const COLORS_SYNCED_STORAGE_KEY = 'ms_comp_colors_synced';
 const NUMBER_COLOR_MODE_STORAGE_KEY = 'ms_comp_number_color_mode';
 const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
 const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
@@ -37,6 +39,8 @@ export const DEFAULT_UI_THEME: UiTheme = 'classic';
 export const DEFAULT_NUMBER_COLOR_MODE: NumberColorMode = 'colored';
 export const DEFAULT_TOUCH_HOVER_HIGHLIGHT = true;
 export const DEFAULT_DEBUG_MODE = false;
+export const DEFAULT_SITE_COLOR_PRESET = 'default';
+export const DEFAULT_COLORS_SYNCED = true;
 export const SOLO_WIN_CURVE_MIN_AGGRESSIVENESS = 1;
 export const SOLO_WIN_CURVE_MAX_AGGRESSIVENESS = 8;
 export const SOLO_WIN_CURVE_MIN_PEAK_PCT = 0;
@@ -73,6 +77,210 @@ export const BOARD_COLOR_PRESETS: readonly BoardColorPreset[] = Object.freeze([
   Object.freeze({ id: 'midnight', label: 'Midnight', unrevealed: '#2f374a', revealed: '#1b202b' }),
   Object.freeze({ id: 'parchment', label: 'Parchment', unrevealed: '#c9c1b2', revealed: '#e8e2d5' }),
 ]);
+
+export interface SiteThemePalette {
+  readonly '--bg': string;
+  readonly '--surface': string;
+  readonly '--surface-hover': string;
+  readonly '--surface-inset': string;
+  readonly '--border': string;
+  readonly '--border-strong': string;
+  readonly '--text': string;
+  readonly '--text-muted': string;
+  readonly '--text-dim': string;
+  readonly '--accent': string;
+  readonly '--accent-hover': string;
+  readonly '--accent-active': string;
+  readonly '--accent-fg': string;
+  readonly '--accent-subtle': string;
+  readonly '--loss-text': string;
+}
+
+const SITE_THEME_PALETTES: Readonly<Record<string, SiteThemePalette>> = Object.freeze({
+  default: Object.freeze({
+    '--bg': '#262522',
+    '--surface': '#302e2b',
+    '--surface-hover': '#3a3834',
+    '--surface-inset': '#22211e',
+    '--border': 'rgba(255, 255, 255, 0.08)',
+    '--border-strong': 'rgba(255, 255, 255, 0.16)',
+    '--text': '#f0f0ed',
+    '--text-muted': '#b9b8b4',
+    '--text-dim': '#8c8a85',
+    '--accent': '#81b64c',
+    '--accent-hover': '#93c55f',
+    '--accent-active': '#6f9f40',
+    '--accent-fg': '#151811',
+    '--accent-subtle': 'rgba(129, 182, 76, 0.16)',
+    '--loss-text': '#f49b99',
+  }),
+  slate: Object.freeze({
+    '--bg': '#1f242b',
+    '--surface': '#282f38',
+    '--surface-hover': '#313a45',
+    '--surface-inset': '#191d23',
+    '--border': 'rgba(205, 217, 229, 0.1)',
+    '--border-strong': 'rgba(205, 217, 229, 0.2)',
+    '--text': '#e8eef5',
+    '--text-muted': '#a7b5c4',
+    '--text-dim': '#7c8b9c',
+    '--accent': '#68a7d8',
+    '--accent-hover': '#80b7e2',
+    '--accent-active': '#5290c2',
+    '--accent-fg': '#101820',
+    '--accent-subtle': 'rgba(104, 167, 216, 0.18)',
+    '--loss-text': '#f49b99',
+  }),
+  forest: Object.freeze({
+    '--bg': '#1e251f',
+    '--surface': '#273128',
+    '--surface-hover': '#313d32',
+    '--surface-inset': '#181e19',
+    '--border': 'rgba(218, 232, 218, 0.1)',
+    '--border-strong': 'rgba(218, 232, 218, 0.18)',
+    '--text': '#edf2ec',
+    '--text-muted': '#aebdae',
+    '--text-dim': '#829482',
+    '--accent': '#81b64c',
+    '--accent-hover': '#93c55f',
+    '--accent-active': '#6f9f40',
+    '--accent-fg': '#131910',
+    '--accent-subtle': 'rgba(129, 182, 76, 0.18)',
+    '--loss-text': '#f49b99',
+  }),
+  sandstone: Object.freeze({
+    '--bg': '#29251f',
+    '--surface': '#342f28',
+    '--surface-hover': '#403a31',
+    '--surface-inset': '#211d18',
+    '--border': 'rgba(242, 229, 208, 0.1)',
+    '--border-strong': 'rgba(242, 229, 208, 0.18)',
+    '--text': '#f4ede2',
+    '--text-muted': '#c3b8a6',
+    '--text-dim': '#968a78',
+    '--accent': '#cfa258',
+    '--accent-hover': '#ddb46f',
+    '--accent-active': '#b88b43',
+    '--accent-fg': '#1d170d',
+    '--accent-subtle': 'rgba(207, 162, 88, 0.18)',
+    '--loss-text': '#f49b99',
+  }),
+  midnight: Object.freeze({
+    '--bg': '#171c26',
+    '--surface': '#202634',
+    '--surface-hover': '#293142',
+    '--surface-inset': '#12161f',
+    '--border': 'rgba(196, 210, 238, 0.1)',
+    '--border-strong': 'rgba(196, 210, 238, 0.2)',
+    '--text': '#eaeff8',
+    '--text-muted': '#a5b2c9',
+    '--text-dim': '#7785a0',
+    '--accent': '#6c9ee8',
+    '--accent-hover': '#86b0ee',
+    '--accent-active': '#5486d0',
+    '--accent-fg': '#0f1624',
+    '--accent-subtle': 'rgba(108, 158, 232, 0.18)',
+    '--loss-text': '#f59a9e',
+  }),
+  parchment: Object.freeze({
+    '--bg': '#e8e2d5',
+    '--surface': '#f3eee4',
+    '--surface-hover': '#ded6c5',
+    '--surface-inset': '#dbd3c2',
+    '--border': 'rgba(42, 37, 29, 0.14)',
+    '--border-strong': 'rgba(42, 37, 29, 0.26)',
+    '--text': '#25211b',
+    '--text-muted': '#5b5347',
+    '--text-dim': '#776e60',
+    '--accent': '#558732',
+    '--accent-hover': '#49762a',
+    '--accent-active': '#3d6322',
+    '--accent-fg': '#f6f7f2',
+    '--accent-subtle': 'rgba(85, 135, 50, 0.15)',
+    '--loss-text': '#b22926',
+  }),
+});
+
+export const SITE_THEME_CSS_VARS: readonly (keyof SiteThemePalette)[] = Object.freeze([
+  '--bg',
+  '--surface',
+  '--surface-hover',
+  '--surface-inset',
+  '--border',
+  '--border-strong',
+  '--text',
+  '--text-muted',
+  '--text-dim',
+  '--accent',
+  '--accent-hover',
+  '--accent-active',
+  '--accent-fg',
+  '--accent-subtle',
+  '--loss-text',
+]);
+
+export function isSiteColorPresetId(value: unknown): value is string {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SITE_THEME_PALETTES, value);
+}
+
+export function getSiteThemePalette(presetId: string): SiteThemePalette {
+  return SITE_THEME_PALETTES[presetId] ?? SITE_THEME_PALETTES.default!;
+}
+
+export function loadSiteColorPreset(): string {
+  try {
+    const stored = window.localStorage.getItem(SITE_COLOR_PRESET_STORAGE_KEY);
+    if (isSiteColorPresetId(stored)) return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_SITE_COLOR_PRESET;
+}
+
+export function saveSiteColorPreset(presetId: string): void {
+  const valid = isSiteColorPresetId(presetId) ? presetId : DEFAULT_SITE_COLOR_PRESET;
+  try {
+    window.localStorage.setItem(SITE_COLOR_PRESET_STORAGE_KEY, valid);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadColorsSynced(): boolean {
+  try {
+    const stored = window.localStorage.getItem(COLORS_SYNCED_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_COLORS_SYNCED;
+}
+
+export function saveColorsSynced(synced: boolean): void {
+  try {
+    window.localStorage.setItem(COLORS_SYNCED_STORAGE_KEY, synced ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function applySiteColorPreset(presetId: string): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const rootEl = document.documentElement;
+  const valid = isSiteColorPresetId(presetId) ? presetId : DEFAULT_SITE_COLOR_PRESET;
+  rootEl.setAttribute('data-site-theme', valid);
+  if (valid === 'default') {
+    for (const key of SITE_THEME_CSS_VARS) {
+      rootEl.style.removeProperty(key);
+    }
+    return;
+  }
+  const palette = getSiteThemePalette(valid);
+  for (const key of SITE_THEME_CSS_VARS) {
+    rootEl.style.setProperty(key, palette[key]);
+  }
+}
 
 export function matchBoardColorPreset(colors: BoardColors): string | null {
   const unrev = normalizeHexColor(colors.unrevealed);

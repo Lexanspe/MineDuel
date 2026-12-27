@@ -265,4 +265,73 @@ describe('boardCamera focal-point zoom, centering, and overscroll', () => {
       globalThis.window = origWindow;
     }
   });
+
+  it('renders interactive zoomed 40x30 boards crisply at viewport size without CSS transform upscaling', () => {
+    const noop = () => {};
+    const scaleCalls: Array<[number, number]> = [];
+    const vp = {
+      addEventListener: noop,
+      removeEventListener: noop,
+      clientWidth: 640,
+      clientHeight: 480,
+      style: { cursor: '', transform: '', transformOrigin: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
+    };
+    const canvas = {
+      addEventListener: noop,
+      removeEventListener: noop,
+      parentElement: vp,
+      classList: { add: noop, remove: noop, toggle: () => false },
+      width: 0,
+      height: 0,
+      style: { width: '', height: '', cursor: '', transform: '', transformOrigin: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
+      getContext: () =>
+        new Proxy(
+          {
+            scale: (sx: number, sy: number) => scaleCalls.push([sx, sy]),
+            measureText: () => ({ width: 8 }),
+          },
+          { get: (t, p) => (p in t ? (t as Record<PropertyKey, unknown>)[p] : noop), set: () => true },
+        ),
+    } as unknown as HTMLCanvasElement;
+    const origWindow = globalThis.window;
+    globalThis.window = {
+      devicePixelRatio: 2,
+      innerWidth: 1280,
+      addEventListener: noop,
+      removeEventListener: noop,
+    } as unknown as Window & typeof globalThis;
+
+    try {
+      const renderer = new BoardRenderer(canvas, {
+        interactive: true,
+        desktopCameraControls: true,
+        callbacks: { isInputEnabled: () => true },
+      });
+      const bigData = {
+        boardKey: 'big-40x30',
+        width: 40,
+        height: 30,
+        cells: new Array(1200).fill('hidden') as Array<'hidden'>,
+        values: new Int8Array(1200).fill(-1),
+      };
+      renderer.render(bigData);
+      // Backing buffer matches visible viewport * DPR (1280x960), not full 40x30 board * 8x zoom.
+      expect(canvas.width).toBe(1280);
+      expect(canvas.height).toBe(960);
+      expect(canvas.style.transform).toBe('');
+
+      scaleCalls.length = 0;
+      renderer.setZoom(8, { center: true });
+      renderer.render(bigData);
+      expect(canvas.width).toBe(1280);
+      expect(canvas.height).toBe(960);
+      expect(canvas.style.transform).toBe('');
+      expect(scaleCalls.some(([sx, sy]) => Math.abs(sx - 8) < 0.01 && Math.abs(sy - 8) < 0.01)).toBe(true);
+      renderer.destroy();
+    } finally {
+      globalThis.window = origWindow;
+    }
+  });
 });

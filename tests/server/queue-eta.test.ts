@@ -86,4 +86,54 @@ describe('Threshold-gated matchmaking ETA', () => {
     nowMs += 11 * 60_000;
     expect(queueManager.getEstimatedWaitMs('no_guess', false, nowMs)).toBeNull();
   });
+
+  it('switches queues atomically across different modes/tiers while preserving duplicate same-pool guard', async () => {
+    const nowMs = 2_000_000;
+    const storage = new InMemoryStorage();
+    const config = createDefaultConfig({
+      clockNowMs: () => nowMs,
+      queueTickMs: 60_000,
+    });
+    const authService = new AuthService(storage, () => nowMs);
+    const anomalyLogger = new AnomalyLogger(storage, config);
+    const sent: Array<{ userId: string; event: string; payload: unknown }> = [];
+    const sendToUser = (userId: string, event: string, payload: unknown) => {
+      sent.push({ userId, event, payload });
+    };
+    const matchManager = new MatchManager(config, storage, authService, anomalyLogger, sendToUser as never);
+    const queueManager = new QueueManager(config, authService, matchManager, sendToUser as never);
+    disposables.push(() => {
+      queueManager.dispose();
+      matchManager.disposeAll();
+    });
+
+    const reg = (await authService.register('SwitcherUser', 'password123')).user;
+    const regStored = (await authService.getStoredUser(reg.userId))!;
+    expect(queueManager.enqueue(regStored, 'no_guess', true)).toEqual({ ok: true });
+    expect(queueManager.getQueueState(reg.userId)).toEqual({ mode: 'no_guess', isRanked: true });
+
+    // Same exact pool still returns ALREADY_IN_QUEUE.
+    const dup = queueManager.enqueue(regStored, 'no_guess', true);
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) expect(dup.code).toBe('ALREADY_IN_QUEUE');
+
+    // Switching mode/tier succeeds atomically and replaces the old queue entry.
+    expect(queueManager.enqueue(regStored, 'classic', false)).toEqual({ ok: true });
+    expect(queueManager.getQueueState(reg.userId)).toEqual({ mode: 'classic', isRanked: false });
+    const lastStatus = sent
+      .filter((m) => m.userId === reg.userId && m.event === S2C_EVENTS.QUEUE_STATUS)
+      .pop()?.payload as QueueStatusPayload;
+    expect(lastStatus.mode).toBe('classic');
+    expect(lastStatus.isRanked).toBe(false);
+    expect(lastStatus.status).toBe('QUEUED');
+
+    // Guest switching from Unranked to Ranked is rejected without dropping their Unranked queue.
+    const guest = (await authService.createGuest('SwitchGuest')).user;
+    const guestStored = (await authService.getStoredUser(guest.userId))!;
+    expect(queueManager.enqueue(guestStored, 'no_guess', false)).toEqual({ ok: true });
+    const denied = queueManager.enqueue(guestStored, 'no_guess', true);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.code).toBe('GUEST_RANKED_FORBIDDEN');
+    expect(queueManager.getQueueState(guest.userId)).toEqual({ mode: 'no_guess', isRanked: false });
+  });
 });

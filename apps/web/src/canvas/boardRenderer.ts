@@ -345,7 +345,9 @@ export class BoardRenderer {
   private baseBoardH = 0;
   private fitScale = 1;
   private layoutAnimActive = false;
-  private rasterDpr = 1;
+  private cameraRenderRafId: number | null = null;
+  private viewportCssW = 0;
+  private viewportCssH = 0;
   private camera: CameraState = { zoom: 1, panX: 0, panY: 0 };
   private initializedCameraBoardKey: string | null = null;
   private boardWidth = 16;
@@ -533,8 +535,31 @@ export class BoardRenderer {
 
   private applyCameraTransform(): void {
     if (!this.interactive) return;
-    this.canvas.style.transformOrigin = '0 0';
-    this.canvas.style.transform = `translate3d(${this.camera.panX.toFixed(2)}px, ${this.camera.panY.toFixed(2)}px, 0) scale(${(this.camera.zoom * this.fitScale).toFixed(4)})`;
+    this.canvas.style.transformOrigin = '';
+    this.canvas.style.transform = '';
+    this.scheduleCameraRender();
+  }
+
+  private scheduleCameraRender(): void {
+    if (!this.lastData) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.rerenderLast();
+      return;
+    }
+    if (this.cameraRenderRafId !== null) return;
+    this.cameraRenderRafId = requestAnimationFrame(() => {
+      this.cameraRenderRafId = null;
+      if (this.lastData) {
+        this.rerenderLast();
+      }
+    });
+  }
+
+  private cancelScheduledCameraRender(): void {
+    if (this.cameraRenderRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.cameraRenderRafId);
+    }
+    this.cameraRenderRafId = null;
   }
 
   setCameraInputLocked(locked: boolean): void {
@@ -800,14 +825,6 @@ export class BoardRenderer {
       Math.abs(start.panY - target.panY) < 0.5;
     if (unchanged) return;
 
-    const dprSource = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const rawDpr = Math.min(dprSource, 2);
-    const desiredDpr = Math.min(3.5, rawDpr * Math.min(3, target.zoom));
-    this.rasterDpr = Math.max(
-      1,
-      Math.min(desiredDpr, 3200 / Math.max(1, this.baseBoardW, this.baseBoardH)),
-    );
-
     const openingCurve = loadSoloOpeningCurve();
     const durationMs = options?.durationMs ?? openingCurve.durationMs;
     const ease = options?.easingFn ?? ((t: number) => evalSoloCurve(t, openingCurve));
@@ -898,13 +915,6 @@ export class BoardRenderer {
       this.applyCameraTransform();
       if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
         this.callbacks.onZoomChange?.(this.camera.zoom);
-        this.clearWheelRenderTimer();
-        this.wheelRenderTimer = setTimeout(() => {
-          this.wheelRenderTimer = null;
-          if (this.lastData && !this.touch.isMultiTouchGesture()) {
-            this.rerenderLast();
-          }
-        }, 120);
       }
       return;
     }
@@ -1034,6 +1044,7 @@ export class BoardRenderer {
     this.clearLongPressTimer();
     this.clearTouchHoverTimer();
     this.clearWheelRenderTimer();
+    this.cancelScheduledCameraRender();
     this.cancelCameraAnimation();
     this.stopMiddlePan();
     this.clearShakeTransform();
@@ -1064,6 +1075,17 @@ export class BoardRenderer {
   }
 
   private pointFromClient(clientX: number, clientY: number): Point | null {
+    if (this.interactive) {
+      const rect = this.viewportEl.getBoundingClientRect();
+      const totalScale = this.camera.zoom * this.fitScale;
+      if (rect.width <= 0 || rect.height <= 0 || totalScale <= 0 || this.cellSize <= 0) return null;
+      const bx = (clientX - rect.left - this.camera.panX) / totalScale;
+      const by = (clientY - rect.top - this.camera.panY) / totalScale;
+      const x = Math.floor(bx / this.cellSize);
+      const y = Math.floor(by / this.cellSize);
+      if (x < 0 || y < 0 || x >= this.boardWidth || y >= this.boardHeight) return null;
+      return { x, y };
+    }
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const x = Math.floor(((clientX - rect.left) / rect.width) * this.boardWidth);
@@ -1610,36 +1632,63 @@ export class BoardRenderer {
     }
 
     const dprSource = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const rawDpr = Math.min(dprSource, 2);
-    let renderDpr = rawDpr;
-    if (this.interactive) {
-      if (this.touch.isMultiTouchGesture() || this.cameraAnimRafId !== null) {
-        renderDpr = this.rasterDpr || rawDpr;
-      } else {
-        const desiredDpr = Math.min(3.5, rawDpr * Math.min(3, this.camera.zoom));
-        renderDpr = Math.max(1, Math.min(desiredDpr, 3200 / Math.max(1, cssW, cssH)));
-        this.rasterDpr = renderDpr;
-      }
-    }
+    const ctx = this.ctx;
+    const s = baseSize;
+    let visMinX = 0;
+    let visMaxX = renderData.width - 1;
+    let visMinY = 0;
+    let visMaxY = renderData.height - 1;
 
-    const targetW = Math.round(cssW * renderDpr);
-    const targetH = Math.round(cssH * renderDpr);
-    if (
-      !this.touch.isMultiTouchGesture() &&
-      (Math.abs(this.canvas.width - targetW) > 1 || Math.abs(this.canvas.height - targetH) > 1)
-    ) {
-      this.canvas.width = targetW;
-      this.canvas.height = targetH;
-      this.canvas.style.width = `${cssW}px`;
-      this.canvas.style.height = `${cssH}px`;
+    if (this.interactive) {
+      const vpW = Math.max(1, Math.round(this.viewportEl.clientWidth || cssW));
+      const vpH = Math.max(1, Math.round(this.viewportEl.clientHeight || cssH));
+      const rawDpr = Math.min(dprSource, 3);
+      const effectiveDpr = Math.max(1, Math.min(rawDpr, 4096 / Math.max(1, vpW, vpH)));
+      const targetW = Math.round(vpW * effectiveDpr);
+      const targetH = Math.round(vpH * effectiveDpr);
+      if (
+        Math.abs(this.canvas.width - targetW) > 1 ||
+        Math.abs(this.canvas.height - targetH) > 1 ||
+        this.viewportCssW !== vpW ||
+        this.viewportCssH !== vpH
+      ) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+        this.canvas.style.width = `${vpW}px`;
+        this.canvas.style.height = `${vpH}px`;
+        this.viewportCssW = vpW;
+        this.viewportCssH = vpH;
+      }
+      this.canvas.style.transformOrigin = '';
+      this.canvas.style.transform = '';
+
+      const totalScale = this.camera.zoom * this.fitScale;
+      ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0);
+      ctx.clearRect(0, 0, vpW, vpH);
+      ctx.save();
+      ctx.translate(this.camera.panX, this.camera.panY);
+      ctx.scale(totalScale, totalScale);
+
+      visMinX = Math.max(0, Math.floor((-this.camera.panX / totalScale) / s) - 1);
+      visMaxX = Math.min(renderData.width - 1, Math.ceil(((vpW - this.camera.panX) / totalScale) / s) + 1);
+      visMinY = Math.max(0, Math.floor((-this.camera.panY / totalScale) / s) - 1);
+      visMaxY = Math.min(renderData.height - 1, Math.ceil(((vpH - this.camera.panY) / totalScale) / s) + 1);
+    } else {
+      const renderDpr = Math.min(dprSource, 2);
+      const targetW = Math.round(cssW * renderDpr);
+      const targetH = Math.round(cssH * renderDpr);
+      if (Math.abs(this.canvas.width - targetW) > 1 || Math.abs(this.canvas.height - targetH) > 1) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+        this.canvas.style.width = `${cssW}px`;
+        this.canvas.style.height = `${cssH}px`;
+      }
+      ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
     }
-    this.applyCameraTransform();
 
     const effect = this.anim.getBoardEffect(nowMs);
     const finish = this.anim.getRoundFinish(nowMs);
-    const ctx = this.ctx;
-    ctx.setTransform(renderDpr, 0, 0, renderDpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
 
     // Apply damped micro screen-shake to the outer board frame so the border shakes with the grid.
     if (this.shakeTargetEl) {
@@ -1652,7 +1701,6 @@ export class BoardRenderer {
     }
 
     const mineSet = data.minesOverlay ? new Set(data.minesOverlay) : null;
-    const s = baseSize;
     const fontSize = Math.max(10, Math.round(s * 0.48));
     const bodyFont =
       typeof document !== 'undefined' && typeof getComputedStyle === 'function' && document.body
@@ -1681,10 +1729,14 @@ export class BoardRenderer {
         activeHover,
         mineSet,
         finish,
+        visMinX,
+        visMaxX,
+        visMinY,
+        visMaxY,
       });
     } else {
-      for (let y = 0; y < renderData.height; y++) {
-        for (let x = 0; x < renderData.width; x++) {
+      for (let y = visMinY; y <= visMaxY; y++) {
+        for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * renderData.width + x;
           const px = x * s;
           const py = y * s;
@@ -1979,6 +2031,10 @@ export class BoardRenderer {
       ctx.lineWidth = 1;
       ctx.strokeRect(3.5, 3.5, cssW - 7, cssH - 7);
     }
+
+    if (this.interactive) {
+      ctx.restore();
+    }
   }
 
   private easeOutCubicLocal(t: number): number {
@@ -2049,8 +2105,29 @@ export class BoardRenderer {
     activeHover: Point | null;
     mineSet: Set<number> | null;
     finish: ReturnType<BoardAnimationController['getRoundFinish']>;
+    visMinX: number;
+    visMaxX: number;
+    visMinY: number;
+    visMaxY: number;
   }): void {
-    const { ctx, data, palette, s, cssW, cssH, enabled, nowMs, cp, activeHover, mineSet, finish } = args;
+    const {
+      ctx,
+      data,
+      palette,
+      s,
+      cssW,
+      cssH,
+      enabled,
+      nowMs,
+      cp,
+      activeHover,
+      mineSet,
+      finish,
+      visMinX,
+      visMaxX,
+      visMinY,
+      visMaxY,
+    } = args;
     const radius = Math.max(3, Math.min(6, s * 0.22));
     const frameW = Math.max(1.5, Math.min(2.6, s * 0.085));
     const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
@@ -2069,8 +2146,8 @@ export class BoardRenderer {
     const tickInset = s * 0.36;
     ctx.beginPath();
     let hasDividers = false;
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
+    for (let y = visMinY; y <= visMaxY; y++) {
+      for (let x = visMinX; x <= visMaxX; x++) {
         if ((data.cells[y * data.width + x] ?? 'hidden') !== 'revealed') continue;
         const px = x * s;
         const py = y * s;
@@ -2094,8 +2171,8 @@ export class BoardRenderer {
     }
 
     // Reveal pop-in transitions and crisp centered digits.
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
+    for (let y = visMinY; y <= visMaxY; y++) {
+      for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
         if ((data.cells[idx] ?? 'hidden') !== 'revealed') continue;
         const px = x * s;
@@ -2179,8 +2256,8 @@ export class BoardRenderer {
       ctx.clip('evenodd');
 
       // Hidden cell highlights (chord preview / hover), unflag animations, and post-round mines.
-      for (let y = 0; y < data.height; y++) {
-        for (let x = 0; x < data.width; x++) {
+      for (let y = visMinY; y <= visMaxY; y++) {
+        for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * data.width + x;
           if ((visualCells[idx] ?? 'hidden') !== 'hidden') continue;
           const px = x * s;
@@ -2257,8 +2334,8 @@ export class BoardRenderer {
       ctx.restore();
     }
 
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
+    for (let y = visMinY; y <= visMaxY; y++) {
+      for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
         if ((visualCells[idx] ?? 'hidden') !== 'flagged') continue;
         const px = x * s;
@@ -2312,8 +2389,8 @@ export class BoardRenderer {
     }
 
     // Layer 3: Detonated mine_hit cells.
-    for (let y = 0; y < data.height; y++) {
-      for (let x = 0; x < data.width; x++) {
+    for (let y = visMinY; y <= visMaxY; y++) {
+      for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
         if ((data.cells[idx] ?? 'hidden') !== 'mine_hit') continue;
         const px = x * s;

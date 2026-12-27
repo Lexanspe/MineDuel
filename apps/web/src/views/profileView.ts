@@ -35,6 +35,7 @@ export class ProfileViewController {
   private error = '';
   private profileReqVersion = 0;
   private matchesReqVersion = 0;
+  private enterAnimated = false;
 
   constructor(
     private readonly client: GameClient,
@@ -59,6 +60,7 @@ export class ProfileViewController {
     this.error = '';
     this.profile = null;
     this.matchesRes = null;
+    this.enterAnimated = false;
     this.onRerender();
     void this.loadProfile();
     void this.loadMatches();
@@ -72,7 +74,19 @@ export class ProfileViewController {
     this.error = '';
     this.loadingProfile = false;
     this.loadingMatches = false;
+    this.enterAnimated = false;
     this.onRerender();
+  }
+
+  shouldAnimateEnter(): boolean {
+    return (
+      !this.enterAnimated &&
+      (this.profile !== null || this.isGuestPrompt || Boolean(this.error))
+    );
+  }
+
+  markEnterAnimated(): void {
+    this.enterAnimated = true;
   }
 
   destroy(): void {
@@ -80,6 +94,7 @@ export class ProfileViewController {
     this.matchesReqVersion++;
     this.loadingProfile = false;
     this.loadingMatches = false;
+    this.enterAnimated = false;
   }
 
   private async loadProfile(): Promise<void> {

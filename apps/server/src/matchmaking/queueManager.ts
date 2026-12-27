@@ -196,19 +196,25 @@ export class QueueManager {
         message: 'Guest accounts cannot join Ranked matchmaking. Create a free account to play Ranked.',
       };
     }
-    if (this.userQueue.has(user.userId)) {
-      return {
-        ok: false,
-        code: ERROR_CODES.ALREADY_IN_QUEUE,
-        message: 'Already in a matchmaking queue',
-      };
-    }
     if (this.matchManager.isUserInMatch(user.userId)) {
       return {
         ok: false,
         code: ERROR_CODES.ALREADY_IN_MATCH,
         message: 'Already in an active match',
       };
+    }
+
+    const existing = this.userQueue.get(user.userId);
+    if (existing) {
+      if (existing.mode === mode && existing.isRanked === isRanked) {
+        return {
+          ok: false,
+          code: ERROR_CODES.ALREADY_IN_QUEUE,
+          message: 'Already in a matchmaking queue',
+        };
+      }
+      // Atomic Switch Queue: silently dequeue from the old pool before entering the new pool.
+      this.dequeue(user.userId, false);
     }
 
     const poolKey = toPoolKey(mode, isRanked);

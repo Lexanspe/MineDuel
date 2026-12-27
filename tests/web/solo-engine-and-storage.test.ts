@@ -772,7 +772,8 @@ describe('Client-side Singleplayer engine & storage', () => {
 
       renderer.setZoom(2);
       expect(renderer.getZoom()).toBe(2);
-      const transformBeforeDrag = style.transform;
+      const getCam = () => (renderer as unknown as { camera: { panX: number; panY: number } }).camera;
+      const camBeforeDrag = { ...getCam() };
 
       for (const fn of canvasListeners.get('mousedown') ?? []) {
         fn({ button: 0, clientX: 100, clientY: 100, preventDefault: noop });
@@ -785,7 +786,9 @@ describe('Client-side Singleplayer engine & storage', () => {
       for (const fn of winListeners.get('mousemove') ?? []) {
         fn({ buttons: 1, clientX: 160, clientY: 140 });
       }
-      expect(style.transform).not.toBe(transformBeforeDrag);
+      expect(style.transform).toBe('');
+      expect(getCam().panX).not.toBe(camBeforeDrag.panX);
+      expect(getCam().panY).not.toBe(camBeforeDrag.panY);
 
       for (const fn of winListeners.get('mouseup') ?? []) {
         fn({ button: 0, clientX: 160, clientY: 140 });

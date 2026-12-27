@@ -3,26 +3,33 @@ import type { UserSettings } from '@minesweeper/protocol';
 import { createBrowserSocket, createBrowserStorage } from './adapters/browserTransport';
 import { SoundEngine } from './audio/soundEngine';
 import {
+  applySiteColorPreset,
+  BOARD_COLOR_PRESETS,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   loadAnimationsEnabled,
   loadBoardColors,
+  loadColorsSynced,
   loadDebugMode,
   loadLeftClickChord,
   loadNumberColorMode,
+  loadSiteColorPreset,
   loadSoloOpeningCurve,
   loadSoloWinCurve,
   loadSoundPreset,
   loadSoundVolume,
   loadTouchHoverHighlight,
   loadUiTheme,
+  matchBoardColorPreset,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   saveAnimationsEnabled,
   saveBoardColors,
+  saveColorsSynced,
   saveDebugMode,
   saveLeftClickChord,
   saveNumberColorMode,
+  saveSiteColorPreset,
   saveSoloOpeningCurve,
   saveSoloWinCurve,
   saveSoundPreset,
@@ -129,6 +136,13 @@ let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
 let uiTheme: UiTheme = loadUiTheme();
 let boardColors: BoardColors = loadBoardColors();
+let colorsSynced = loadColorsSynced();
+let siteColorPreset: string = loadSiteColorPreset();
+if (colorsSynced) {
+  const matched = matchBoardColorPreset(boardColors);
+  if (matched) siteColorPreset = matched;
+}
+applySiteColorPreset(siteColorPreset);
 let numberColorMode: NumberColorMode = loadNumberColorMode();
 let touchHoverEnabled = loadTouchHoverHighlight();
 let debugModeEnabled = loadDebugMode();
@@ -484,7 +498,10 @@ const render = (): void => {
     lastProfileRenderKey = profileKey;
     mainSlot.innerHTML = profileView.render(snap);
     profileView.bind(mainSlot);
-    if (viewChanged) triggerMainEnter();
+    if (profileView.shouldAnimateEnter()) {
+      profileView.markEnterAnimated();
+      triggerMainEnter();
+    }
     return;
   }
 
@@ -896,18 +913,8 @@ const finishCloseSettings = (useHistoryBack: boolean): void => {
 };
 
 const closeSettings = (useHistoryBack = true): void => {
-  if (settingsExitTimer !== null) return;
-  const settingsRoot = mainSlot.querySelector('#settings-root');
-  if (!enableAnimations || lastRenderedView !== 'settings' || !settingsRoot) {
-    finishCloseSettings(useHistoryBack);
-    return;
-  }
-  settingsRoot.classList.remove('settings-enter');
-  settingsRoot.classList.add('settings-exit');
-  settingsExitTimer = setTimeout(() => {
-    settingsExitTimer = null;
-    finishCloseSettings(useHistoryBack);
-  }, 155);
+  cancelSettingsExit();
+  finishCloseSettings(useHistoryBack);
 };
 
 const openSettings = (pushUrl = true): void => {
@@ -1164,6 +1171,8 @@ const settingsView = new SettingsViewController({
   getLeftClickChord: () => leftClickChord,
   getUiTheme: () => uiTheme,
   getBoardColors: () => boardColors,
+  getSiteColorPreset: () => siteColorPreset,
+  isColorsSynced: () => colorsSynced,
   getNumberColorMode: () => numberColorMode,
   isTouchHoverEnabled: () => touchHoverEnabled,
   isDebugModeEnabled: () => debugModeEnabled,
@@ -1191,6 +1200,46 @@ const settingsView = new SettingsViewController({
   },
   onChangeUiTheme: (theme) => setUiTheme(theme),
   onChangeBoardColors: (colors) => setBoardColors(colors),
+  onChangeUnifiedColorPreset: (presetId) => {
+    const preset = BOARD_COLOR_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    siteColorPreset = preset.id;
+    saveSiteColorPreset(siteColorPreset);
+    applySiteColorPreset(siteColorPreset);
+    setBoardColors({ unrevealed: preset.unrevealed, revealed: preset.revealed });
+  },
+  onToggleColorsSynced: () => {
+    if (colorsSynced) {
+      // Turning OFF: keep both Site UI and Board UI initialized to the active color with zero jump.
+      const activeBoardPreset = matchBoardColorPreset(boardColors);
+      if (activeBoardPreset) {
+        siteColorPreset = activeBoardPreset;
+        saveSiteColorPreset(siteColorPreset);
+        applySiteColorPreset(siteColorPreset);
+      }
+      colorsSynced = false;
+      saveColorsSynced(false);
+    } else {
+      // Turning ON: collapse split pickers and re-sync Board UI to match the active Site UI preset.
+      colorsSynced = true;
+      saveColorsSynced(true);
+      const preset = BOARD_COLOR_PRESETS.find((p) => p.id === siteColorPreset) ?? BOARD_COLOR_PRESETS[0]!;
+      applySiteColorPreset(preset.id);
+      setBoardColors({ unrevealed: preset.unrevealed, revealed: preset.revealed });
+    }
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onChangeSiteColorPreset: (presetId) => {
+    if (!BOARD_COLOR_PRESETS.some((p) => p.id === presetId)) return;
+    siteColorPreset = presetId;
+    saveSiteColorPreset(siteColorPreset);
+    applySiteColorPreset(siteColorPreset);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
   onToggleTouchHover: toggleTouchHover,
   onToggleDebugMode: () => {

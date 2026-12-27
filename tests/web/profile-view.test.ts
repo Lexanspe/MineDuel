@@ -362,4 +362,34 @@ describe('ProfileViewController & Elo chart', () => {
     (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({ isOwner: false });
     expect(ctrl.render(ownerSnap)).not.toContain('id="btn-profile-logout"');
   });
+
+  it('triggers entrance animation strictly once per profile open without re-triggering on internal updates', () => {
+    const client = {} as GameClient;
+    const ctrl = new ProfileViewController(
+      client,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+    );
+    // Loading state without data yet does not consume the one-shot animation.
+    expect(ctrl.shouldAnimateEnter()).toBe(false);
+
+    // Guest guard opens with immediate content -> animates once.
+    ctrl.openGuestGuard();
+    expect(ctrl.shouldAnimateEnter()).toBe(true);
+    ctrl.markEnterAnimated();
+    expect(ctrl.shouldAnimateEnter()).toBe(false);
+
+    // Profile loaded -> animates once, stays false across subsequent patches/re-renders.
+    ctrl.destroy();
+    (ctrl as unknown as { isGuestPrompt: boolean; profile: ProfileResponse | null }).isGuestPrompt = false;
+    (ctrl as unknown as { profile: ProfileResponse | null }).profile = null;
+    expect(ctrl.shouldAnimateEnter()).toBe(false);
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile();
+    expect(ctrl.shouldAnimateEnter()).toBe(true);
+    ctrl.markEnterAnimated();
+    expect(ctrl.shouldAnimateEnter()).toBe(false);
+  });
 });

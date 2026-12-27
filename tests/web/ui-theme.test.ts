@@ -760,10 +760,10 @@ describe('Clean UI & board theme', () => {
         const viewport = makeEventTarget();
         const canvasTarget = makeEventTarget();
         Object.assign(viewport, {
-          clientWidth: 360,
-          clientHeight: 360,
+          clientWidth: 102,
+          clientHeight: 102,
           style: {} as Record<string, string>,
-          getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 360 }),
+          getBoundingClientRect: () => ({ left: 0, top: 0, width: 102, height: 102 }),
         });
         Object.assign(canvas, {
           parentElement: viewport,
@@ -975,7 +975,8 @@ describe('Clean UI & board theme', () => {
           nowMs: 0,
         });
         expect(renderer.getZoom()).toBe(1);
-        const transformBefore = canvas.style.transform;
+        const getCam = () => (renderer as unknown as { camera: { panX: number; panY: number } }).camera;
+        const camBefore = { ...getCam() };
         viewport.dispatch('touchstart', {
           touches: [{ identifier: 20, clientX: 150, clientY: 150 }],
           preventDefault: vi.fn(),
@@ -985,7 +986,9 @@ describe('Clean UI & board theme', () => {
           preventDefault: vi.fn(),
         });
         expect(renderer.getZoom()).toBe(1);
-        expect(canvas.style.transform).not.toBe(transformBefore);
+        expect(canvas.style.transform).toBe('');
+        expect(getCam().panX).not.toBe(camBefore.panX);
+        expect(getCam().panY).not.toBe(camBefore.panY);
         viewport.dispatch('touchend', {
           touches: [],
           changedTouches: [{ identifier: 20, clientX: 110, clientY: 140 }],
@@ -994,7 +997,7 @@ describe('Clean UI & board theme', () => {
 
         // Active play at 100% zoom also pans with 1 finger without triggering reveal tap.
         enabled = true;
-        const transformBeforeActive = canvas.style.transform;
+        const camBeforeActive = { ...getCam() };
         viewport.dispatch('touchstart', {
           touches: [{ identifier: 21, clientX: 150, clientY: 150 }],
           preventDefault: vi.fn(),
@@ -1004,7 +1007,9 @@ describe('Clean UI & board theme', () => {
           preventDefault: vi.fn(),
         });
         expect(renderer.getZoom()).toBe(1);
-        expect(canvas.style.transform).not.toBe(transformBeforeActive);
+        expect(canvas.style.transform).toBe('');
+        expect(getCam().panX).not.toBe(camBeforeActive.panX);
+        expect(getCam().panY).not.toBe(camBeforeActive.panY);
         viewport.dispatch('touchend', {
           touches: [],
           changedTouches: [{ identifier: 21, clientX: 190, clientY: 160 }],
@@ -1277,7 +1282,8 @@ describe('Clean UI & board theme', () => {
       expect(soloRenderer.getZoom()).toBeGreaterThan(zoomAfterWheel);
 
       // Middle-click mousedown and auxclick prevent default auto-scroll and pan via window mousemove.
-      const transformBeforePan = canvas.style.transform;
+      const getCam = () => (soloRenderer as unknown as { camera: { panX: number; panY: number } }).camera;
+      const camBeforePan = { ...getCam() };
       const downPrevent = vi.fn();
       const auxPrevent = vi.fn();
       viewport.dispatch('mousedown', { button: 1, clientX: 100, clientY: 100, preventDefault: downPrevent });
@@ -1287,7 +1293,9 @@ describe('Clean UI & board theme', () => {
       expect(canvas.style.cursor).toBe('grabbing');
 
       fakeWin.dispatch('mousemove', { buttons: 4, clientX: 130, clientY: 120 });
-      expect(canvas.style.transform).not.toBe(transformBeforePan);
+      expect(canvas.style.transform).toBe('');
+      expect(getCam().panX).not.toBe(camBeforePan.panX);
+      expect(getCam().panY).not.toBe(camBeforePan.panY);
 
       fakeWin.dispatch('mouseup', { button: 1, clientX: 130, clientY: 120 });
       expect(canvas.style.cursor).toBe('pointer');
