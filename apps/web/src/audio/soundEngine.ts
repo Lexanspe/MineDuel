@@ -61,17 +61,6 @@ function isAlertSoundEvent(event: GameplaySoundEvent): boolean {
   );
 }
 
-function createCrispNoiseBuffer(ctx: AudioContext, rng: () => number): AudioBuffer {
-  const length = Math.max(1, Math.floor(ctx.sampleRate * 0.12));
-  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-  const channel = buffer.getChannelData(0);
-  // Clean unfiltered white noise preserves high-frequency transient shimmer for alerts & 90%+ ticks.
-  for (let i = 0; i < length; i++) {
-    channel[i] = rng() * 2 - 1;
-  }
-  return buffer;
-}
-
 function createTightRoomImpulse(ctx: AudioContext, rng: () => number): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * 0.09));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -107,12 +96,11 @@ export class SoundEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private alertBusInput: GainNode | null = null;
-  private alertHighShelf: BiquadFilterNode | null = null;
+  private alertLowpass: BiquadFilterNode | null = null;
   private alertCompressor: DynamicsCompressorNode | null = null;
   private alertConvolver: ConvolverNode | null = null;
   private alertReverbGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
-  private crispNoiseBuffer: AudioBuffer | null = null;
   private readonly lastPlayedAtMs = new Map<GameplaySoundEvent, number>();
 
   constructor(options: SoundEngineOptions = {}) {
@@ -201,16 +189,14 @@ export class SoundEngine {
       throw new Error('preGain must be initialized before alert bus');
     }
 
-    this.crispNoiseBuffer = createCrispNoiseBuffer(ctx, this.rng);
-
     const input = ctx.createGain();
     input.gain.value = 1.0;
 
-    // Gentle high-shelf clarity lift bypasses the dark 1.65–2.1 kHz click masterFilter.
-    const highShelf = ctx.createBiquadFilter();
-    highShelf.type = 'highshelf';
-    highShelf.frequency.value = 4200;
-    highShelf.gain.value = 3.0;
+    // Warm, clear 2.8 kHz ceiling removes shrill highs while staying more open than the click masterFilter.
+    const alertLowpass = ctx.createBiquadFilter();
+    alertLowpass.type = 'lowpass';
+    alertLowpass.frequency.value = 2800;
+    alertLowpass.Q.value = 0.65;
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -10;
@@ -219,8 +205,8 @@ export class SoundEngine {
     compressor.attack.value = 0.012;
     compressor.release.value = 0.14;
 
-    input.connect(highShelf);
-    highShelf.connect(compressor);
+    input.connect(alertLowpass);
+    alertLowpass.connect(compressor);
     compressor.connect(this.preGain);
 
     if (typeof ctx.createConvolver === 'function') {
@@ -231,7 +217,7 @@ export class SoundEngine {
         reverbGain.gain.value = 0.05;
         input.connect(convolver);
         convolver.connect(reverbGain);
-        reverbGain.connect(highShelf);
+        reverbGain.connect(alertLowpass);
         this.alertConvolver = convolver;
         this.alertReverbGain = reverbGain;
       } catch {
@@ -240,7 +226,7 @@ export class SoundEngine {
     }
 
     this.alertBusInput = input;
-    this.alertHighShelf = highShelf;
+    this.alertLowpass = alertLowpass;
     this.alertCompressor = compressor;
     return input;
   }
@@ -316,7 +302,7 @@ export class SoundEngine {
     const baseTime = ctx.currentTime;
     const isAlert = isAlertSoundEvent(event);
     const dest = isAlert ? this.ensureAlertBus(ctx) : this.masterFilter;
-    const voiceCapHz = isAlert ? 9000 : def.masterLowpassHz;
+    const voiceCapHz = isAlert ? 2800 : def.masterLowpassHz;
     for (const voice of recipe.voices) {
       if (voice.type === 'tone') {
         this.scheduleTone(
@@ -339,7 +325,6 @@ export class SoundEngine {
           pitchMul,
           gainMul,
           filterScale,
-          isAlert,
         );
       }
     }
@@ -418,17 +403,15 @@ export class SoundEngine {
     pitchMul: number,
     gainMul: number,
     filterScale: number,
-    useCrispNoise = false,
   ): void {
-    const buffer = useCrispNoise ? (this.crispNoiseBuffer ?? this.noiseBuffer) : this.noiseBuffer;
-    if (!buffer) return;
+    if (!this.noiseBuffer) return;
     const startAt = baseTime + (voice.delayMs ?? 0) / 1000;
     const attackSec = Math.max(0.001, voice.attackMs / 1000);
     const decaySec = Math.max(0.005, voice.decayMs / 1000);
     const stopAt = startAt + attackSec + decaySec + 0.015;
 
     const src = ctx.createBufferSource();
-    src.buffer = buffer;
+    src.buffer = this.noiseBuffer;
 
     const filter = ctx.createBiquadFilter();
     filter.type = voice.filterType;

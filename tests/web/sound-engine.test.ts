@@ -396,16 +396,20 @@ describe('SoloGameSession sound event classification', () => {
         expect(recipe.voices.some((v) => v.type === 'noise')).toBe(true);
         for (const v of recipe.voices) {
           if (v.type === 'tone') {
-            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(7500);
+            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2800);
           } else {
-            expect(v.freqHz).toBeLessThanOrEqual(5000);
+            expect(v.filterType).toBe('bandpass');
+            expect(v.freqHz).toBeGreaterThanOrEqual(900);
+            expect(v.freqHz).toBeLessThanOrEqual(1800);
+            expect(v.decayMs).toBeGreaterThanOrEqual(6);
+            expect(v.decayMs).toBeLessThanOrEqual(10);
           }
         }
       }
-      // Open marimba pluck clarity (3.5 kHz–7 kHz range).
+      // Warm, clear marimba pluck cutoff (1.8 kHz–2.8 kHz range).
       const warn50Body = preset.events.warn50.voices[0]!;
-      expect(warn50Body.type === 'tone' && warn50Body.lowpassHz).toBeGreaterThanOrEqual(3500);
-      expect(warn50Body.type === 'tone' && warn50Body.lowpassHz).toBeLessThanOrEqual(7000);
+      expect(warn50Body.type === 'tone' && warn50Body.lowpassHz).toBeGreaterThanOrEqual(1800);
+      expect(warn50Body.type === 'tone' && warn50Body.lowpassHz).toBeLessThanOrEqual(2800);
 
       // warn70 is strictly deeper/heavier than warn50.
       const min50Hz = Math.min(
@@ -435,14 +439,12 @@ describe('SoloGameSession sound event classification', () => {
       expect(mock.convolvers).toHaveLength(0);
 
       expect(engine.play('warn50', { force: true })).toBe(true);
-      // Shared alert bus initializes lazily with +3dB highshelf, relaxed glue compressor, and 5% room convolver.
+      // Shared alert bus initializes lazily with warm 2.8 kHz lowpass (no highshelf), relaxed compressor, and 5% room convolver.
       expect(mock.compressors).toHaveLength(2);
       expect(mock.compressors[1]!.ratio.value).toBeLessThanOrEqual(2.5);
-      expect(mock.filterTypes).toContain('highshelf');
-      const shelf = mock.filters.find((f) => f.type === 'highshelf');
-      expect(shelf?.frequency.value).toBeGreaterThanOrEqual(3500);
-      expect(shelf?.gain.value).toBeGreaterThanOrEqual(2);
-      expect(shelf?.gain.value).toBeLessThanOrEqual(4);
+      expect(mock.filterTypes).not.toContain('highshelf');
+      const alertLp = mock.filters.find((f) => f.frequency.value === 2800);
+      expect(alertLp?.type).toBe('lowpass');
       expect(mock.convolvers).toHaveLength(1);
       expect(mock.convolvers[0]!.buffer).not.toBeNull();
       const wetGain = mock.gainNodes[3]!.gain.value;
@@ -492,26 +494,30 @@ describe('SoloGameSession sound event classification', () => {
         for (const v of recipe.voices) {
           expect(v.gain).toBeLessThan(revealGain * 0.5);
           if (v.type === 'tone') {
-            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(8000);
+            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2800);
           } else {
-            expect(v.freqHz).toBeLessThanOrEqual(5500);
+            expect(v.filterType).toBe('bandpass');
+            expect(v.freqHz).toBeGreaterThanOrEqual(900);
+            expect(v.freqHz).toBeLessThanOrEqual(1800);
+            expect(v.decayMs).toBeGreaterThanOrEqual(6);
+            expect(v.decayMs).toBeLessThanOrEqual(10);
           }
         }
       }
 
-      // 90%+ upper layer occupies a distinct 3.2–5.5 kHz band with high-pass above 2.2 kHz.
+      // 90%+ independent pulse is a warm woodblock/rimshot/sonar in 750–1300 Hz, strictly < 2 kHz.
       const highTick = preset.events.suddenDeathHighTick;
       expect(highTick.voices).toHaveLength(3);
       for (const v of highTick.voices) {
         expect(v.gain).toBeLessThan(revealGain * 0.5);
         if (v.type === 'tone') {
-          expect(v.startHz).toBeGreaterThanOrEqual(3200);
-          expect(v.startHz).toBeLessThanOrEqual(5500);
-          expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(8000);
+          expect(v.startHz).toBeGreaterThanOrEqual(750);
+          expect(v.startHz).toBeLessThanOrEqual(1300);
+          expect(v.lowpassHz ?? 0).toBeLessThan(2000);
         } else {
-          expect(v.filterType).toBe('highpass');
-          expect(v.freqHz).toBeGreaterThanOrEqual(2200);
-          expect(v.freqHz).toBeLessThanOrEqual(5500);
+          expect(v.filterType).toBe('bandpass');
+          expect(v.freqHz).toBeGreaterThanOrEqual(750);
+          expect(v.freqHz).toBeLessThan(2000);
         }
       }
 
@@ -520,11 +526,11 @@ describe('SoloGameSession sound event classification', () => {
       expect(bassKnock.type === 'tone' && bassKnock.lowpassHz).toBeGreaterThanOrEqual(800);
       expect(bassKnock.type === 'tone' && bassKnock.lowpassHz).toBeLessThanOrEqual(1500);
 
-      // Woodblock/tick pairs high-Q resonant tone with high-passed noise snap.
+      // Woodblock/tick pairs warm resonant tone with short mid bandpass noise click.
       const tickTone = preset.events.suddenDeathTick.voices.find((v) => v.type === 'tone');
       const tickNoise = preset.events.suddenDeathTick.voices.find((v) => v.type === 'noise');
       expect(tickTone && tickTone.type === 'tone' && (tickTone.q ?? 0)).toBeGreaterThanOrEqual(2.5);
-      expect(tickNoise && tickNoise.type === 'noise' && tickNoise.filterType).toBe('highpass');
+      expect(tickNoise && tickNoise.type === 'noise' && tickNoise.filterType).toBe('bandpass');
 
       const finish = preset.events.suddenDeathFinish;
       expect(finish.voices).toHaveLength(3);
@@ -533,7 +539,7 @@ describe('SoloGameSession sound event classification', () => {
         expect(v.gain).toBeLessThan(revealGain * 0.6);
       }
 
-      // pitchScale and filterScale modulate oscillators & voice lowpass on alert bus without clamping at dark click cap.
+      // pitchScale and filterScale modulate oscillators & voice lowpass on warm alert bus (<= 2800 Hz).
       const baseMock = createMockAudioContext();
       const baseEng = new SoundEngine({ preset: id, volume: 0.6, contextFactory: () => baseMock.ctx });
       baseEng.play('suddenDeathBass', { force: true, pitchScale: 1.0, filterScale: 1.0 });
@@ -545,7 +551,7 @@ describe('SoloGameSession sound event classification', () => {
       expect(modMock.startedOscFreqs[0]!).toBeGreaterThan(baseMock.startedOscFreqs[0]! * 1.4);
       expect(Math.max(...modMock.filterFreqs)).toBeGreaterThan(Math.max(...baseMock.filterFreqs));
       for (const hz of modMock.filterFreqs) {
-        expect(hz).toBeLessThanOrEqual(9000);
+        expect(hz).toBeLessThanOrEqual(2800);
       }
 
       const grooveMock = createMockAudioContext();
@@ -557,9 +563,9 @@ describe('SoloGameSession sound event classification', () => {
         tickGainScale: 0.8,
         highTensionTick: false,
       });
-      expect(grooveMock.oscCount).toBe(7);
+      expect(grooveMock.oscCount).toBe(6);
       expect(grooveMock.noiseCount).toBe(3);
-      expect(grooveMock.filterTypes).toContain('highpass');
+      expect(grooveMock.filterTypes).not.toContain('highpass');
     }
 
     // Beat 1 accent is stronger than off-beats, and rng introduces gentle micro-variation.
@@ -702,7 +708,9 @@ describe('SoloGameSession sound event classification', () => {
     groove.stop();
     expect(finishChimes).toBe(1);
 
-    // Independent 90%+ timer runs at fixed 165ms, survives stepMs changes, and stops cleanly on rewind or stop().
+    // Independent 90%+ timer runs at fixed 390ms, survives stepMs changes, and stops cleanly on rewind or stop().
+    expect(HIGH_TENSION_TICK_INTERVAL_MS).toBeGreaterThanOrEqual(350);
+    expect(HIGH_TENSION_TICK_INTERVAL_MS).toBeLessThanOrEqual(450);
     const indTimers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
     const indHighTicks: number[] = [];
     const indGroove = new SuddenDeathGrooveController(() => {}, {
@@ -743,7 +751,7 @@ describe('SoloGameSession sound event classification', () => {
     expect(indTimers).toHaveLength(2);
     expect(indTimers[1]!.ms).toBe(HIGH_TENSION_TICK_INTERVAL_MS);
 
-    // Firing independent high-tick keeps scheduling at fixed 165ms regardless of stepMs=162.
+    // Firing independent high-tick keeps scheduling at fixed 390ms regardless of stepMs=162.
     indTimers[1]!.fn();
     expect(indHighTicks).toEqual([0]);
     expect(indTimers[2]!.ms).toBe(HIGH_TENSION_TICK_INTERVAL_MS);

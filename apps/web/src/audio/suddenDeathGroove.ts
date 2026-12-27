@@ -1,7 +1,7 @@
 import type { SoundEngine } from './soundEngine';
 
-/** Fixed independent interval for the crisp 90%+ upper clock/hi-hat layer (decoupled from BPM curve). */
-export const HIGH_TENSION_TICK_INTERVAL_MS = 165;
+/** Fixed independent interval for the warm 90%+ woodblock/rimshot layer (decoupled from BPM curve). */
+export const HIGH_TENSION_TICK_INTERVAL_MS = 390;
 
 export interface SuddenDeathGrooveParams {
   readonly stepMs: number;
@@ -158,7 +158,7 @@ export class SuddenDeathGrooveController {
     this.onHighTick = options.onHighTick;
     this.highTickIntervalMs = Math.max(
       120,
-      Math.min(400, Math.round(options.highTickIntervalMs ?? HIGH_TENSION_TICK_INTERVAL_MS)),
+      Math.min(600, Math.round(options.highTickIntervalMs ?? HIGH_TENSION_TICK_INTERVAL_MS)),
     );
   }
 
