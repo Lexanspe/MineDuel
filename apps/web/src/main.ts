@@ -71,6 +71,7 @@ import { RoomViewController } from './views/roomView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
 import { SoloRunStore } from './solo/soloStorage';
 import {
+  formatOfflineAwareError,
   isLikelyNetworkError,
   NetworkStatusTracker,
   probeServerHealth,
@@ -94,6 +95,7 @@ root.innerHTML = `
     <div id="slot-error"></div>
     <main id="slot-main"></main>
     <nav id="slot-bottom-nav" class="bottom-nav" aria-label="Primary navigation" hidden></nav>
+    <div id="slot-toast" class="conn-toast-slot" aria-live="polite" aria-atomic="true"></div>
     <div id="slot-modal"></div>
     <div id="slot-feedback-modal"></div>
   </div>
@@ -103,6 +105,7 @@ const topbarSlot = root.querySelector('#slot-topbar') as HTMLElement;
 const errorSlot = root.querySelector('#slot-error') as HTMLElement;
 const mainSlot = root.querySelector('#slot-main') as HTMLElement;
 const bottomNavSlot = root.querySelector('#slot-bottom-nav') as HTMLElement;
+const toastSlot = root.querySelector('#slot-toast') as HTMLElement;
 const modalSlot = root.querySelector('#slot-modal') as HTMLElement;
 const feedbackModalSlot = root.querySelector('#slot-feedback-modal') as HTMLElement;
 
@@ -124,6 +127,8 @@ const client = new GameClient({
   socketFactory: createBrowserSocket,
   storage: createBrowserStorage(),
 });
+// Hydrate cached signed-in user synchronously so the very first render has the user offline.
+client.hydrateCachedSession();
 
 const router = new HistoryRouter();
 const initialRoute = parseUrlToRoute(window.location.pathname, window.location.search);
@@ -158,6 +163,47 @@ let confirmModal: 'leave_match' | 'leave_queue' | null = null;
 let errorExitTimer: ReturnType<typeof setTimeout> | null = null;
 let modalExitTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsExitTimer: ReturnType<typeof setTimeout> | null = null;
+let toastHoldTimer: ReturnType<typeof setTimeout> | null = null;
+let toastExitTimer: ReturnType<typeof setTimeout> | null = null;
+let offlineExitTimer: ReturnType<typeof setTimeout> | null = null;
+let wasOffline = networkStatus.isOffline();
+let offlineBarLeaving = false;
+
+const prefersReducedMotion = (): boolean =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const clearConnectionToast = (): void => {
+  if (toastHoldTimer !== null) {
+    clearTimeout(toastHoldTimer);
+    toastHoldTimer = null;
+  }
+  if (toastExitTimer !== null) {
+    clearTimeout(toastExitTimer);
+    toastExitTimer = null;
+  }
+  toastSlot.innerHTML = '';
+};
+
+const showConnectionToast = (message: string): void => {
+  clearConnectionToast();
+  toastSlot.innerHTML = `<div class="conn-toast" role="status"><span class="conn-toast-dot" aria-hidden="true"></span><span>${escapeHtml(message)}</span></div>`;
+  toastHoldTimer = setTimeout(() => {
+    toastHoldTimer = null;
+    const toast = toastSlot.querySelector('.conn-toast');
+    if (!toast) return;
+    if (enableAnimations && !prefersReducedMotion()) {
+      toast.classList.add('is-leaving');
+      toastExitTimer = setTimeout(() => {
+        toastExitTimer = null;
+        toastSlot.innerHTML = '';
+      }, 260);
+    } else {
+      toastSlot.innerHTML = '';
+    }
+  }, 2200);
+};
 let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
 let uiTheme: UiTheme = loadUiTheme();
@@ -476,6 +522,7 @@ const render = (): void => {
   const inGameplay = activeView === 'match' || (activeView === 'solo' && soloView.isPlaying());
   appShell.classList.toggle('in-match', inGameplay);
   appShell.classList.toggle('in-replay', activeView === 'replay');
+  appShell.classList.toggle('has-offline-bar', networkStatus.isOffline() || offlineBarLeaving);
   if (activeView !== 'match') appShell.classList.remove('focus-mode');
   if (!inGameplay) {
     appShell.classList.remove('has-result', 'result-transitioning');
@@ -848,6 +895,7 @@ window.addEventListener('keydown', (ev) => {
 });
 
 const applyRoute = (route: AppRoute): void => {
+  soloView.cancelExitAnimation(mainSlot);
   cancelSettingsExit();
   closeAllOverlaysSilently();
   const snap = client.getSnapshot();
@@ -1161,6 +1209,23 @@ window.addEventListener('popstate', () => {
     openConfirmModal('leave_match');
     return;
   }
+  const isLeavingSoloPlay =
+    lastRenderedView === 'solo' &&
+    viewingSolo &&
+    !viewingSettings &&
+    !viewingReplay &&
+    soloView.isPlaying() &&
+    !(decision.route.view === 'solo' && decision.route.subView === 'play') &&
+    decision.route.view !== 'settings' &&
+    decision.route.view !== 'replay';
+  if (
+    isLeavingSoloPlay &&
+    soloView.animateExitPlay(mainSlot, () => {
+      applyRoute(decision.route);
+    })
+  ) {
+    return;
+  }
   applyRoute(decision.route);
 });
 
@@ -1340,6 +1405,12 @@ const authBar = new AuthBarController(
   () => {
     void networkStatus.attemptReconnect();
   },
+  () => offlineBarLeaving,
+  (err) => {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  },
 );
 const openDebugLab = (pushUrl = true): void => {
   if (!debugModeEnabled) return;
@@ -1505,7 +1576,12 @@ const settingsView = new SettingsViewController({
       .catch((err) => {
         settingsView.setVisibilityBusy(
           false,
-          err instanceof Error ? err.message : 'Failed to update visibility',
+          formatOfflineAwareError(
+            err,
+            "You're offline. Connect to update profile visibility.",
+            'Failed to update visibility',
+            networkStatus.isOffline(),
+          ),
         );
       })
       .finally(() => {
@@ -1642,6 +1718,18 @@ const profileView = new ProfileViewController(
     openSettings(true);
   },
   performLogout,
+  () => networkStatus.isOffline(),
+  (err) => {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  },
+  () => networkStatus.reportNetworkSuccess(),
+  () => {
+    void networkStatus.attemptReconnect().then((ok) => {
+      if (ok) profileView.retryLoad();
+    });
+  },
 );
 const soloView = new SoloViewController(
   client,
@@ -1712,6 +1800,18 @@ const replayView = new ReplayViewController(
     });
   },
   () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
+  () => networkStatus.isOffline(),
+  (err) => {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  },
+  () => networkStatus.reportNetworkSuccess(),
+  () => {
+    void networkStatus.attemptReconnect().then((ok) => {
+      if (ok) replayView.retryLoad();
+    });
+  },
 );
 const debugLabView = new DebugLabViewController(
   () => navigateBackOrFallback({ view: 'lobby', tab: 'play' }),
@@ -1876,6 +1976,12 @@ const handleReconnectOnline = async (): Promise<void> => {
   if (lastRenderedView === 'lobby' && (activeTab === 'leaderboard' || activeTab === 'history')) {
     void lobbyView.refreshData();
   }
+  if (lastRenderedView === 'profile') {
+    profileView.retryLoad();
+  }
+  if (lastRenderedView === 'replay' && !replayView.hasReplay()) {
+    replayView.retryLoad();
+  }
   render();
 };
 
@@ -1888,15 +1994,37 @@ networkStatus.configureReconnect({
 
 networkStatus.subscribe((offline, _reconnecting) => {
   if (offline) {
+    if (offlineExitTimer !== null) {
+      clearTimeout(offlineExitTimer);
+      offlineExitTimer = null;
+    }
+    offlineBarLeaving = false;
+    wasOffline = true;
+    clearConnectionToast();
     render();
     return;
+  }
+  if (wasOffline) {
+    wasOffline = false;
+    showConnectionToast('Back online');
+    if (enableAnimations && !prefersReducedMotion()) {
+      offlineBarLeaving = true;
+      if (offlineExitTimer !== null) {
+        clearTimeout(offlineExitTimer);
+      }
+      offlineExitTimer = setTimeout(() => {
+        offlineExitTimer = null;
+        offlineBarLeaving = false;
+        render();
+      }, 280);
+    } else {
+      offlineBarLeaving = false;
+    }
   }
   render();
 });
 
 async function bootstrap(): Promise<void> {
-  // Hydrate cached signed-in user immediately so offline launch never flashes logged-out UI.
-  client.hydrateCachedSession();
   if (!networkStatus.isOffline()) {
     const restored = await client.restoreSession();
     // Deep-link support: if opening /?room=CODE while signed out, jump straight in as Guest!

@@ -16,6 +16,21 @@ export function isLikelyNetworkError(err: unknown): boolean {
   return false;
 }
 
+export function formatOfflineAwareError(
+  err: unknown,
+  offlineMessage: string,
+  fallbackMessage: string,
+  forceOffline = false,
+): string {
+  if (forceOffline || isLikelyNetworkError(err)) {
+    return offlineMessage;
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return fallbackMessage;
+}
+
 export async function probeServerHealth(
   apiBaseUrl: string,
   fetchImpl?: typeof fetch,

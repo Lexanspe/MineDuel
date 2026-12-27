@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryStorage, GameClient, type ClientSnapshot } from '@minesweeper/client-sdk';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
-import { isLikelyNetworkError, NetworkStatusTracker } from '../../apps/web/src/offline/networkStatus';
+import {
+  formatOfflineAwareError,
+  isLikelyNetworkError,
+  NetworkStatusTracker,
+} from '../../apps/web/src/offline/networkStatus';
 import { canRegisterServiceWorker } from '../../apps/web/src/offline/registerSw';
 import {
   buildWebManifestJson,
@@ -15,9 +19,13 @@ import {
   PENDING_SETTINGS_SYNC_KEY,
   savePendingSettingsSync,
 } from '../../apps/web/src/settings/preferences';
+import { SoloRunStore } from '../../apps/web/src/solo/soloStorage';
 import { AuthBarController } from '../../apps/web/src/views/authBar';
 import { LobbyViewController } from '../../apps/web/src/views/lobbyView';
+import { ProfileViewController } from '../../apps/web/src/views/profileView';
+import { ReplayViewController } from '../../apps/web/src/views/replayView';
 import { SettingsViewController } from '../../apps/web/src/views/settingsView';
+import { SoloViewController } from '../../apps/web/src/views/soloView';
 
 function makeSnap(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
   return {
@@ -612,5 +620,304 @@ describe('Offline Mode & Service Worker', () => {
     expect(lobbyHtml).not.toContain('id="btn-hero-register"');
     expect(lobbyHtml).toContain('id="btn-lobby-reconnect"');
     expect(lobbyHtml).toContain('Offline — connect to play online');
+  });
+
+  it('formats offline-aware errors without leaking raw Failed to fetch', () => {
+    expect(
+      formatOfflineAwareError(
+        new TypeError('Failed to fetch'),
+        "You're offline. Connect to load your profile.",
+        'Failed to load profile',
+      ),
+    ).toBe("You're offline. Connect to load your profile.");
+    expect(
+      formatOfflineAwareError(
+        new Error('NetworkError when attempting to fetch resource.'),
+        "You're offline. Connect to load this replay.",
+        'Failed to load replay',
+      ),
+    ).toBe("You're offline. Connect to load this replay.");
+    expect(
+      formatOfflineAwareError(
+        new Error('Profile not found'),
+        "You're offline. Connect to load your profile.",
+        'Failed to load profile',
+      ),
+    ).toBe('Profile not found');
+    expect(
+      formatOfflineAwareError(
+        new Error('Server hiccup'),
+        "You're offline. Connect to load your profile.",
+        'Failed to load profile',
+        true,
+      ),
+    ).toBe("You're offline. Connect to load your profile.");
+    expect(
+      formatOfflineAwareError(
+        'unknown',
+        "You're offline.",
+        'Authentication failed',
+      ),
+    ).toBe('Authentication failed');
+  });
+
+  it('keeps offline bar outside .topbar-left and stabilizes exit key during WS transitions', () => {
+    let connStatus: ClientSnapshot['connectionStatus'] = 'DISCONNECTED';
+    let offline = true;
+    let offlineLeaving = false;
+    const makeUserSnap = () =>
+      makeSnap({
+        token: 'tok',
+        connectionStatus: connStatus,
+        user: {
+          userId: 'u1',
+          username: 'Lexanspe',
+          isGuest: false,
+          noGuessElo: 1200,
+          classicElo: 1200,
+          noGuessWins: 0,
+          noGuessLosses: 0,
+          noGuessDraws: 0,
+          classicWins: 0,
+          classicLosses: 0,
+          classicDraws: 0,
+          isProfilePublic: true,
+          createdAtMs: 0,
+        },
+      });
+    const fakeClient = {
+      getSnapshot: makeUserSnap,
+      getServerNowMs: () => Date.now(),
+      clearError: vi.fn(),
+    } as unknown as GameClient;
+
+    const authBar = new AuthBarController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => 'play',
+      () => {},
+      undefined,
+      undefined,
+      () => false,
+      () => false,
+      () => {},
+      () => offline,
+      () => false,
+      () => {},
+      () => offlineLeaving,
+    );
+
+    const offlineHtml = authBar.render(makeUserSnap());
+    const leftBlock = offlineHtml.match(/<div class="topbar-left">([\s\S]*?)<\/div>/)?.[1] ?? '';
+    expect(leftBlock).not.toContain('id="topbar-conn-status"');
+    expect(leftBlock).not.toContain('id="btn-offline-reconnect"');
+    expect(offlineHtml).toContain('id="topbar-offline-bar"');
+    expect(offlineHtml).toContain('id="topbar-conn-status"');
+    expect(offlineHtml).toContain('id="btn-offline-reconnect"');
+
+    // Leaving state renders .is-leaving and keeps render key stable across WS transitions.
+    offline = false;
+    offlineLeaving = true;
+    connStatus = 'CONNECTING';
+    const keyConnecting = authBar.getRenderKey(makeUserSnap());
+    connStatus = 'CONNECTED';
+    const keyConnected = authBar.getRenderKey(makeUserSnap());
+    expect(keyConnecting).toBe(keyConnected);
+
+    const leavingHtml = authBar.render(makeUserSnap());
+    expect(leavingHtml).toContain('class="topbar-offline-bar is-leaving"');
+    expect(leavingHtml).not.toContain('id="btn-offline-reconnect"');
+  });
+
+  it('shows cached username and friendly offline message with Retry in Profile view', async () => {
+    const user = {
+      userId: 'u1',
+      username: 'Lexanspe',
+      isGuest: false,
+      noGuessElo: 1200,
+      classicElo: 1200,
+      noGuessWins: 0,
+      noGuessLosses: 0,
+      noGuessDraws: 0,
+      classicWins: 0,
+      classicLosses: 0,
+      classicDraws: 0,
+      isProfilePublic: true,
+      createdAtMs: 0,
+    };
+    const snap = makeSnap({ token: 'tok', user });
+    let offline = false;
+    const onNetworkError = vi.fn();
+    const fetchProfile = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const fetchProfileMatches = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const fakeClient = {
+      getSnapshot: () => snap,
+      fetchProfile,
+      fetchProfileMatches,
+    } as unknown as GameClient;
+
+    const profileView = new ProfileViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => offline,
+      onNetworkError,
+    );
+
+    profileView.open('Lexanspe');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onNetworkError).toHaveBeenCalled();
+    const html = profileView.render(snap);
+    expect(html).toContain('Lexanspe');
+    expect(html).toContain('Offline');
+    expect(html).toContain("You're offline. Connect to load your profile.");
+    expect(html).toContain('id="btn-profile-retry"');
+    expect(html).toContain('id="btn-profile-logout"');
+    expect(html).not.toContain('Failed to fetch');
+    expect(html).not.toContain('toast-error');
+
+    // When already offline, skips network call and still displays cached username.
+    offline = true;
+    fetchProfile.mockClear();
+    profileView.open('Lexanspe');
+    expect(fetchProfile).not.toHaveBeenCalled();
+    const offlineHtml = profileView.render(snap);
+    expect(offlineHtml).toContain('Lexanspe');
+    expect(offlineHtml).toContain('id="btn-profile-retry"');
+    expect(offlineHtml).not.toContain('Failed to fetch');
+  });
+
+  it('shows friendly offline message with Retry in Replay view', async () => {
+    let offline = false;
+    const onNetworkError = vi.fn();
+    const fetchReplay = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const fakeClient = {
+      getSnapshot: () => makeSnap(),
+      fetchReplay,
+    } as unknown as GameClient;
+
+    const replayView = new ReplayViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => offline,
+      onNetworkError,
+    );
+
+    await replayView.load('r_123');
+    expect(onNetworkError).toHaveBeenCalled();
+    const errHtml = replayView.render();
+    expect(errHtml).toContain("You're offline. Connect to load this replay.");
+    expect(errHtml).toContain('id="btn-replay-retry"');
+    expect(errHtml).toContain('id="btn-replay-back"');
+    expect(errHtml).not.toContain('Failed to fetch');
+    expect(errHtml).not.toContain('toast-error');
+
+    // Pre-offline short-circuit avoids calling fetchReplay.
+    offline = true;
+    fetchReplay.mockClear();
+    await replayView.load('r_456');
+    expect(fetchReplay).not.toHaveBeenCalled();
+    expect(replayView.render()).toContain("You're offline. Connect to load this replay.");
+  });
+
+  it('animates Solo play exit, overrides callback on rapid call, and cancels cleanly', async () => {
+    vi.useFakeTimers();
+    const makeClassList = () => {
+      const set = new Set<string>();
+      return {
+        add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+        contains: (c: string) => set.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          return next;
+        },
+      };
+    };
+    const playLayout = { classList: makeClassList() };
+    playLayout.classList.add('solo-board-enter');
+    const header = { classList: makeClassList() };
+    const controls = { classList: makeClassList() };
+    const fakeRoot = {
+      querySelector: (sel: string) => {
+        if (sel === '.solo-play-layout') return playLayout;
+        if (sel === '#solo-clean-header') return header;
+        if (sel === '.board-controls-bar') return controls;
+        return null;
+      },
+    } as unknown as HTMLElement;
+
+    const fakeClient = {
+      getSnapshot: () => makeSnap(),
+      fetchSoloRuns: vi.fn().mockResolvedValue([]),
+    } as unknown as GameClient;
+    const soloView = new SoloViewController(
+      fakeClient,
+      new SoloRunStore(createMemoryStorage()),
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+    );
+    try {
+      soloView.startRun();
+      expect(soloView.isPlaying()).toBe(true);
+
+      const cb1 = vi.fn();
+      const cb2 = vi.fn();
+      expect(soloView.animateExitPlay(fakeRoot, cb1)).toBe(true);
+      expect(playLayout.classList.contains('solo-board-enter')).toBe(false);
+      expect(playLayout.classList.contains('solo-board-exit')).toBe(true);
+      expect(header.classList.contains('solo-chrome-exit')).toBe(true);
+      expect(controls.classList.contains('solo-chrome-exit')).toBe(true);
+
+      // Rapid second back replaces callback without restarting timer.
+      expect(soloView.animateExitPlay(fakeRoot, cb2)).toBe(true);
+      await vi.advanceTimersByTimeAsync(190);
+      expect(cb1).not.toHaveBeenCalled();
+      expect(cb2).toHaveBeenCalledTimes(1);
+
+      // Cancel clears classes and prevents callback firing.
+      const cb3 = vi.fn();
+      expect(soloView.animateExitPlay(fakeRoot, cb3)).toBe(true);
+      soloView.cancelExitAnimation(fakeRoot);
+      expect(playLayout.classList.contains('solo-board-exit')).toBe(false);
+      expect(header.classList.contains('solo-chrome-exit')).toBe(false);
+      expect(controls.classList.contains('solo-chrome-exit')).toBe(false);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(cb3).not.toHaveBeenCalled();
+    } finally {
+      soloView.destroy();
+      vi.useRealTimers();
+    }
   });
 });

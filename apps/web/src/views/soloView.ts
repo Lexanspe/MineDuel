@@ -105,6 +105,7 @@ export class SoloViewController {
   private confirmingDiscardSaved = false;
   private skipOpeningWave = false;
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingExitCallback: (() => void) | null = null;
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private resultDismissTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanupResultTransition: (() => void) | null = null;
@@ -201,6 +202,7 @@ export class SoloViewController {
       clearTimeout(this.exitTimer);
       this.exitTimer = null;
     }
+    this.pendingExitCallback = null;
     if (this.resultRevealTimer !== null) {
       clearTimeout(this.resultRevealTimer);
       this.resultRevealTimer = null;
@@ -361,21 +363,48 @@ export class SoloViewController {
     void this.syncCloud();
   }
 
-  requestExitToMenu(root: HTMLElement): void {
-    if (this.exitTimer !== null) return;
+  animateExitPlay(root: HTMLElement, onComplete: () => void): boolean {
+    if (this.subView !== 'play') return false;
+    if (this.exitTimer !== null) {
+      this.pendingExitCallback = onComplete;
+      return true;
+    }
     const playLayout = root.querySelector('.solo-play-layout');
     if (!this.isAnimationsEnabled() || !playLayout) {
-      this.openMenu(true);
-      return;
+      return false;
     }
+    this.pauseActiveTimer();
     playLayout.classList.remove('solo-board-enter');
     playLayout.classList.add('solo-board-exit');
     root.querySelector('#solo-clean-header')?.classList.add('solo-chrome-exit');
     root.querySelector('.board-controls-bar')?.classList.add('solo-chrome-exit');
+    this.pendingExitCallback = onComplete;
     this.exitTimer = setTimeout(() => {
       this.exitTimer = null;
-      this.openMenu(true);
+      const cb = this.pendingExitCallback;
+      this.pendingExitCallback = null;
+      cb?.();
     }, 190);
+    return true;
+  }
+
+  cancelExitAnimation(root?: HTMLElement | null): void {
+    if (this.exitTimer !== null) {
+      clearTimeout(this.exitTimer);
+      this.exitTimer = null;
+    }
+    this.pendingExitCallback = null;
+    if (root) {
+      root.querySelector('.solo-play-layout')?.classList.remove('solo-board-exit');
+      root.querySelector('#solo-clean-header')?.classList.remove('solo-chrome-exit');
+      root.querySelector('.board-controls-bar')?.classList.remove('solo-chrome-exit');
+    }
+  }
+
+  requestExitToMenu(root: HTMLElement): void {
+    if (!this.animateExitPlay(root, () => this.openMenu(true))) {
+      this.openMenu(true);
+    }
   }
 
   private getSelectedBoardConfig(): BoardConfig | null {

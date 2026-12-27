@@ -20,6 +20,7 @@ import {
   type BoardFinishOutcome,
 } from '../canvas/boardAnimations';
 import { BoardRenderer } from '../canvas/boardRenderer';
+import { formatOfflineAwareError, isLikelyNetworkError } from '../offline/networkStatus';
 import {
   DEFAULT_BOARD_COLORS,
   DEFAULT_NUMBER_COLOR_MODE,
@@ -202,7 +203,13 @@ export class ReplayViewController {
   private rafId: number | null = null;
   private endgameRafId: number | null = null;
   private error = '';
+  private isOfflineError = false;
   private loading = false;
+  private lastLoadArgs: {
+    replayId: string;
+    seriesReplayIds?: readonly string[];
+    perspectiveUserId?: string;
+  } | null = null;
   private renderers: BoardRenderer[] = [];
   private soloSeedContext: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point } | null = null;
   private seriesReplayIds: string[] = [];
@@ -244,7 +251,17 @@ export class ReplayViewController {
       perspectiveUserId?: string,
     ) => void,
     private readonly isExternalModalOpen?: () => boolean,
+    private readonly isOffline?: () => boolean,
+    private readonly onNetworkError?: (err: unknown) => void,
+    private readonly onNetworkSuccess?: () => void,
+    private readonly onRetry?: () => void,
   ) {}
+
+  retryLoad(): void {
+    if (!this.lastLoadArgs) return;
+    const { replayId, seriesReplayIds, perspectiveUserId } = this.lastLoadArgs;
+    void this.load(replayId, seriesReplayIds, perspectiveUserId);
+  }
 
   hasReplay(): boolean {
     return this.replay !== null;
@@ -453,6 +470,7 @@ export class ReplayViewController {
     this.clearCopySeedTimer();
     this.detailsOpen = false;
     this.soloSeedContext = null;
+    this.lastLoadArgs = { replayId, seriesReplayIds, perspectiveUserId };
     const normalizedSeries = Array.from(
       new Set((seriesReplayIds && seriesReplayIds.length > 0 ? seriesReplayIds : [replayId]).filter(Boolean)),
     );
@@ -477,13 +495,12 @@ export class ReplayViewController {
     this.activeSeriesIndex = Math.max(0, this.seriesReplayIds.indexOf(replayId));
 
     const seriesToken = this.seriesLoadToken;
-    this.prefetchSeries(normalizedSeries, seriesToken);
-
     const cached = this.seriesCache.get(replayId);
     if (cached) {
       this.loadSeq++;
       this.loading = false;
       this.error = '';
+      this.isOfflineError = false;
       this.replay = cached;
       this.board = reconstructReplayBoard(cached);
       this.durationMs = getReplayDurationMs(cached);
@@ -493,9 +510,23 @@ export class ReplayViewController {
       return;
     }
 
+    if (this.isOffline?.()) {
+      this.loadSeq++;
+      this.loading = false;
+      this.isOfflineError = true;
+      this.error = "You're offline. Connect to load this replay.";
+      this.replay = null;
+      this.board = null;
+      this.onRerender();
+      return;
+    }
+
+    this.prefetchSeries(normalizedSeries, seriesToken);
+
     const reqId = ++this.loadSeq;
     this.loading = true;
     this.error = '';
+    this.isOfflineError = false;
     this.replay = null;
     this.board = null;
     this.onRerender();
@@ -507,6 +538,8 @@ export class ReplayViewController {
         this.seriesCache.set(replayId, replay);
       }
       if (reqId !== this.loadSeq) return;
+      this.isOfflineError = false;
+      this.onNetworkSuccess?.();
       this.replay = replay;
       this.board = reconstructReplayBoard(replay);
       this.durationMs = getReplayDurationMs(replay);
@@ -514,7 +547,17 @@ export class ReplayViewController {
       this.playing = false;
     } catch (err) {
       if (reqId !== this.loadSeq) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load replay';
+      const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
+      if (offlineErr) {
+        this.onNetworkError?.(err);
+      }
+      this.isOfflineError = offlineErr;
+      this.error = formatOfflineAwareError(
+        err,
+        "You're offline. Connect to load this replay.",
+        'Failed to load replay',
+        offlineErr,
+      );
     } finally {
       if (reqId === this.loadSeq) {
         this.loading = false;
@@ -538,6 +581,7 @@ export class ReplayViewController {
     this.seriesInflight.clear();
     this.loading = false;
     this.error = '';
+    this.isOfflineError = false;
     this.seriesReplayIds = [];
     this.activeSeriesIndex = 0;
     this.perspectiveUserId = null;
@@ -844,6 +888,17 @@ export class ReplayViewController {
       return `<div class="play-card"><div class="muted">Loading replay...</div></div>`;
     }
     if (this.error || !this.replay) {
+      if (this.isOfflineError) {
+        return `
+          <div class="play-card profile-offline-card stack">
+            <p class="muted" style="margin:0;font-size:13px">${escapeHtml(this.error || "You're offline. Connect to load this replay.")}</p>
+            <div class="row" style="gap:8px">
+              <button type="button" class="btn btn-sm" id="btn-replay-retry">Retry</button>
+              <button type="button" class="btn btn-sm" id="btn-replay-back">← Back</button>
+            </div>
+          </div>
+        `;
+      }
       return `
         <div class="play-card stack">
           <div class="toast-error">${escapeHtml(this.error || 'Replay unavailable')}</div>
@@ -1136,6 +1191,13 @@ export class ReplayViewController {
     root.querySelector('#btn-replay-back')?.addEventListener('click', () => {
       this.stop();
       this.onBack();
+    });
+    root.querySelector('#btn-replay-retry')?.addEventListener('click', () => {
+      if (this.onRetry) {
+        this.onRetry();
+      } else {
+        this.retryLoad();
+      }
     });
     root.querySelector('#btn-replay-this-seed')?.addEventListener('click', () => {
       if (!this.soloSeedContext) return;

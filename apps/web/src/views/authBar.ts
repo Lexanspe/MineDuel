@@ -1,4 +1,5 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import { formatOfflineAwareError, isLikelyNetworkError } from '../offline/networkStatus';
 import type { PrimaryTab } from './brandNav';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
@@ -63,6 +64,8 @@ export class AuthBarController {
     private readonly isOffline?: () => boolean,
     private readonly isReconnecting?: () => boolean,
     private readonly onReconnect?: () => void,
+    private readonly isOfflineLeaving?: () => boolean,
+    private readonly onNetworkError?: (err: unknown) => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
@@ -94,13 +97,14 @@ export class AuthBarController {
       snap.user?.userId ?? '',
       snap.user?.username ?? '',
       snap.user?.isGuest ? '1' : '0',
-      // Keep the open auth modal mounted during background WS status transitions so Android IME never loses focus/buffer.
-      this.modalMode !== null ? '' : snap.connectionStatus,
+      // Keep the open auth modal and leaving offline bar mounted during background WS status transitions so Android IME/exit animation never glitches.
+      this.modalMode !== null || this.isOfflineLeaving?.() ? '' : snap.connectionStatus,
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
       this.isDebugModeEnabled?.() ? '1' : '0',
       this.isViewingDebugLab?.() ? '1' : '0',
       this.isOffline?.() ? '1' : '0',
+      this.isOfflineLeaving?.() ? '1' : '0',
       this.isReconnecting?.() ? '1' : '0',
       this.getActiveTab?.() ?? '',
       this.modalMode ?? '',
@@ -173,15 +177,16 @@ export class AuthBarController {
 
   render(snap: ClientSnapshot): string {
     const offline = Boolean(this.isOffline?.());
+    const offlineLeaving = !offline && Boolean(this.isOfflineLeaving?.());
+    const showOfflineBar = offline || offlineLeaving;
     const reconnecting = Boolean(this.isReconnecting?.());
-    const showConnWarning = offline || Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
+    const showTransientConnWarning = !showOfflineBar && Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
     const connClass =
-      !offline && (snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING')
+      snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING'
         ? 'reconnecting'
         : 'offline';
-    const connLabel = offline
-      ? 'Offline'
-      : snap.connectionStatus === 'RECONNECTING'
+    const connLabel =
+      snap.connectionStatus === 'RECONNECTING'
         ? 'Reconnecting'
         : snap.connectionStatus === 'CONNECTING'
           ? 'Connecting'
@@ -190,6 +195,15 @@ export class AuthBarController {
       offline && this.onReconnect
         ? `<button type="button" class="topbar-offline-retry-btn${reconnecting ? ' is-spinning' : ''}" id="btn-offline-reconnect"${reconnecting ? ' disabled' : ''} aria-label="${reconnecting ? 'Connecting' : 'Reconnect'}">${TOPBAR_ICON_RETRY}<span>${reconnecting ? 'Connecting...' : 'Reconnect'}</span></button>`
         : '';
+    const offlineBarHtml = showOfflineBar
+      ? `<div class="topbar-offline-bar${offlineLeaving ? ' is-leaving' : ''}" id="topbar-offline-bar" role="status" aria-live="polite">
+          <div class="topbar-offline-bar-inner">
+            <span class="topbar-conn-pill offline" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>Offline</span></span>
+            <span class="topbar-offline-bar-note">Solo Play available</span>
+            ${offlineRetryBtnHtml}
+          </div>
+        </div>`
+      : '';
 
     const hasOnline = !offline && snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
@@ -297,15 +311,16 @@ export class AuthBarController {
               title="${escapeHtml(onlineAria)}"
               ${hasOnline ? '' : 'hidden'}
             ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
-            ${showConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>${offlineRetryBtnHtml}` : ''}
+            ${showTransientConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
           </div>
           ${feedbackBtnHtml}
           <div class="topbar-right">
-            ${!offline && snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
+            ${!showOfflineBar && snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
             ${settingsBtnHtml}
             ${profileHtml}
           </div>
         </div>
+        ${offlineBarHtml}
         ${navHtml}
       </header>
       ${modalHtml}
@@ -367,7 +382,17 @@ export class AuthBarController {
         this.modalMode = null;
         this.onModalClose?.();
       } catch (err) {
-        this.modalError = err instanceof Error ? err.message : 'Authentication failed';
+        if (isLikelyNetworkError(err)) {
+          this.onNetworkError?.(err);
+        }
+        this.modalError = formatOfflineAwareError(
+          err,
+          this.modalMode === 'login'
+            ? "You're offline. Connect to sign in."
+            : "You're offline. Connect to create an account.",
+          'Authentication failed',
+          Boolean(this.isOffline?.()),
+        );
       } finally {
         this.modalBusy = false;
         this.onRerender();

@@ -1,3 +1,4 @@
+import { formatOfflineAwareError } from '../offline/networkStatus';
 import type { UiTheme } from '../settings/preferences';
 import type { FeedbackBreadcrumb } from '../telemetry/breadcrumbs';
 import { escapeHtml } from './format';
@@ -293,9 +294,14 @@ export class FeedbackModalController {
         }
         this.patchStatus(root);
       }
-    } catch {
+    } catch (err) {
       this.submitting = false;
-      this.statusText = 'Network error while sending feedback. Please try again.';
+      this.statusText = formatOfflineAwareError(
+        err,
+        "You're offline. Connect to send feedback.",
+        'Network error while sending feedback. Please try again.',
+        Boolean(this.opts.isOffline?.()),
+      );
       this.statusTone = 'error';
       if (this.isOpen) this.patchStatus(root);
     }

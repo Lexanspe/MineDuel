@@ -8,6 +8,7 @@ import type {
   ProfileResponse,
   ProfileStatsScope,
 } from '@minesweeper/protocol';
+import { formatOfflineAwareError, isLikelyNetworkError } from '../offline/networkStatus';
 import { renderEloHistoryChart } from './eloChart';
 import { escapeHtml, formatTimeMs } from './format';
 import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
@@ -33,6 +34,7 @@ export class ProfileViewController {
   private loadingProfile = false;
   private loadingMatches = false;
   private error = '';
+  private isOfflineError = false;
   private profileReqVersion = 0;
   private matchesReqVersion = 0;
   private enterAnimated = false;
@@ -51,7 +53,34 @@ export class ProfileViewController {
     private readonly isAnimationsEnabled: () => boolean = () => true,
     private readonly onOpenAccountSettings?: () => void,
     private readonly onLogout?: () => void,
+    private readonly isOffline?: () => boolean,
+    private readonly onNetworkError?: (err: unknown) => void,
+    private readonly onNetworkSuccess?: () => void,
+    private readonly onRetry?: () => void,
   ) {}
+
+  private isTargetOwnProfile(snap: ClientSnapshot): boolean {
+    return Boolean(
+      this.targetUsername &&
+        snap.user &&
+        !snap.user.isGuest &&
+        this.targetUsername.toLowerCase() === snap.user.username.toLowerCase(),
+    );
+  }
+
+  private getOfflineMessage(snap: ClientSnapshot): string {
+    return this.isTargetOwnProfile(snap)
+      ? "You're offline. Connect to load your profile."
+      : "You're offline. Connect to load this profile.";
+  }
+
+  retryLoad(): void {
+    if (!this.targetUsername) return;
+    this.error = '';
+    this.isOfflineError = false;
+    void this.loadProfile();
+    void this.loadMatches();
+  }
 
   getTargetUsername(): string | null {
     return this.targetUsername;
@@ -62,6 +91,7 @@ export class ProfileViewController {
     this.isGuestPrompt = false;
     this.targetUsername = trimmed;
     this.error = '';
+    this.isOfflineError = false;
     this.profile = null;
     this.matchesRes = null;
     this.enterAnimated = false;
@@ -76,6 +106,7 @@ export class ProfileViewController {
     this.profile = null;
     this.matchesRes = null;
     this.error = '';
+    this.isOfflineError = false;
     this.loadingProfile = false;
     this.loadingMatches = false;
     this.enterAnimated = false;
@@ -103,9 +134,19 @@ export class ProfileViewController {
 
   private async loadProfile(): Promise<void> {
     if (!this.targetUsername) return;
+    if (this.isOffline?.()) {
+      this.profileReqVersion++;
+      this.loadingProfile = false;
+      this.profile = null;
+      this.isOfflineError = true;
+      this.error = this.getOfflineMessage(this.client.getSnapshot());
+      this.onRerender();
+      return;
+    }
     const reqVersion = ++this.profileReqVersion;
     this.loadingProfile = true;
     this.error = '';
+    this.isOfflineError = false;
     if (!this.profile) {
       this.onRerender();
     }
@@ -113,9 +154,21 @@ export class ProfileViewController {
       const data = await this.client.fetchProfile(this.targetUsername, this.scope);
       if (reqVersion !== this.profileReqVersion) return;
       this.profile = data;
+      this.isOfflineError = false;
+      this.onNetworkSuccess?.();
     } catch (err) {
       if (reqVersion !== this.profileReqVersion) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load profile';
+      const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
+      if (offlineErr) {
+        this.onNetworkError?.(err);
+      }
+      this.isOfflineError = offlineErr;
+      this.error = formatOfflineAwareError(
+        err,
+        this.getOfflineMessage(this.client.getSnapshot()),
+        'Failed to load profile',
+        offlineErr,
+      );
       this.profile = null;
     } finally {
       if (reqVersion === this.profileReqVersion) {
@@ -127,6 +180,7 @@ export class ProfileViewController {
 
   private async loadMatches(): Promise<void> {
     if (!this.targetUsername) return;
+    if (this.isOffline?.()) return;
     const reqVersion = ++this.matchesReqVersion;
     this.loadingMatches = true;
     if (!this.matchesRes) {
@@ -140,8 +194,12 @@ export class ProfileViewController {
       });
       if (reqVersion !== this.matchesReqVersion) return;
       this.matchesRes = data;
-    } catch {
+      this.onNetworkSuccess?.();
+    } catch (err) {
       if (reqVersion !== this.matchesReqVersion) return;
+      if (isLikelyNetworkError(err)) {
+        this.onNetworkError?.(err);
+      }
       this.matchesRes = null;
     } finally {
       if (reqVersion === this.matchesReqVersion) {
@@ -285,7 +343,9 @@ export class ProfileViewController {
   getRenderKey(snap: ClientSnapshot): string {
     if (this.isGuestPrompt) return 'guest';
     if (this.loadingProfile && !this.profile) return 'loading';
-    if (this.error || !this.profile) return `error:${this.error}`;
+    if (this.error || !this.profile) {
+      return `error:${this.isOfflineError ? '1' : '0'}:${this.isOffline?.() ? '1' : '0'}:${this.targetUsername ?? ''}:${snap.user?.username ?? ''}:${this.error}`;
+    }
     const p = this.profile;
     if (p.isPrivateRestricted || !p.stats) return `private:${p.username}:${p.isOwner}:${p.isOnline}`;
     const showLogout = Boolean(p.isOwner && snap.user && !snap.user.isGuest && this.onLogout);
@@ -321,6 +381,51 @@ export class ProfileViewController {
     }
 
     if (this.error || !this.profile) {
+      if (this.isOfflineError || this.isOffline?.()) {
+        const displayUsername =
+          this.targetUsername || (snap.user && !snap.user.isGuest ? snap.user.username : '');
+        const isOwn = Boolean(
+          snap.user &&
+            !snap.user.isGuest &&
+            displayUsername &&
+            displayUsername.toLowerCase() === snap.user.username.toLowerCase(),
+        );
+        const logoutBtn =
+          isOwn && this.onLogout
+            ? `<button type="button" class="profile-logout-btn" id="btn-profile-logout">Logout</button>`
+            : '';
+        const headerCard = displayUsername
+          ? `
+            <div class="play-card profile-header-card">
+              <div class="profile-header-left">
+                ${isOwn ? '' : `<button type="button" class="btn btn-sm" id="btn-profile-back">← Back</button>`}
+                <div class="profile-identity">
+                  <div class="row" style="gap:8px">
+                    <h1 class="profile-username">${escapeHtml(displayUsername)}</h1>
+                    <span class="pill profile-presence-pill is-offline">
+                      <span class="dot profile-presence-dot" aria-hidden="true"></span>Offline
+                    </span>
+                  </div>
+                </div>
+              </div>
+              ${logoutBtn ? `<div class="profile-header-right">${logoutBtn}</div>` : ''}
+            </div>
+          `
+          : '';
+        const offlineMsg = this.error || this.getOfflineMessage(snap);
+        return `
+          <div class="profile-page stack">
+            ${headerCard}
+            <div class="play-card profile-offline-card stack">
+              <p class="muted" style="margin:0;font-size:13px">${escapeHtml(offlineMsg)}</p>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn btn-sm" id="btn-profile-retry">Retry</button>
+                ${displayUsername ? '' : `<button type="button" class="btn btn-sm" id="btn-profile-back">← Back</button>`}
+              </div>
+            </div>
+          </div>
+        `;
+      }
       return `
         <div class="profile-page stack">
           <div class="play-card stack">
@@ -506,6 +611,13 @@ export class ProfileViewController {
 
   bind(root: HTMLElement): void {
     root.querySelector('#btn-profile-back')?.addEventListener('click', () => this.onBackToLobby());
+    root.querySelector('#btn-profile-retry')?.addEventListener('click', () => {
+      if (this.onRetry) {
+        this.onRetry();
+      } else {
+        this.retryLoad();
+      }
+    });
     root.querySelector('#btn-profile-register')?.addEventListener('click', () => this.onOpenAuth('register'));
     root.querySelector('#btn-profile-visibility-link')?.addEventListener('click', () => {
       this.onOpenAccountSettings?.();
