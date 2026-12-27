@@ -117,7 +117,7 @@ describe('MatchWipeTransitionController', () => {
     vi.advanceTimersByTime(WIPE_HOLD_MS);
     expect(controller.getPhase()).toBe('exiting');
     expect(container.className).toContain('phase-exit');
-    expect(container.className).not.toContain('is-blocking');
+    expect(container.className).toContain('is-blocking');
     expect(onComplete).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(WIPE_EXIT_MS);
@@ -142,10 +142,11 @@ describe('MatchWipeTransitionController', () => {
     vi.advanceTimersByTime(WIPE_REDUCED_COVER_MS);
     expect(onCovered).toHaveBeenCalledTimes(1);
     expect(controller.getPhase()).toBe('exiting');
-    expect(container.className).not.toContain('is-blocking');
+    expect(container.className).toContain('is-blocking');
 
     vi.advanceTimersByTime(WIPE_REDUCED_EXIT_MS);
     expect(controller.isActive()).toBe(false);
+    expect(container.className).not.toContain('is-blocking');
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(container.innerHTML).toBe('');
   });

@@ -3,7 +3,7 @@ import { escapeHtml } from './format';
 export const WIPE_LAYER_MS = 330;
 export const WIPE_STAGGER_MS = 70;
 export const WIPE_ENTER_MS = WIPE_LAYER_MS + WIPE_STAGGER_MS;
-export const WIPE_HOLD_MS = 650;
+export const WIPE_HOLD_MS = 500;
 export const WIPE_EXIT_MS = WIPE_LAYER_MS + WIPE_STAGGER_MS;
 export const WIPE_COVER_LEAD_MS = WIPE_ENTER_MS + WIPE_HOLD_MS;
 export const WIPE_REDUCED_COVER_MS = 60;
@@ -106,7 +106,7 @@ export class MatchWipeTransitionController {
         options.onCovered?.();
         if (token !== this.runToken) return;
         this.phase = 'exiting';
-        this.container.className = 'match-wipe-root is-active is-reduced phase-exit';
+        this.container.className = 'match-wipe-root is-active is-blocking is-reduced phase-exit';
         schedule(WIPE_REDUCED_EXIT_MS, () => {
           this.resetDom();
           options.onComplete?.();
@@ -122,8 +122,8 @@ export class MatchWipeTransitionController {
       if (token !== this.runToken) return;
       schedule(timings.holdMs, () => {
         this.phase = 'exiting';
-        // Drop pointer blocking as soon as the curtain starts exiting so the board responds immediately.
-        this.container.className = 'match-wipe-root is-active phase-exit';
+        // Keep pointer blocking until exit finishes so taps never leak during curtain exit.
+        this.container.className = 'match-wipe-root is-active is-blocking phase-exit';
         schedule(timings.exitMs, () => {
           this.resetDom();
           options.onComplete?.();

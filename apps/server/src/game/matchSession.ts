@@ -164,7 +164,9 @@ export class MatchSession {
   private round!: RoundRuntime;
   private matchEnded = false;
   private disposed = false;
+  private matchFoundJoinAtMs: number | null = null;
 
+  private matchFoundTimer: NodeJS.Timeout | null = null;
   private countdownTimer: NodeJS.Timeout | null = null;
   private classicDeadlineTimer: NodeJS.Timeout | null = null;
   private nextRoundTimer: NodeJS.Timeout | null = null;
@@ -219,6 +221,11 @@ export class MatchSession {
   }
 
   start(): void {
+    const nowMs = this.opts.config.clockNowMs();
+    const joinDelayMs = Math.max(0, this.opts.config.matchFoundDelayMs);
+    const joinAtMs = nowMs + joinDelayMs;
+    this.matchFoundJoinAtMs = joinDelayMs > 0 ? joinAtMs : null;
+
     this.broadcast(S2C_EVENTS.MATCH_FOUND, {
       matchId: this.matchId,
       mode: this.mode,
@@ -227,8 +234,20 @@ export class MatchSession {
       bestOf: this.bestOf,
       players: this.getPlayerInfoList(),
       roomCode: this.roomCode,
+      joinAtMs,
+      serverNowMs: nowMs,
     });
-    this.startRoundCountdown(1);
+
+    if (joinDelayMs <= 0) {
+      this.startRoundCountdown(1);
+      return;
+    }
+
+    this.matchFoundTimer = setTimeout(() => {
+      this.matchFoundTimer = null;
+      this.matchFoundJoinAtMs = null;
+      this.startRoundCountdown(1);
+    }, joinDelayMs);
   }
 
   dispose(): void {
@@ -237,6 +256,10 @@ export class MatchSession {
   }
 
   private clearTimers(): void {
+    if (this.matchFoundTimer) {
+      clearTimeout(this.matchFoundTimer);
+      this.matchFoundTimer = null;
+    }
     if (this.countdownTimer) {
       clearTimeout(this.countdownTimer);
       this.countdownTimer = null;
@@ -353,9 +376,9 @@ export class MatchSession {
   }
 
   private beginActivePlay(): void {
-    if (this.disposed || this.matchEnded || this.round.phase !== 'COUNTDOWN') return;
+    if (this.disposed || this.matchEnded || !this.round || this.round.phase !== 'COUNTDOWN') return;
     const nowMs = this.opts.config.clockNowMs();
-    this.round.playStartMs = Math.min(nowMs, this.round.playStartMs);
+    this.round.playStartMs = nowMs;
     this.round.phase = 'ACTIVE';
 
     const { x, y } = this.round.board.startCell;
@@ -438,6 +461,10 @@ export class MatchSession {
   }
 
   private validateActiveAction(userId: string, roundNumber: number, eventName: string, seq?: number): { pr: PlayerRuntime; nowMs: number; elapsedMs: number } | null {
+    if (!this.round) {
+      this.sendError(userId, ERROR_CODES.MATCH_NOT_STARTED, 'Match countdown is still running', eventName, seq);
+      return null;
+    }
     if (this.matchEnded || this.round.roundFinalized || this.round.phase === 'ENDED' || this.round.phase === 'INTERMISSION') {
       this.sendError(userId, ERROR_CODES.MATCH_ALREADY_ENDED, 'Round is no longer active', eventName, seq);
       return null;
@@ -632,7 +659,7 @@ export class MatchSession {
   }
 
   handleRoundNext(userId: string, roundNumber: number): void {
-    if (this.matchEnded || this.round.phase !== 'INTERMISSION' || roundNumber !== this.round.roundNumber) {
+    if (this.matchEnded || !this.round || this.round.phase !== 'INTERMISSION' || roundNumber !== this.round.roundNumber) {
       return;
     }
     const pr = this.round.players.get(userId);
@@ -666,7 +693,23 @@ export class MatchSession {
   }
 
   sendBoardSync(userId: string): void {
-    if (!this.round || !this.playerInfos.has(userId)) return;
+    if (!this.playerInfos.has(userId)) return;
+    if (!this.round) {
+      if (!this.matchEnded && this.matchFoundJoinAtMs !== null) {
+        this.opts.sendToUser(userId, S2C_EVENTS.MATCH_FOUND, {
+          matchId: this.matchId,
+          mode: this.mode,
+          isRanked: this.isRanked,
+          boardConfig: this.boardConfig,
+          bestOf: this.bestOf,
+          players: this.getPlayerInfoList(),
+          roomCode: this.roomCode,
+          joinAtMs: this.matchFoundJoinAtMs,
+          serverNowMs: this.opts.config.clockNowMs(),
+        });
+      }
+      return;
+    }
     const pr = this.round.players.get(userId)!;
     const nowMs = this.opts.config.clockNowMs();
     const elapsedMs =

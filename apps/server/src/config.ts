@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { DEFAULT_COUNTDOWN_MS } from '@minesweeper/protocol';
+import { DEFAULT_COUNTDOWN_MS, DEFAULT_MATCH_FOUND_DELAY_MS } from '@minesweeper/protocol';
 
 export interface ServerConfig {
   readonly port: number;
@@ -7,6 +7,7 @@ export interface ServerConfig {
   readonly dataDir: string;
   readonly appReleaseDir: string;
   readonly staticDir: string | null;
+  readonly matchFoundDelayMs: number;
   readonly countdownMs: number;
   readonly intermissionMs: number;
   readonly queueTickMs: number;
@@ -31,12 +32,18 @@ export interface ServerConfig {
 
 export function createDefaultConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   const dataDir = overrides.dataDir ?? process.env.DATA_DIR ?? 'data';
+  const matchFoundDelayMs =
+    overrides.matchFoundDelayMs ??
+    (overrides.countdownMs !== undefined && overrides.countdownMs < 1000
+      ? 0
+      : DEFAULT_MATCH_FOUND_DELAY_MS);
   return {
     port: Number(process.env.PORT ?? 3000),
     host: process.env.HOST ?? '0.0.0.0',
     dataDir,
     appReleaseDir: process.env.APP_RELEASE_DIR ?? path.join(dataDir, 'releases'),
     staticDir: null,
+    matchFoundDelayMs,
     countdownMs: DEFAULT_COUNTDOWN_MS,
     intermissionMs: 10_000,
     queueTickMs: 250,

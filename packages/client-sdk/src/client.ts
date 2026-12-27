@@ -77,6 +77,13 @@ export interface ActiveMatchView {
 
 export type ConnectionStatus = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING';
 
+export interface PendingMatchFoundView {
+  readonly matchId: string;
+  readonly bestOf: SeriesLength;
+  readonly joinAtMs: number;
+  readonly receivedAtServerMs: number;
+}
+
 export interface ClientSnapshot {
   connectionStatus: ConnectionStatus;
   user: UserProfile | null;
@@ -88,6 +95,7 @@ export interface ClientSnapshot {
   queueEstimatedWaitMs: number | null;
   room: RoomSnapshot | null;
   match: ActiveMatchView | null;
+  pendingMatchFound?: PendingMatchFoundView | null;
   lastError: { code: string; message: string; atMs: number } | null;
   serverClockOffsetMs: number;
   onlineCount: number | null;
@@ -152,6 +160,7 @@ export class GameClient {
     queueEstimatedWaitMs: null,
     room: null,
     match: null,
+    pendingMatchFound: null,
     lastError: null,
     serverClockOffsetMs: 0,
     onlineCount: null,
@@ -801,7 +810,7 @@ export class GameClient {
 
   clearMatchView(): void {
     this.pendingFlags.clear();
-    this.state = { ...this.state, match: null };
+    this.state = { ...this.state, match: null, pendingMatchFound: null };
     this.emit();
   }
 
@@ -1003,13 +1012,29 @@ export class GameClient {
       }
 
       case S2C_EVENTS.MATCH_FOUND: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_FOUND>['payload'];
+        const hasDelay =
+          typeof p.joinAtMs === 'number' &&
+          typeof p.serverNowMs === 'number' &&
+          p.joinAtMs > p.serverNowMs;
         this.state = {
           ...this.state,
+          ...(typeof p.serverNowMs === 'number'
+            ? { serverClockOffsetMs: p.serverNowMs - Date.now() }
+            : {}),
           queueMode: null,
           queueRanked: null,
           queueJoinedAtMs: null,
           queueSize: 0,
           queueEstimatedWaitMs: null,
+          pendingMatchFound: hasDelay
+            ? {
+                matchId: p.matchId,
+                bestOf: p.bestOf,
+                joinAtMs: p.joinAtMs!,
+                receivedAtServerMs: p.serverNowMs!,
+              }
+            : null,
         };
         this.emit();
         return;
@@ -1025,6 +1050,7 @@ export class GameClient {
         this.state = {
           ...this.state,
           lastError: null,
+          pendingMatchFound: null,
           serverClockOffsetMs: p.serverNowMs - Date.now(),
           match: {
             matchId: p.matchId,
@@ -1298,6 +1324,7 @@ export class GameClient {
         this.state = {
           ...this.state,
           lastError: null,
+          pendingMatchFound: null,
           serverClockOffsetMs: p.serverNowMs - Date.now(),
           match: {
             matchId: p.matchId,
@@ -1473,6 +1500,7 @@ export class GameClient {
         this.state = {
           ...this.state,
           user: nextUser,
+          pendingMatchFound: null,
           match: {
             ...m,
             phase: 'ENDED',

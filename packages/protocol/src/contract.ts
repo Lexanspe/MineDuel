@@ -53,6 +53,7 @@ export const BOARD_PRESETS = Object.freeze([
 ]);
 
 export const DEFAULT_COUNTDOWN_MS = 3000;
+export const DEFAULT_MATCH_FOUND_DELAY_MS = 3000;
 export const CLASSIC_PENALTY_STEP_MS = 5000;
 export const INITIAL_ELO = 1200;
 export const MIN_ELO = 100;
@@ -510,6 +511,8 @@ export interface MatchFoundPayload {
   readonly bestOf: SeriesLength;
   readonly players: readonly MatchPlayerInfo[];
   readonly roomCode: string | null;
+  readonly joinAtMs?: number;
+  readonly serverNowMs?: number;
 }
 
 /** NO seed, NO mine positions. */

@@ -3,6 +3,8 @@ import {
   C2S_EVENTS,
   S2C_EVENTS,
   type MatchCountdownPayload,
+  type MatchFoundPayload,
+  type MatchStartedPayload,
   type RoundEndedPayload,
   type RoundReadyStatePayload,
 } from '@minesweeper/protocol';
@@ -69,8 +71,65 @@ describe('Bo3 inter-round countdown and Ready sync', () => {
     }
   });
 
-  it('defaults server intermissionMs to 10 seconds', () => {
-    expect(createDefaultConfig().intermissionMs).toBe(10_000);
+  it('defaults server intermissionMs to 10 seconds and matchFoundDelayMs to 3 seconds', () => {
+    const defaults = createDefaultConfig();
+    expect(defaults.intermissionMs).toBe(10_000);
+    expect(defaults.matchFoundDelayMs).toBe(3000);
+  });
+
+  it('separates MATCH_FOUND join delay from MATCH_COUNTDOWN and starts round timer at exact 0.00s', async () => {
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      matchFoundDelayMs: 200,
+      countdownMs: 200,
+    });
+    const host = await createTestClient(server.url, server.wsUrl, 'SepHost');
+    const guest = await createTestClient(server.url, server.wsUrl, 'SepGuest');
+
+    try {
+      host.send(C2S_EVENTS.ROOM_CREATE, {
+        mode: 'no_guess',
+        boardConfig: { width: 9, height: 9, mines: 10 },
+        bestOf: 1,
+      });
+      const rs = await host.waitFor<{ room: { roomCode: string } }>(S2C_EVENTS.ROOM_STATE);
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode: rs.room.roomCode });
+      await guest.waitFor(S2C_EVENTS.ROOM_STATE);
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await host.waitFor<{ room: { members: Array<{ ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2 && x.room.members.every((m) => m.ready),
+      );
+      host.send(C2S_EVENTS.ROOM_START, {});
+
+      const found = await host.waitFor<MatchFoundPayload>(S2C_EVENTS.MATCH_FOUND);
+      expect(typeof found.joinAtMs).toBe('number');
+      expect(typeof found.serverNowMs).toBe('number');
+      expect(found.joinAtMs! - found.serverNowMs!).toBe(200);
+
+      // MATCH_COUNTDOWN must not arrive before the MATCH_FOUND join window elapses.
+      await expect(
+        host.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN, (c) => c.roundNumber === 1, 100),
+      ).rejects.toThrow();
+
+      const cd = await host.waitFor<MatchCountdownPayload>(
+        S2C_EVENTS.MATCH_COUNTDOWN,
+        (c) => c.roundNumber === 1,
+        1000,
+      );
+      expect(cd.playStartMs - cd.countdownStartMs).toBe(200);
+
+      const started = await host.waitFor<MatchStartedPayload>(
+        S2C_EVENTS.MATCH_STARTED,
+        (s) => s.roundNumber === 1,
+        1000,
+      );
+      expect(started.playStartMs).toBe(started.serverNowMs);
+    } finally {
+      await host.close();
+      await guest.close();
+    }
   });
 
   it('broadcasts live ready state for single-player Ready, ignores duplicates, and advances immediately when both Ready', async () => {
