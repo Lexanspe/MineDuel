@@ -31,6 +31,7 @@ import {
   SuddenDeathBannerAnimator,
   type DangerAlertAudioState,
   type MatchProgressEvaluation,
+  type MatchTensionState,
 } from './matchView';
 import {
   formatReplaySpeed,
@@ -81,6 +82,15 @@ export class DebugLabViewController {
     A: new SuddenDeathBannerAnimator(),
     B: new SuddenDeathBannerAnimator(),
   };
+  private lastTensionState: { A: MatchTensionState | null; B: MatchTensionState | null } = {
+    A: null,
+    B: null,
+  };
+  private lastRenderedPlaying: boolean | null = null;
+  private lastRenderedSpeed: number | null = null;
+  private lastRenderedTimeText = '';
+  private lastRenderedScrubberMax = '';
+  private lastRenderedScrubberVal = '';
   private renderers: { A: BoardRenderer | null; B: BoardRenderer | null } = { A: null, B: null };
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
@@ -151,6 +161,7 @@ export class DebugLabViewController {
     this.endgameTriggered = false;
     this.sdBannerAnimators.A.clear();
     this.sdBannerAnimators.B.clear();
+    this.lastTensionState = { A: null, B: null };
     this.roundToken++;
     this.dangerAudio.A = {
       roundKey: null,
@@ -189,6 +200,12 @@ export class DebugLabViewController {
     this.endgameTriggered = false;
     this.sdBannerAnimators.A.clear();
     this.sdBannerAnimators.B.clear();
+    this.lastTensionState = { A: null, B: null };
+    this.lastRenderedPlaying = null;
+    this.lastRenderedSpeed = null;
+    this.lastRenderedTimeText = '';
+    this.lastRenderedScrubberMax = '';
+    this.lastRenderedScrubberVal = '';
     this.renderers.A?.destroy();
     this.renderers.B?.destroy();
     this.renderers = { A: null, B: null };
@@ -233,29 +250,45 @@ export class DebugLabViewController {
 
   private syncControls(root: HTMLElement): void {
     const scenario = this.getActiveScenario();
-    const playBtn = root.querySelector('#btn-debug-play');
-    if (playBtn) {
-      playBtn.classList.toggle('is-playing', this.playing);
-      playBtn.innerHTML = renderReplayPlayButtonContent(this.playing);
+    if (this.lastRenderedPlaying !== this.playing) {
+      this.lastRenderedPlaying = this.playing;
+      const playBtn = root.querySelector('#btn-debug-play');
+      if (playBtn) {
+        playBtn.classList.toggle('is-playing', this.playing);
+        playBtn.innerHTML = renderReplayPlayButtonContent(this.playing);
+      }
+      root.querySelector('.replay-controls')?.classList.toggle('is-playing', this.playing);
     }
-    root.querySelector('.replay-controls')?.classList.toggle('is-playing', this.playing);
-    const scrubber = root.querySelector('#debug-scrubber') as HTMLInputElement | null;
-    if (scrubber) {
-      scrubber.max = String(Math.max(1, Math.round(scenario.durationMs)));
-      scrubber.value = String(Math.round(this.offsetMs));
+    const maxStr = String(Math.max(1, Math.round(scenario.durationMs)));
+    const valStr = String(Math.round(this.offsetMs));
+    if (maxStr !== this.lastRenderedScrubberMax || valStr !== this.lastRenderedScrubberVal) {
+      const scrubber = root.querySelector('#debug-scrubber') as HTMLInputElement | null;
+      if (scrubber) {
+        if (maxStr !== this.lastRenderedScrubberMax) scrubber.max = maxStr;
+        if (valStr !== this.lastRenderedScrubberVal) scrubber.value = valStr;
+      }
+      this.lastRenderedScrubberMax = maxStr;
+      this.lastRenderedScrubberVal = valStr;
     }
-    const timeEl = root.querySelector('#debug-time');
-    if (timeEl) {
-      timeEl.textContent = `${formatTimeMs(this.offsetMs, 2)} / ${formatTimeMs(scenario.durationMs, 2)}`;
+    const timeText = `${formatTimeMs(this.offsetMs, 2)} / ${formatTimeMs(scenario.durationMs, 2)}`;
+    if (timeText !== this.lastRenderedTimeText) {
+      this.lastRenderedTimeText = timeText;
+      const timeEl = root.querySelector('#debug-time');
+      if (timeEl) {
+        timeEl.textContent = timeText;
+      }
     }
-    const speedSlider = root.querySelector('#debug-speed-slider') as HTMLInputElement | null;
-    const speedLabel = formatReplaySpeed(this.speed);
-    if (speedSlider) {
-      speedSlider.value = String(replaySpeedToSliderIndex(this.speed));
-      speedSlider.setAttribute('aria-valuetext', speedLabel);
+    if (this.lastRenderedSpeed !== this.speed) {
+      this.lastRenderedSpeed = this.speed;
+      const speedSlider = root.querySelector('#debug-speed-slider') as HTMLInputElement | null;
+      const speedLabel = formatReplaySpeed(this.speed);
+      if (speedSlider) {
+        speedSlider.value = String(replaySpeedToSliderIndex(this.speed));
+        speedSlider.setAttribute('aria-valuetext', speedLabel);
+      }
+      const speedVal = root.querySelector('#debug-speed-value');
+      if (speedVal) speedVal.textContent = speedLabel;
     }
-    const speedVal = root.querySelector('#debug-speed-value');
-    if (speedVal) speedVal.textContent = speedLabel;
   }
 
   private paintPov(
@@ -298,42 +331,48 @@ export class DebugLabViewController {
     const isAlmostDone = evalState.opponentAlmostDone;
     const bannerText = resolveSuddenDeathBannerText(evalState);
 
-    const headerEl = root.querySelector(`#debug-pov-header-${side}`);
-    if (headerEl) {
-      headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      headerEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
-    }
-    const vignetteEl = root.querySelector(`#debug-pov-vignette-${side}`);
-    if (vignetteEl) {
-      vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      vignetteEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
-    }
-    const fxEl = root.querySelector(`#debug-pov-sd-fx-${side}`);
-    if (fxEl) {
-      fxEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      fxEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
-    }
-    const bannerEl = root.querySelector(`#debug-pov-sd-banner-${side}`);
-    this.sdBannerAnimators[side].sync(bannerEl, bannerText, this.isAnimationsEnabled());
-
     const selfPill = root.querySelector(`#debug-pov-self-pill-${side}`);
     if (selfPill) {
       selfPill.classList.toggle('is-leader', evalState.selfLeaderHighlight);
       selfPill.classList.toggle('is-trailing', evalState.selfTrailing);
-      selfPill.classList.toggle('is-sudden-death', isSuddenDeath);
-      applySuddenDeathStyleVars(selfPill, evalState.suddenDeath);
     }
     const oppPill = root.querySelector(`#debug-pov-opp-pill-${side}`);
     if (oppPill) {
       oppPill.classList.toggle('is-leader', evalState.oppLeaderHighlight);
       oppPill.classList.toggle('is-trailing', evalState.oppTrailing);
-      oppPill.classList.toggle('is-sudden-death', isSuddenDeath);
-      oppPill.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(oppPill, evalState.suddenDeath);
     }
+    if (evalState.tensionState !== this.lastTensionState[side]) {
+      this.lastTensionState[side] = evalState.tensionState;
+      const headerEl = root.querySelector(`#debug-pov-header-${side}`);
+      if (headerEl) {
+        headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        headerEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
+      }
+      const vignetteEl = root.querySelector(`#debug-pov-vignette-${side}`);
+      if (vignetteEl) {
+        vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        vignetteEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
+      }
+      const fxEl = root.querySelector(`#debug-pov-sd-fx-${side}`);
+      if (fxEl) {
+        fxEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        fxEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
+      }
+      if (selfPill) {
+        selfPill.classList.toggle('is-sudden-death', isSuddenDeath);
+        applySuddenDeathStyleVars(selfPill, evalState.suddenDeath);
+      }
+      if (oppPill) {
+        oppPill.classList.toggle('is-sudden-death', isSuddenDeath);
+        oppPill.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(oppPill, evalState.suddenDeath);
+      }
+    }
+    const bannerEl = root.querySelector(`#debug-pov-sd-banner-${side}`);
+    this.sdBannerAnimators[side].sync(bannerEl, bannerText, this.isAnimationsEnabled());
 
     const selfFill = root.querySelector(`#debug-pov-self-fill-${side}`) as HTMLElement | null;
     if (selfFill) {
@@ -663,6 +702,12 @@ export class DebugLabViewController {
     this.renderers.A?.destroy();
     this.renderers.B?.destroy();
     this.renderers = { A: null, B: null };
+    this.lastTensionState = { A: null, B: null };
+    this.lastRenderedPlaying = null;
+    this.lastRenderedSpeed = null;
+    this.lastRenderedTimeText = '';
+    this.lastRenderedScrubberMax = '';
+    this.lastRenderedScrubberVal = '';
     this.resetAlertAndEndgameState(false);
 
     root.querySelector('#btn-debug-back')?.addEventListener('click', () => {

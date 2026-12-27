@@ -8675,6 +8675,8 @@ body.replay-inspect-open {
 
 .debug-scenarios-card,
 .debug-controls-card {
+  position: relative;
+  z-index: 10;
   gap: 10px;
 }
 
@@ -8725,6 +8727,8 @@ body.replay-inspect-open {
 }
 
 .debug-pov-grid {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;

@@ -5,11 +5,13 @@ import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/c
 import type { PlayerRoundStats } from '@minesweeper/protocol';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import {
+  applySuddenDeathStyleVars,
   buildBoardOutcomeBanner,
   computeSuddenDeathMetrics,
   evaluateMatchProgressState,
   formatHumanOutcomeReason,
   MatchViewController,
+  renderSuddenDeathStageFxHtml,
   resolveHudStatusBadge,
   resolveRoundAlertStep,
   SuddenDeathBannerAnimator,
@@ -524,6 +526,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       oppTrailing: false,
       dangerLevel: 'none',
       opponentAlmostDone: false,
+      tensionState: 'none',
       suddenDeath: null,
     });
 
@@ -558,7 +561,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(sdEntry.oppLeaderHighlight).toBe(true);
     expect(sdEntry.dangerLevel).toBe('sudden_death');
     expect(sdEntry.opponentAlmostDone).toBe(false);
-    expect(sdEntry.suddenDeath?.leaderProgress).toBe(71);
+    expect(sdEntry.tensionState).toBe('sudden_death');
+    expect(sdEntry.suddenDeath?.visualPeriodMs).toBe(2800);
 
     // Self >= 70% while opponent trails by > 10% -> stays normal without Sudden Death.
     expect(
@@ -571,7 +575,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     ).toBe('none');
 
     // Once latched, Sudden Death stays ON even if gap widens to 30% while live and alert ON,
-    // and opponentAlmostDone triggers strictly when opponent >= 90% AND leading by > 5%.
+    // and opponentAlmostDone triggers strictly when displayed opponent >= 90% AND leading by > 5%.
     const latchedWidened = evaluateMatchProgressState({
       myProgress: 68,
       opponentProgress: 98,
@@ -581,7 +585,61 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     });
     expect(latchedWidened.dangerLevel).toBe('sudden_death');
     expect(latchedWidened.opponentAlmostDone).toBe(true);
-    expect(latchedWidened.suddenDeath?.leaderProgress).toBe(98);
+    expect(latchedWidened.tensionState).toBe('opponent_almost_done');
+    expect(latchedWidened.suddenDeath?.visualPeriodMs).toBe(2200);
+
+    // 89.6% displays as 90% -> triggers opponent_almost_done against 76% (14% gap > 5%).
+    const rounded90 = evaluateMatchProgressState({
+      myProgress: 76,
+      opponentProgress: 89.6,
+      isLive: true,
+      dangerAlertEnabled: true,
+      suddenDeathLatched: true,
+    });
+    expect(rounded90.opponentAlmostDone).toBe(true);
+    expect(rounded90.tensionState).toBe('opponent_almost_done');
+
+    // Progress updates within opponent_almost_done keep identical discrete metrics and do not mutate style vars.
+    const almost90 = evaluateMatchProgressState({
+      myProgress: 76,
+      opponentProgress: 90,
+      isLive: true,
+      dangerAlertEnabled: true,
+      suddenDeathLatched: true,
+    });
+    const almost91 = evaluateMatchProgressState({
+      myProgress: 76,
+      opponentProgress: 91,
+      isLive: true,
+      dangerAlertEnabled: true,
+      suddenDeathLatched: true,
+    });
+    const almost99 = evaluateMatchProgressState({
+      myProgress: 76,
+      opponentProgress: 99,
+      isLive: true,
+      dangerAlertEnabled: true,
+      suddenDeathLatched: true,
+    });
+    expect(almost90.suddenDeath).toEqual(almost91.suddenDeath);
+    expect(almost91.suddenDeath).toEqual(almost99.suddenDeath);
+
+    const styleMap = new Map<string, string>();
+    const setPropSpy = vi.fn((k: string, v: string) => styleMap.set(k, v));
+    const fakeStyledEl = {
+      style: {
+        getPropertyValue: (k: string) => styleMap.get(k) ?? '',
+        setProperty: setPropSpy,
+        removeProperty: (k: string) => {
+          styleMap.delete(k);
+        },
+      },
+    } as unknown as Element;
+    applySuddenDeathStyleVars(fakeStyledEl, almost90.suddenDeath);
+    expect(setPropSpy).toHaveBeenCalledTimes(5);
+    setPropSpy.mockClear();
+    applySuddenDeathStyleVars(fakeStyledEl, almost91.suddenDeath);
+    expect(setPropSpy).not.toHaveBeenCalled();
 
     // At exactly 5% lead (90 vs 85) -> stays HEAD TO HEAD (strictly > 5%).
     expect(
@@ -639,6 +697,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       oppTrailing: false,
       dangerLevel: 'none',
       opponentAlmostDone: false,
+      tensionState: 'none',
       suddenDeath: null,
     });
     expect(
@@ -967,10 +1026,45 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       expect(fakeBanner.textContent).toBe("YOU'RE HEAD TO HEAD!");
       expect(classes.has('is-visible')).toBe(false);
 
+      // renderSuddenDeathStageFxHtml never bakes is-visible into initial HTML.
+      expect(
+        renderSuddenDeathStageFxHtml({
+          fxId: 'fx-test',
+          bannerId: 'banner-test',
+          isSuddenDeath: true,
+          isAlmostDone: false,
+          bannerText: "YOU'RE HEAD TO HEAD!",
+        }),
+      ).not.toContain('is-visible');
+
       // When animations are disabled, hold is 2200ms (no 300ms fade-in offset).
       animator.sync(fakeBanner, 'OPPONENT IS ALMOST DONE!', false);
       expect(classes.has('is-visible')).toBe(true);
       vi.advanceTimersByTime(2200);
+      expect(classes.has('is-visible')).toBe(false);
+
+      animator.clear(fakeBanner);
+
+      // Delayed/throttled rAF: holdTimer only starts AFTER rAF shows the banner,
+      // and stale rAF callbacks are invalidated if a newer state arrives first.
+      const queuedRafs: FrameRequestCallback[] = [];
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = (cb: FrameRequestCallback) => {
+        queuedRafs.push(cb);
+        return queuedRafs.length;
+      };
+      animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", true);
+      expect(classes.has('is-visible')).toBe(false);
+      // Even if timers advance while rAF is delayed, banner has not shown yet.
+      vi.advanceTimersByTime(3000);
+      expect(classes.has('is-visible')).toBe(false);
+      // State switches to OPPONENT IS ALMOST DONE before old rAF runs.
+      animator.sync(fakeBanner, 'OPPONENT IS ALMOST DONE!', true);
+      queuedRafs.shift()!(0); // stale rAF from HEAD TO HEAD -> ignored
+      expect(classes.has('is-visible')).toBe(false);
+      queuedRafs.shift()!(0); // current rAF for ALMOST DONE -> shows & starts holdTimer
+      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
+      expect(classes.has('is-visible')).toBe(true);
+      vi.advanceTimersByTime(2500);
       expect(classes.has('is-visible')).toBe(false);
 
       animator.clear(fakeBanner);

@@ -388,6 +388,8 @@ describe('Debug Scenario Sandbox', () => {
     expect(routeToUrl({ view: 'debug_lab' })).toBe('/debug-lab');
 
     const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.debug-controls-card\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*10;/);
+    expect(css).toMatch(/\.debug-pov-grid\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*1;/);
     expect(css).toMatch(/\.debug-pov-panel\s*\{[^}]*position:\s*relative;[^}]*overflow:\s*hidden;/);
     expect(css).toMatch(/\.debug-pov-vignette\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*pointer-events:\s*none;/);
     expect(css).toMatch(/\.debug-pov-vignette\.is-sudden-death::after\s*\{[^}]*linear\s+infinite/);
@@ -395,5 +397,54 @@ describe('Debug Scenario Sandbox', () => {
     expect(css).toMatch(/\.debug-pov-header\.is-sudden-death::after\s*\{[^}]*linear\s+infinite/);
     expect(css).toMatch(/\.debug-pov-header\.is-almost-done::after\s*\{/);
     expect(css).toMatch(/\.debug-pov-vignette\.is-almost-done\s*\{/);
+  });
+
+  it('does not rewrite #btn-debug-play innerHTML on repeated playback frames (prevents dropped mouse clicks)', () => {
+    const ctrl = new DebugLabViewController(
+      () => {},
+      () => true,
+      undefined,
+      () => 'classic',
+      undefined,
+      undefined,
+      () => true,
+    );
+    let innerHtmlWrites = 0;
+    const playBtn = {
+      ...makeFakeElement('BUTTON'),
+      _inner: '',
+      get innerHTML() {
+        return this._inner;
+      },
+      set innerHTML(v: string) {
+        innerHtmlWrites++;
+        this._inner = v;
+      },
+    };
+    const fakeRoot = {
+      querySelector: (sel: string) => (sel === '#btn-debug-play' ? playBtn : null),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    const internal = ctrl as unknown as {
+      playing: boolean;
+      offsetMs: number;
+      syncControls: (root: HTMLElement) => void;
+    };
+    internal.playing = true;
+    internal.offsetMs = 100;
+    internal.syncControls(fakeRoot);
+    expect(innerHtmlWrites).toBe(1);
+
+    internal.offsetMs = 150;
+    internal.syncControls(fakeRoot);
+    internal.offsetMs = 200;
+    internal.syncControls(fakeRoot);
+    expect(innerHtmlWrites).toBe(1);
+
+    internal.playing = false;
+    internal.syncControls(fakeRoot);
+    expect(innerHtmlWrites).toBe(2);
+    ctrl.destroy();
   });
 });

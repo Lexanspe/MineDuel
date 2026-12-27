@@ -308,27 +308,72 @@ export function formatSuddenDeathStyle(sd: SuddenDeathMetrics | null): string {
   return `--sd-period:${sd.visualPeriodMs}ms;--sd-intensity:${sd.intensity};--sd-vignette-max:${sd.vignetteMaxOpacity};--sd-line-height:${sd.lineHeightPx}px;--sd-pill-ring:${sd.pillRingAlpha}`;
 }
 
+export type MatchTensionState = 'none' | 'sudden_death' | 'opponent_almost_done';
+
+const DISCRETE_TENSION_METRICS: Readonly<Record<Exclude<MatchTensionState, 'none'>, SuddenDeathMetrics>> = {
+  sudden_death: Object.freeze({
+    leaderProgress: 75,
+    intensity: 0.5,
+    bpm: 150,
+    periodMs: 400,
+    visualPeriodMs: 2800,
+    vignetteMaxOpacity: 0.54,
+    lineHeightPx: 3,
+    pillRingAlpha: 0.34,
+  }),
+  opponent_almost_done: Object.freeze({
+    leaderProgress: 95,
+    intensity: 0.9,
+    bpm: 179,
+    periodMs: 335,
+    visualPeriodMs: 2200,
+    vignetteMaxOpacity: 1,
+    lineHeightPx: 4,
+    pillRingAlpha: 0.52,
+  }),
+};
+
+export function getTensionStateMetrics(state: MatchTensionState): SuddenDeathMetrics | null {
+  return state === 'none' ? null : DISCRETE_TENSION_METRICS[state];
+}
+
 export function applySuddenDeathStyleVars(
   el: Element | null,
   sd: SuddenDeathMetrics | null,
 ): void {
-  const style = (el as { style?: { setProperty?: (k: string, v: string) => void; removeProperty?: (k: string) => void } } | null)?.style;
+  const style = (
+    el as {
+      style?: {
+        getPropertyValue?: (k: string) => string;
+        setProperty?: (k: string, v: string) => void;
+        removeProperty?: (k: string) => void;
+      };
+    } | null
+  )?.style;
   if (!style || typeof style.setProperty !== 'function' || typeof style.removeProperty !== 'function') {
     return;
   }
+  const hasGet = typeof style.getPropertyValue === 'function';
   if (!sd) {
-    style.removeProperty('--sd-period');
-    style.removeProperty('--sd-intensity');
-    style.removeProperty('--sd-vignette-max');
-    style.removeProperty('--sd-line-height');
-    style.removeProperty('--sd-pill-ring');
+    for (const key of ['--sd-period', '--sd-intensity', '--sd-vignette-max', '--sd-line-height', '--sd-pill-ring']) {
+      if (!hasGet || style.getPropertyValue!(key) !== '') {
+        style.removeProperty(key);
+      }
+    }
     return;
   }
-  style.setProperty('--sd-period', `${sd.visualPeriodMs}ms`);
-  style.setProperty('--sd-intensity', String(sd.intensity));
-  style.setProperty('--sd-vignette-max', String(sd.vignetteMaxOpacity));
-  style.setProperty('--sd-line-height', `${sd.lineHeightPx}px`);
-  style.setProperty('--sd-pill-ring', String(sd.pillRingAlpha));
+  const entries: readonly (readonly [string, string])[] = [
+    ['--sd-period', `${sd.visualPeriodMs}ms`],
+    ['--sd-intensity', String(sd.intensity)],
+    ['--sd-vignette-max', String(sd.vignetteMaxOpacity)],
+    ['--sd-line-height', `${sd.lineHeightPx}px`],
+    ['--sd-pill-ring', String(sd.pillRingAlpha)],
+  ];
+  for (const [key, val] of entries) {
+    if (!hasGet || style.getPropertyValue!(key) !== val) {
+      style.setProperty(key, val);
+    }
+  }
 }
 
 export type SuddenDeathBannerText = "YOU'RE HEAD TO HEAD!" | 'OPPONENT IS ALMOST DONE!';
@@ -341,7 +386,16 @@ export interface MatchProgressEvaluation {
   readonly oppTrailing: boolean;
   readonly dangerLevel: MatchDangerLevel;
   readonly opponentAlmostDone: boolean;
+  readonly tensionState: MatchTensionState;
   readonly suddenDeath: SuddenDeathMetrics | null;
+}
+
+export function resolveMatchTensionState(evalState: {
+  readonly dangerLevel: MatchDangerLevel;
+  readonly opponentAlmostDone: boolean;
+}): MatchTensionState {
+  if (evalState.dangerLevel !== 'sudden_death') return 'none';
+  return evalState.opponentAlmostDone ? 'opponent_almost_done' : 'sudden_death';
 }
 
 export function resolveSuddenDeathBannerText(
@@ -369,17 +423,19 @@ export function renderSuddenDeathStageFxHtml(opts: {
   const bottomDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-bottom${i >= 6 ? ' is-extra' : ''} b${i + 1}"></span>`).join('');
   const leftDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-left${i >= 6 ? ' is-extra' : ''} l${i + 1}"></span>`).join('');
   const rightDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-right${i >= 6 ? ' is-extra' : ''} r${i + 1}"></span>`).join('');
-  const bannerCls = `sd-banner mono${opts.isSuddenDeath && opts.bannerText ? ' is-visible' : ''}`;
-  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-dots">${topDots}${bottomDots}${leftDots}${rightDots}</div><div class="sd-banner-wrap"><div class="${bannerCls}" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div></div>`;
+  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-dots">${topDots}${bottomDots}${leftDots}${rightDots}</div><div class="sd-banner-wrap"><div class="sd-banner mono" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div></div>`;
 }
 
 export class SuddenDeathBannerAnimator {
   private lastShownText: SuddenDeathBannerText | null = null;
+  private boundEl: Element | null = null;
+  private showToken = 0;
   private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private swapTimer: ReturnType<typeof setTimeout> | null = null;
   private revealRafId: number | null = null;
 
   private cancelPending(): void {
+    this.showToken++;
     if (this.holdTimer !== null) {
       clearTimeout(this.holdTimer);
       this.holdTimer = null;
@@ -399,25 +455,37 @@ export class SuddenDeathBannerAnimator {
     nextText: SuddenDeathBannerText,
     animate: boolean,
   ): void {
+    const token = ++this.showToken;
+    const showNow = () => {
+      if (token !== this.showToken) return;
+      bannerEl.textContent = nextText;
+      bannerEl.classList.add('is-visible');
+      this.holdTimer = setTimeout(() => {
+        if (token !== this.showToken) return;
+        this.holdTimer = null;
+        bannerEl.classList.remove('is-visible');
+      }, (animate ? SD_BANNER_FADE_IN_MS : 0) + SD_BANNER_HOLD_MS);
+    };
+
     bannerEl.textContent = nextText;
     if (animate && typeof requestAnimationFrame === 'function') {
       bannerEl.classList.remove('is-visible');
       this.revealRafId = requestAnimationFrame(() => {
         this.revealRafId = null;
-        bannerEl.classList.add('is-visible');
+        showNow();
       });
-    } else {
-      bannerEl.classList.add('is-visible');
+      return;
     }
-    this.holdTimer = setTimeout(() => {
-      this.holdTimer = null;
-      bannerEl.classList.remove('is-visible');
-    }, (animate ? SD_BANNER_FADE_IN_MS : 0) + SD_BANNER_HOLD_MS);
+    showNow();
   }
 
   clear(bannerEl?: Element | null): void {
     this.cancelPending();
     bannerEl?.classList.remove('is-visible');
+    if (this.boundEl && this.boundEl !== bannerEl) {
+      this.boundEl.classList.remove('is-visible');
+    }
+    this.boundEl = null;
     this.lastShownText = null;
   }
 
@@ -428,9 +496,19 @@ export class SuddenDeathBannerAnimator {
   ): void {
     if (!bannerEl) {
       this.cancelPending();
+      if (this.boundEl) {
+        this.boundEl.classList.remove('is-visible');
+        this.boundEl = null;
+      }
       this.lastShownText = nextText;
       return;
     }
+    if (this.boundEl && this.boundEl !== bannerEl) {
+      this.boundEl.classList.remove('is-visible');
+      this.cancelPending();
+      this.lastShownText = null;
+    }
+    this.boundEl = bannerEl;
     if (nextText === null) {
       this.cancelPending();
       bannerEl.classList.remove('is-visible');
@@ -471,20 +549,22 @@ export function evaluateMatchProgressState(params: {
         : 'none';
 
   let dangerLevel: MatchDangerLevel = 'none';
-  let suddenDeath: SuddenDeathMetrics | null = null;
   if (params.isLive && params.dangerAlertEnabled && !params.opponentEliminated) {
     const leaderProgress = Math.max(params.myProgress, params.opponentProgress);
     const gap = Math.abs(params.myProgress - params.opponentProgress);
     if (Boolean(params.suddenDeathLatched) || (leaderProgress > 70 && gap <= 10)) {
       dangerLevel = 'sudden_death';
-      suddenDeath = computeSuddenDeathMetrics(leaderProgress);
     }
   }
 
+  const myDisplayPct = Math.round(params.myProgress);
+  const oppDisplayPct = Math.round(params.opponentProgress);
   const opponentAlmostDone =
     dangerLevel === 'sudden_death' &&
-    params.opponentProgress >= 90 &&
-    params.opponentProgress - params.myProgress > 5;
+    oppDisplayPct >= 90 &&
+    oppDisplayPct - myDisplayPct > 5;
+  const tensionState = resolveMatchTensionState({ dangerLevel, opponentAlmostDone });
+  const suddenDeath = getTensionStateMetrics(tensionState);
 
   return {
     leader,
@@ -494,6 +574,7 @@ export function evaluateMatchProgressState(params: {
     oppTrailing: leader === 'self',
     dangerLevel,
     opponentAlmostDone,
+    tensionState,
     suddenDeath,
   };
 }
@@ -663,6 +744,7 @@ export class MatchViewController {
     suddenDeathLatched: false,
   };
   private readonly sdBannerAnimator = new SuddenDeathBannerAnimator();
+  private lastTensionState: MatchTensionState | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -924,6 +1006,7 @@ export class MatchViewController {
     this.dangerAudioState.played90LeadGapAlert = false;
     this.dangerAudioState.suddenDeathLatched = false;
     this.sdBannerAnimator.clear();
+    this.lastTensionState = null;
   }
 
   private ensureRenderer(canvas: HTMLCanvasElement): void {
@@ -1404,6 +1487,7 @@ export class MatchViewController {
       this.dangerAudioState.played90LeadGapAlert = false;
       this.dangerAudioState.suddenDeathLatched = false;
       this.sdBannerAnimator.clear();
+      this.lastTensionState = null;
       this.prevRoundNumber = m.roundNumber;
     }
 
@@ -2094,33 +2178,40 @@ export class MatchViewController {
     if (selfPillEl) {
       selfPillEl.classList.toggle('is-leader', evalState.selfLeaderHighlight);
       selfPillEl.classList.toggle('is-trailing', evalState.selfTrailing);
-      selfPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      applySuddenDeathStyleVars(selfPillEl, evalState.suddenDeath);
     }
     if (oppPillEl) {
       oppPillEl.classList.toggle('is-leader', evalState.oppLeaderHighlight);
       oppPillEl.classList.toggle('is-trailing', evalState.oppTrailing);
-      oppPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      oppPillEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(oppPillEl, evalState.suddenDeath);
     }
-    const headerEl = root.querySelector('#match-clean-header');
-    if (headerEl) {
-      headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      headerEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
-    }
-    const vignetteEl = root.querySelector('#match-danger-vignette');
-    if (vignetteEl) {
-      vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      vignetteEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
-    }
-    const fxEl = root.querySelector('#match-sd-stage-fx');
-    if (fxEl) {
-      fxEl.classList.toggle('is-sudden-death', isSuddenDeath);
-      fxEl.classList.toggle('is-almost-done', isAlmostDone);
-      applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
+    if (evalState.tensionState !== this.lastTensionState) {
+      this.lastTensionState = evalState.tensionState;
+      if (selfPillEl) {
+        selfPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        applySuddenDeathStyleVars(selfPillEl, evalState.suddenDeath);
+      }
+      if (oppPillEl) {
+        oppPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        oppPillEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(oppPillEl, evalState.suddenDeath);
+      }
+      const headerEl = root.querySelector('#match-clean-header');
+      if (headerEl) {
+        headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        headerEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
+      }
+      const vignetteEl = root.querySelector('#match-danger-vignette');
+      if (vignetteEl) {
+        vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        vignetteEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
+      }
+      const fxEl = root.querySelector('#match-sd-stage-fx');
+      if (fxEl) {
+        fxEl.classList.toggle('is-sudden-death', isSuddenDeath);
+        fxEl.classList.toggle('is-almost-done', isAlmostDone);
+        applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
+      }
     }
     const bannerEl = root.querySelector('#match-sd-banner');
     this.sdBannerAnimator.sync(bannerEl, bannerText, this.isAnimationsEnabled());
@@ -2317,9 +2408,20 @@ export class MatchViewController {
       }
     });
 
+    this.sdBannerAnimator.clear();
+    this.lastTensionState = null;
     this.patchOutcomeBanner(root, m, myId, false);
     this.patchChaseSlot(root, m, myId);
     this.patchResultSlot(root, snap);
+    if (m.phase === 'ACTIVE') {
+      this.patchHeaderProgress(
+        root,
+        buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED'),
+        m,
+        myId,
+        false,
+      );
+    }
     this.startLoop(root);
   }
 }
