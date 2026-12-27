@@ -593,12 +593,12 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(sd85.highLayerGainScale).toBe(0);
     expect(sd90.bpm).toBe(164);
     expect(sd90.highTensionTick).toBe(true);
-    expect(sd90.highLayerGainScale).toBe(0.55);
+    expect(sd90.highLayerGainScale).toBe(0.85);
     expect(sd99.bpm).toBe(186);
     expect(sd99.bpm - sd70.bpm).toBe(72);
     expect(sd99.stepMs).toBe(162);
     expect(sd99.visualPeriodMs).toBe(646);
-    expect(sd99.highLayerGainScale).toBe(1.1);
+    expect(sd99.highLayerGainScale).toBe(1.2);
     expect(sd99.periodMs).toBeLessThan(sd90.periodMs);
     expect(sd90.periodMs).toBeLessThan(sd70.periodMs);
     expect(sd99.audioGainScale).toBeGreaterThan(sd90.audioGainScale);

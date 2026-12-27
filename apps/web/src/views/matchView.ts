@@ -1,6 +1,7 @@
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import {
   playSuddenDeathGrooveStep,
+  playSuddenDeathHighTick,
   SuddenDeathGrooveController,
 } from '../audio/suddenDeathGroove';
 import type { SoundEngine } from '../audio/soundEngine';
@@ -288,7 +289,7 @@ export interface SuddenDeathMetrics {
   readonly tickGainScale: number;
   /** Enables the crisp upper clock/hi-hat layer & syncopated bass accent once leaderProgress >= 90%. */
   readonly highTensionTick: boolean;
-  /** Smooth entry gain multiplier for the 90%+ upper percussion layer (0 below 90%, 0.55..1.10 from 90%..99%). */
+  /** Smooth entry gain multiplier for the 90%+ upper percussion layer (0 below 90%, 0.85..1.20 from 90%..99%). */
   readonly highLayerGainScale: number;
   /** Edge vignette peak opacity factor in [0.46, 1.0]. */
   readonly vignetteMaxOpacity: number;
@@ -311,7 +312,7 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
   const tickGainScale = Number((0.68 + intensity * 0.22 + highPresence * 0.35).toFixed(3));
   const highTensionTick = p >= 90;
   const highLayerGainScale =
-    p >= 90 ? Number((0.55 + ((p - 90) / 9) * 0.55).toFixed(3)) : 0;
+    p >= 90 ? Number((0.85 + ((p - 90) / 9) * 0.35).toFixed(3)) : 0;
   const vignetteMaxOpacity = Number((0.46 + intensity * 0.54).toFixed(3));
   const lineHeightPx = Number((2 + intensity * 1.5).toFixed(2));
   const pillRingAlpha = Number((0.16 + intensity * 0.32).toFixed(3));
@@ -568,6 +569,9 @@ export class MatchViewController {
     {
       onFinishChime: () => {
         this.sound?.play('suddenDeathFinish', { force: true });
+      },
+      onHighTick: (tickIndex, params) => {
+        playSuddenDeathHighTick(this.sound, tickIndex, params);
       },
     },
   );

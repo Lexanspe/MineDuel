@@ -1,5 +1,6 @@
 import {
   playSuddenDeathGrooveStep,
+  playSuddenDeathHighTick,
   SuddenDeathGrooveController,
 } from '../audio/suddenDeathGroove';
 import type { SoundEngine } from '../audio/soundEngine';
@@ -80,6 +81,9 @@ export class DebugLabViewController {
     {
       onFinishChime: () => {
         this.sound?.play('suddenDeathFinish', { force: true });
+      },
+      onHighTick: (tickIndex, params) => {
+        playSuddenDeathHighTick(this.sound, tickIndex, params);
       },
     },
   );

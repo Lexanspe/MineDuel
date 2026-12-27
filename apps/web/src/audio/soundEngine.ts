@@ -61,17 +61,28 @@ function isAlertSoundEvent(event: GameplaySoundEvent): boolean {
   );
 }
 
-function createTightRoomImpulse(ctx: AudioContext, rng: () => number): AudioBuffer {
-  const length = Math.max(1, Math.floor(ctx.sampleRate * 0.11));
+function createCrispNoiseBuffer(ctx: AudioContext, rng: () => number): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * 0.12));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const channel = buffer.getChannelData(0);
-  // Short, exponentially damped, warm 1-pole low-passed wooden room impulse (~110ms).
+  // Clean unfiltered white noise preserves high-frequency transient shimmer for alerts & 90%+ ticks.
+  for (let i = 0; i < length; i++) {
+    channel[i] = rng() * 2 - 1;
+  }
+  return buffer;
+}
+
+function createTightRoomImpulse(ctx: AudioContext, rng: () => number): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * 0.09));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const channel = buffer.getChannelData(0);
+  // Short, tight wooden room impulse (~90ms) so hits feel grounded without blurring.
   let prev = 0;
   for (let i = 0; i < length; i++) {
     const t = i / length;
-    const env = Math.pow(1 - t, 2.8);
+    const env = Math.pow(1 - t, 3.2);
     const white = rng() * 2 - 1;
-    prev = prev * 0.62 + white * 0.38;
+    prev = prev * 0.48 + white * 0.52;
     channel[i] = prev * env;
   }
   return buffer;
@@ -96,10 +107,12 @@ export class SoundEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private alertBusInput: GainNode | null = null;
+  private alertHighShelf: BiquadFilterNode | null = null;
   private alertCompressor: DynamicsCompressorNode | null = null;
   private alertConvolver: ConvolverNode | null = null;
   private alertReverbGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private crispNoiseBuffer: AudioBuffer | null = null;
   private readonly lastPlayedAtMs = new Map<GameplaySoundEvent, number>();
 
   constructor(options: SoundEngineOptions = {}) {
@@ -184,40 +197,50 @@ export class SoundEngine {
 
   private ensureAlertBus(ctx: AudioContext): AudioNode {
     if (this.alertBusInput) return this.alertBusInput;
-    if (!this.masterFilter) {
-      throw new Error('masterFilter must be initialized before alert bus');
+    if (!this.preGain) {
+      throw new Error('preGain must be initialized before alert bus');
     }
+
+    this.crispNoiseBuffer = createCrispNoiseBuffer(ctx, this.rng);
 
     const input = ctx.createGain();
     input.gain.value = 1.0;
 
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -14;
-    compressor.knee.value = 12;
-    compressor.ratio.value = 3.5;
-    compressor.attack.value = 0.008;
-    compressor.release.value = 0.12;
+    // Gentle high-shelf clarity lift bypasses the dark 1.65–2.1 kHz click masterFilter.
+    const highShelf = ctx.createBiquadFilter();
+    highShelf.type = 'highshelf';
+    highShelf.frequency.value = 4200;
+    highShelf.gain.value = 3.0;
 
-    input.connect(compressor);
-    compressor.connect(this.masterFilter);
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -10;
+    compressor.knee.value = 10;
+    compressor.ratio.value = 2.2;
+    compressor.attack.value = 0.012;
+    compressor.release.value = 0.14;
+
+    input.connect(highShelf);
+    highShelf.connect(compressor);
+    compressor.connect(this.preGain);
 
     if (typeof ctx.createConvolver === 'function') {
       try {
         const convolver = ctx.createConvolver();
         convolver.buffer = createTightRoomImpulse(ctx, this.rng);
         const reverbGain = ctx.createGain();
-        reverbGain.gain.value = 0.13;
+        reverbGain.gain.value = 0.05;
         input.connect(convolver);
         convolver.connect(reverbGain);
-        reverbGain.connect(compressor);
+        reverbGain.connect(highShelf);
         this.alertConvolver = convolver;
         this.alertReverbGain = reverbGain;
       } catch {
-        // Fallback cleanly to dry glue compressor if convolver is unavailable.
+        // Fallback cleanly to dry bus if convolver is unavailable.
       }
     }
 
     this.alertBusInput = input;
+    this.alertHighShelf = highShelf;
     this.alertCompressor = compressor;
     return input;
   }
@@ -291,14 +314,16 @@ export class SoundEngine {
     const gainMul = baseGainMul * extraScale;
 
     const baseTime = ctx.currentTime;
-    const dest = isAlertSoundEvent(event) ? this.ensureAlertBus(ctx) : this.masterFilter;
+    const isAlert = isAlertSoundEvent(event);
+    const dest = isAlert ? this.ensureAlertBus(ctx) : this.masterFilter;
+    const voiceCapHz = isAlert ? 9000 : def.masterLowpassHz;
     for (const voice of recipe.voices) {
       if (voice.type === 'tone') {
         this.scheduleTone(
           ctx,
           dest,
           voice,
-          def.masterLowpassHz,
+          voiceCapHz,
           baseTime,
           pitchMul,
           gainMul,
@@ -309,11 +334,12 @@ export class SoundEngine {
           ctx,
           dest,
           voice,
-          def.masterLowpassHz,
+          voiceCapHz,
           baseTime,
           pitchMul,
           gainMul,
           filterScale,
+          isAlert,
         );
       }
     }
@@ -392,15 +418,17 @@ export class SoundEngine {
     pitchMul: number,
     gainMul: number,
     filterScale: number,
+    useCrispNoise = false,
   ): void {
-    if (!this.noiseBuffer) return;
+    const buffer = useCrispNoise ? (this.crispNoiseBuffer ?? this.noiseBuffer) : this.noiseBuffer;
+    if (!buffer) return;
     const startAt = baseTime + (voice.delayMs ?? 0) / 1000;
     const attackSec = Math.max(0.001, voice.attackMs / 1000);
     const decaySec = Math.max(0.005, voice.decayMs / 1000);
     const stopAt = startAt + attackSec + decaySec + 0.015;
 
     const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
+    src.buffer = buffer;
 
     const filter = ctx.createBiquadFilter();
     filter.type = voice.filterType;

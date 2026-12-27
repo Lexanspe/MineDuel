@@ -1,5 +1,8 @@
 import type { SoundEngine } from './soundEngine';
 
+/** Fixed independent interval for the crisp 90%+ upper clock/hi-hat layer (decoupled from BPM curve). */
+export const HIGH_TENSION_TICK_INTERVAL_MS = 165;
+
 export interface SuddenDeathGrooveParams {
   readonly stepMs: number;
   readonly gainScale: number;
@@ -18,7 +21,6 @@ export interface SuddenDeathGrooveStepSpec {
   readonly bass?: SuddenDeathVoiceTrigger;
   readonly highTensionBass?: SuddenDeathVoiceTrigger;
   readonly tick?: SuddenDeathVoiceTrigger;
-  readonly highTick?: SuddenDeathVoiceTrigger;
   readonly accent?: SuddenDeathVoiceTrigger;
 }
 
@@ -26,6 +28,8 @@ export interface SuddenDeathGrooveOptions {
   readonly setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   readonly clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
   readonly onFinishChime?: () => void;
+  readonly onHighTick?: (tickIndex: number, params: SuddenDeathGrooveParams) => void;
+  readonly highTickIntervalMs?: number;
 }
 
 /**
@@ -33,14 +37,14 @@ export interface SuddenDeathGrooveOptions {
  * Alternates bouncy staccato bass intervals, dry woodblock/hi-hat ticks, and light marimba accents.
  */
 export const SUDDEN_DEATH_GROOVE_STEPS: readonly SuddenDeathGrooveStepSpec[] = Object.freeze([
-  { bass: { pitchScale: 1.0, gain: 1.08 }, accent: { pitchScale: 1.0, gain: 1.0 }, tick: { pitchScale: 0.95, gain: 0.65 }, highTick: { pitchScale: 1.08, gain: 0.9 } },
-  { tick: { pitchScale: 1.0, gain: 0.64 }, highTick: { pitchScale: 0.98, gain: 0.65 } },
-  { bass: { pitchScale: 1.498, gain: 0.9 }, tick: { pitchScale: 0.92, gain: 0.72 }, highTick: { pitchScale: 1.0, gain: 0.8 } },
-  { tick: { pitchScale: 1.08, gain: 0.74 }, accent: { pitchScale: 1.189, gain: 0.68 }, highTick: { pitchScale: 1.04, gain: 0.72 } },
-  { bass: { pitchScale: 1.189, gain: 0.95 }, tick: { pitchScale: 0.88, gain: 0.76 }, highTick: { pitchScale: 1.02, gain: 0.85 } },
-  { tick: { pitchScale: 1.0, gain: 0.66 }, highTick: { pitchScale: 0.98, gain: 0.65 } },
-  { bass: { pitchScale: 1.335, gain: 0.92 }, accent: { pitchScale: 1.335, gain: 0.78 }, highTick: { pitchScale: 1.06, gain: 0.82 } },
-  { tick: { pitchScale: 1.16, gain: 0.9 }, highTensionBass: { pitchScale: 1.498, gain: 0.72 }, highTick: { pitchScale: 1.12, gain: 1.0 } },
+  { bass: { pitchScale: 1.0, gain: 1.08 }, accent: { pitchScale: 1.0, gain: 1.0 }, tick: { pitchScale: 0.95, gain: 0.65 } },
+  { tick: { pitchScale: 1.0, gain: 0.64 } },
+  { bass: { pitchScale: 1.498, gain: 0.9 }, tick: { pitchScale: 0.92, gain: 0.72 } },
+  { tick: { pitchScale: 1.08, gain: 0.74 }, accent: { pitchScale: 1.189, gain: 0.68 } },
+  { bass: { pitchScale: 1.189, gain: 0.95 }, tick: { pitchScale: 0.88, gain: 0.76 } },
+  { tick: { pitchScale: 1.0, gain: 0.66 } },
+  { bass: { pitchScale: 1.335, gain: 0.92 }, accent: { pitchScale: 1.335, gain: 0.78 } },
+  { tick: { pitchScale: 1.16, gain: 0.9 }, highTensionBass: { pitchScale: 1.498, gain: 0.72 } },
 ]);
 
 export function playSuddenDeathGrooveStep(
@@ -83,18 +87,6 @@ export function playSuddenDeathGrooveStep(
     });
   }
 
-  if (params.highTensionTick && spec.highTick) {
-    const highScale = params.highLayerGainScale ?? 1;
-    if (highScale > 0) {
-      sound.play('suddenDeathHighTick', {
-        force: true,
-        gainScale: params.gainScale * highScale * spec.highTick.gain * velJitter,
-        pitchScale: spec.highTick.pitchScale * tickPitchJitter,
-        filterScale: params.filterScale,
-      });
-    }
-  }
-
   if (spec.accent) {
     sound.play('suddenDeathAccent', {
       force: true,
@@ -103,6 +95,30 @@ export function playSuddenDeathGrooveStep(
       filterScale: params.filterScale,
     });
   }
+}
+
+export function playSuddenDeathHighTick(
+  sound: SoundEngine | undefined,
+  tickIndex: number,
+  params: SuddenDeathGrooveParams,
+  rng: () => number = Math.random,
+): void {
+  if (!sound) return;
+  const highScale = params.highLayerGainScale ?? 1;
+  if (highScale <= 0) return;
+
+  const mod4 = ((tickIndex % 4) + 4) % 4;
+  const accentGain = mod4 === 0 ? 1.08 : mod4 === 2 ? 0.94 : 0.84;
+  const accentPitch = mod4 === 0 ? 1.06 : mod4 === 2 ? 1.0 : 0.98;
+  const velJitter = 1 + (rng() * 2 - 1) * 0.04;
+  const pitchJitter = 1 + (rng() * 2 - 1) * 0.015;
+
+  sound.play('suddenDeathHighTick', {
+    force: true,
+    gainScale: params.gainScale * highScale * accentGain * velJitter,
+    pitchScale: accentPitch * pitchJitter,
+    filterScale: params.filterScale,
+  });
 }
 
 const DEFAULT_GROOVE_PARAMS: SuddenDeathGrooveParams = {
@@ -115,18 +131,22 @@ const DEFAULT_GROOVE_PARAMS: SuddenDeathGrooveParams = {
 };
 
 /**
- * Phase-continuous 8-step Sudden Death groove scheduler.
- * Tempo and brightness updates apply to upcoming steps without cancelling or double-triggering
- * the in-flight timer.
+ * Phase-continuous 8-step Sudden Death groove scheduler with an independent fixed-interval
+ * timer for the crisp 90%+ upper clock/hi-hat layer.
  */
 export class SuddenDeathGrooveController {
   private active = false;
   private stepIndex = 0;
+  private highTickActive = false;
+  private highTickIndex = 0;
   private params: SuddenDeathGrooveParams = { ...DEFAULT_GROOVE_PARAMS };
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private highTickTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
   private readonly onFinishChime?: () => void;
+  private readonly onHighTick?: (tickIndex: number, params: SuddenDeathGrooveParams) => void;
+  private readonly highTickIntervalMs: number;
 
   constructor(
     private readonly playStep: (stepIndex: number, params: SuddenDeathGrooveParams) => void,
@@ -135,10 +155,23 @@ export class SuddenDeathGrooveController {
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
     this.onFinishChime = options.onFinishChime;
+    this.onHighTick = options.onHighTick;
+    this.highTickIntervalMs = Math.max(
+      120,
+      Math.min(400, Math.round(options.highTickIntervalMs ?? HIGH_TENSION_TICK_INTERVAL_MS)),
+    );
   }
 
   isActive(): boolean {
     return this.active;
+  }
+
+  isHighTickActive(): boolean {
+    return this.highTickActive;
+  }
+
+  getHighTickIntervalMs(): number {
+    return this.highTickIntervalMs;
   }
 
   getStepIndex(): number {
@@ -162,6 +195,19 @@ export class SuddenDeathGrooveController {
       highTensionTick: params.highTensionTick,
       highLayerGainScale: Math.max(0, Math.min(2.0, params.highLayerGainScale ?? 0)),
     };
+
+    const wantHighTick =
+      this.onHighTick !== undefined &&
+      this.params.highTensionTick &&
+      (this.params.highLayerGainScale ?? 0) > 0;
+    if (!wantHighTick) {
+      this.stopHighTick();
+    } else if (!this.highTickActive) {
+      this.highTickActive = true;
+      this.highTickIndex = 0;
+      this.scheduleNextHighTick(this.highTickIntervalMs);
+    }
+
     if (this.active) {
       return;
     }
@@ -188,6 +234,32 @@ export class SuddenDeathGrooveController {
     }, Math.max(120, delayMs));
   }
 
+  private scheduleNextHighTick(delayMs: number): void {
+    if (this.highTickTimer !== null) {
+      this.clearTimer(this.highTickTimer);
+      this.highTickTimer = null;
+    }
+    this.highTickTimer = this.setTimer(() => {
+      this.highTickTimer = null;
+      if (!this.highTickActive) return;
+      const idx = this.highTickIndex;
+      this.highTickIndex = (this.highTickIndex + 1) % 4;
+      this.onHighTick?.(idx, this.params);
+      if (this.highTickActive) {
+        this.scheduleNextHighTick(this.highTickIntervalMs);
+      }
+    }, Math.max(120, delayMs));
+  }
+
+  private stopHighTick(): void {
+    this.highTickActive = false;
+    this.highTickIndex = 0;
+    if (this.highTickTimer !== null) {
+      this.clearTimer(this.highTickTimer);
+      this.highTickTimer = null;
+    }
+  }
+
   stop(options?: { playFinishChime?: boolean }): void {
     const wasActive = this.active;
     this.active = false;
@@ -196,6 +268,7 @@ export class SuddenDeathGrooveController {
       this.clearTimer(this.timer);
       this.timer = null;
     }
+    this.stopHighTick();
     if (wasActive && options?.playFinishChime) {
       this.onFinishChime?.();
     }
