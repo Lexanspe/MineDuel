@@ -59,6 +59,7 @@ export class RoomManager {
     private readonly authService: AuthService,
     private readonly matchManager: MatchManager,
     private readonly sendToUser: SendToUserFn,
+    private readonly isUserQueued?: (userId: string) => boolean,
   ) {}
 
   get activeCount(): number {
@@ -111,10 +112,17 @@ export class RoomManager {
     opts: { mode?: GameMode; boardConfig?: BoardConfig; bestOf?: SeriesLength },
   ): { ok: true; room: RoomSnapshot } | { ok: false; code: string; message: string } {
     if (this.userToRoom.has(host.userId)) {
-      return { ok: false, code: ERROR_CODES.ALREADY_IN_ROOM, message: 'Already in a room' };
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_ROOM, message: "You're already in a private room." };
     }
     if (this.matchManager.isUserInMatch(host.userId)) {
-      return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: 'Already in an active match' };
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: "You're already in an active match." };
+    }
+    if (this.isUserQueued?.(host.userId)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.ALREADY_IN_QUEUE,
+        message: 'Leave the matchmaking queue before joining a room.',
+      };
     }
 
     const nextMode: GameMode = opts.mode ?? 'no_guess';
@@ -180,10 +188,17 @@ export class RoomManager {
     }
 
     if (this.userToRoom.has(user.userId)) {
-      return { ok: false, code: ERROR_CODES.ALREADY_IN_ROOM, message: 'Leave your current room first' };
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_ROOM, message: 'Leave your current room before joining another room.' };
     }
     if (this.matchManager.isUserInMatch(user.userId)) {
-      return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: 'Already in an active match' };
+      return { ok: false, code: ERROR_CODES.ALREADY_IN_MATCH, message: "You're already in an active match." };
+    }
+    if (this.isUserQueued?.(user.userId)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.ALREADY_IN_QUEUE,
+        message: 'Leave the matchmaking queue before joining a room.',
+      };
     }
     if (room.members.length >= 2) {
       return { ok: false, code: ERROR_CODES.ROOM_FULL, message: 'Room is full (1v1 max)' };

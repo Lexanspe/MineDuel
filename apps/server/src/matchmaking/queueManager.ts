@@ -103,6 +103,7 @@ export class QueueManager {
     private readonly matchManager: MatchManager,
     private readonly sendToUser: SendToUserFn,
     private readonly getOnlineCount?: () => number,
+    private readonly isUserInRoom?: (userId: string) => boolean,
   ) {
     this.etaThresholds = {
       ...DEFAULT_QUEUE_ETA_THRESHOLDS,
@@ -200,7 +201,14 @@ export class QueueManager {
       return {
         ok: false,
         code: ERROR_CODES.ALREADY_IN_MATCH,
-        message: 'Already in an active match',
+        message: "You're already in an active match.",
+      };
+    }
+    if (this.isUserInRoom?.(user.userId)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.ALREADY_IN_ROOM,
+        message: 'Leave your current room before joining matchmaking.',
       };
     }
 
@@ -210,7 +218,7 @@ export class QueueManager {
         return {
           ok: false,
           code: ERROR_CODES.ALREADY_IN_QUEUE,
-          message: 'Already in a matchmaking queue',
+          message: "You're already in the matchmaking queue.",
         };
       }
       // Atomic Switch Queue: silently dequeue from the old pool before entering the new pool.

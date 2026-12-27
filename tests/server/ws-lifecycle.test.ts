@@ -169,7 +169,7 @@ describe('WebSocket lifecycle & reconnect protection', () => {
     expect(statuses.slice(statusCountBefore)).not.toContain('RECONNECTING');
   });
 
-  it('stops reconnecting on server 4001 duplicate-tab replacement and allows manual takeover', async () => {
+  it('keeps concurrent sockets for the same account connected without kicking either device', async () => {
     server = await createGameServer({ port: 0, storage: new InMemoryStorage() });
 
     const sharedStorage = createMemoryStorage();
@@ -187,41 +187,32 @@ describe('WebSocket lifecycle & reconnect protection', () => {
     });
     activeClients.push(tabA, tabB);
 
-    await tabA.loginAsGuest('DualTabUser');
+    const user = await tabA.loginAsGuest('DualTabUser');
     await waitForStatus(tabA, 'CONNECTED');
 
-    const tabAStatuses: ConnectionStatus[] = [];
-    const tabBStatuses: ConnectionStatus[] = [];
-    tabA.subscribe((s) => tabAStatuses.push(s.connectionStatus));
-    tabB.subscribe((s) => tabBStatuses.push(s.connectionStatus));
-
-    // Second tab restores the exact same session token from shared storage.
+    // Second device restores the exact same session token -> both stay CONNECTED simultaneously.
     const restored = await tabB.restoreSession();
     expect(restored).toBe(true);
     await waitForStatus(tabB, 'CONNECTED');
-    await waitForStatus(tabA, 'DISCONNECTED');
 
-    expect(tabA.getSnapshot().lastError?.code).toBe('SESSION_REPLACED');
-
-    // Wait well beyond the 400ms initial reconnect delay to confirm zero ping-pong loop.
-    const aAfter = tabAStatuses.length;
-    const bAfter = tabBStatuses.length;
-    await new Promise((r) => setTimeout(r, 1200));
-
-    expect(tabA.getSnapshot().connectionStatus).toBe('DISCONNECTED');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(tabA.getSnapshot().connectionStatus).toBe('CONNECTED');
     expect(tabB.getSnapshot().connectionStatus).toBe('CONNECTED');
-    expect(tabAStatuses.slice(aAfter)).toEqual([]);
-    expect(tabBStatuses.slice(bAfter)).toEqual([]);
-
-    // Manual takeover from tab A switches cleanly without kicking itself back.
-    tabA.connectSocket();
-    await waitForStatus(tabA, 'CONNECTED');
-    await waitForStatus(tabB, 'DISCONNECTED');
     expect(tabA.getSnapshot().lastError).toBeNull();
-    expect(tabB.getSnapshot().lastError?.code).toBe('SESSION_REPLACED');
+    expect(tabB.getSnapshot().lastError).toBeNull();
+    expect(tabA.getSnapshot().onlineCount).toBe(1);
+    expect(tabB.getSnapshot().onlineCount).toBe(1);
+
+    // Closing idle device B keeps device A connected and user online.
+    tabB.disconnect();
+    await waitForStatus(tabB, 'DISCONNECTED');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(tabA.getSnapshot().connectionStatus).toBe('CONNECTED');
+    expect(tabA.getSnapshot().onlineCount).toBe(1);
+    expect(server.managers.queueManager.getQueueState(user.userId)).toBeNull();
   });
 
-  it('dequeues a user on server and displaced client when their WebSocket session is replaced', async () => {
+  it('enforces single-queue rule across concurrent sockets and keeps queue alive if idle socket closes', async () => {
     server = await createGameServer({ port: 0, storage: new InMemoryStorage() });
 
     const sharedStorage = createMemoryStorage();
@@ -241,6 +232,8 @@ describe('WebSocket lifecycle & reconnect protection', () => {
 
     const user = await tabA.loginAsGuest('QueuedDualTab');
     await waitForStatus(tabA, 'CONNECTED');
+    await tabB.restoreSession();
+    await waitForStatus(tabB, 'CONNECTED');
 
     tabA.joinQueue('no_guess', false);
     await new Promise<void>((resolve, reject) => {
@@ -258,18 +251,165 @@ describe('WebSocket lifecycle & reconnect protection', () => {
       isRanked: false,
     });
 
-    // Second tab takes over the same session -> server dequeues immediately and tabA clears queue UI state.
+    // Queueing from device B while device A is queued is rejected cleanly.
+    tabB.joinQueue('classic', false);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for queue rejection on tabB')), 3000);
+      const unsub = tabB.subscribe((snap) => {
+        if (snap.lastError?.code === 'ALREADY_IN_QUEUE') {
+          clearTimeout(timer);
+          unsub();
+          resolve();
+        }
+      });
+    });
+    expect(tabB.getSnapshot().lastError?.message).toBe(
+      "You're already in the matchmaking queue on another device.",
+    );
+    expect(tabA.getSnapshot().lastError).toBeNull();
+    expect(tabA.getSnapshot().queueMode).toBe('no_guess');
+
+    // Creating a room from device B while device A is queued is also rejected cleanly.
+    tabB.clearError();
+    tabB.createRoom({ mode: 'no_guess', bestOf: 1 });
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for room rejection on tabB')), 3000);
+      const unsub = tabB.subscribe((snap) => {
+        if (snap.lastError?.code === 'ALREADY_IN_QUEUE') {
+          clearTimeout(timer);
+          unsub();
+          resolve();
+        }
+      });
+    });
+
+    // Closing idle device B does not dequeue device A.
+    tabB.disconnect();
+    await waitForStatus(tabB, 'DISCONNECTED');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(server.managers.queueManager.getQueueState(user.userId)).toEqual({
+      mode: 'no_guess',
+      isRanked: false,
+    });
+    expect(tabA.getSnapshot().queueMode).toBe('no_guess');
+
+    // Switching queue from device A (the owning socket) still works atomically.
+    tabA.joinQueue('classic', false);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for queue switch')), 3000);
+      const unsub = tabA.subscribe((snap) => {
+        if (snap.queueMode === 'classic') {
+          clearTimeout(timer);
+          unsub();
+          resolve();
+        }
+      });
+    });
+
+    // Closing device A (the owning socket) dequeues cleanly.
+    tabA.disconnect();
+    await waitForStatus(tabA, 'DISCONNECTED');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(server.managers.queueManager.getQueueState(user.userId)).toBeNull();
+  });
+
+  it('isolates an active match to the owning socket and ignores closing an idle second device', async () => {
+    server = await createGameServer({ port: 0, storage: new InMemoryStorage(), countdownMs: 40 });
+
+    const sharedStorage = createMemoryStorage();
+    const tabA = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: sharedStorage,
+    });
+    const tabB = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: sharedStorage,
+    });
+    const opponent = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: createMemoryStorage(),
+    });
+    activeClients.push(tabA, tabB, opponent);
+
+    await tabA.loginAsGuest('MatchedDual');
+    await waitForStatus(tabA, 'CONNECTED');
     await tabB.restoreSession();
     await waitForStatus(tabB, 'CONNECTED');
-    await waitForStatus(tabA, 'DISCONNECTED');
+    await opponent.loginAsGuest('MatchedOpp');
+    await waitForStatus(opponent, 'CONNECTED');
 
-    expect(server.managers.queueManager.getQueueState(user.userId)).toBeNull();
-    expect(tabB.getSnapshot().queueMode).toBeNull();
-    expect(tabA.getSnapshot().queueMode).toBeNull();
-    expect(tabA.getSnapshot().queueJoinedAtMs).toBeNull();
-    expect(tabA.getSnapshot().queueSize).toBe(0);
-    expect(tabA.getSnapshot().queueEstimatedWaitMs).toBeNull();
-    expect(tabA.getSnapshot().lastError?.code).toBe('SESSION_REPLACED');
+    tabA.joinQueue('no_guess', false);
+    opponent.joinQueue('no_guess', false);
+
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for tabA match')), 4000);
+        const unsub = tabA.subscribe((snap) => {
+          if (snap.match?.phase === 'ACTIVE') {
+            clearTimeout(timer);
+            unsub();
+            resolve();
+          }
+        });
+      }),
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for opponent match')), 4000);
+        const unsub = opponent.subscribe((snap) => {
+          if (snap.match?.phase === 'ACTIVE') {
+            clearTimeout(timer);
+            unsub();
+            resolve();
+          }
+        });
+      }),
+    ]);
+
+    // Idle device B stays connected in the lobby without entering the match.
+    expect(tabB.getSnapshot().connectionStatus).toBe('CONNECTED');
+    expect(tabB.getSnapshot().match).toBeNull();
+    expect(tabB.getSnapshot().lastError).toBeNull();
+
+    // Device B trying to queue or create a room while device A is in a match is rejected.
+    tabB.joinQueue('classic', false);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for ALREADY_IN_MATCH queue error')), 3000);
+      const unsub = tabB.subscribe((snap) => {
+        if (snap.lastError?.code === 'ALREADY_IN_MATCH') {
+          clearTimeout(timer);
+          unsub();
+          resolve();
+        }
+      });
+    });
+    expect(tabB.getSnapshot().lastError?.message).toBe("You're already in an active match.");
+
+    tabB.clearError();
+    tabB.createRoom({ mode: 'no_guess', bestOf: 1 });
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for ALREADY_IN_MATCH room error')), 3000);
+      const unsub = tabB.subscribe((snap) => {
+        if (snap.lastError?.code === 'ALREADY_IN_MATCH') {
+          clearTimeout(timer);
+          unsub();
+          resolve();
+        }
+      });
+    });
+
+    // Closing idle device B must NOT mark tabA disconnected or end the active match.
+    tabB.disconnect();
+    await waitForStatus(tabB, 'DISCONNECTED');
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(tabA.getSnapshot().connectionStatus).toBe('CONNECTED');
+    expect(tabA.getSnapshot().match?.phase).toBe('ACTIVE');
+    expect(opponent.getSnapshot().match?.opponent?.connected).toBe(true);
   });
 
   it('grows reconnect backoff exponentially on rapid open/close and resets only after staying stable', async () => {

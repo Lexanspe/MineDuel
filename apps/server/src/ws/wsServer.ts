@@ -22,11 +22,13 @@ interface SocketState {
   ws: WebSocket;
   userId: string | null;
   username: string | null;
-  replaced: boolean;
 }
 
 export class WsHub {
-  private readonly userSockets = new Map<string, SocketState>();
+  private readonly userSockets = new Map<string, Set<SocketState>>();
+  private readonly queueSockets = new Map<string, SocketState>();
+  private readonly roomSockets = new Map<string, SocketState>();
+  private readonly matchSockets = new Map<string, SocketState>();
   private readonly allSockets = new Set<SocketState>();
   private lastBroadcastCount = -1;
 
@@ -45,22 +47,81 @@ export class WsHub {
     this.wss.on('connection', (ws) => this.onConnection(ws));
   }
 
+  private getAnyOpenSocket(userId: string): SocketState | null {
+    const set = this.userSockets.get(userId);
+    if (!set) return null;
+    for (const st of set) {
+      if (st.ws.readyState === WebSocket.OPEN) return st;
+    }
+    return null;
+  }
+
+  private isOtherOpenSocket(current: SocketState | undefined, self: SocketState): boolean {
+    return Boolean(current && current !== self && current.ws.readyState === WebSocket.OPEN);
+  }
+
   sendToUser = <E extends S2CEventName>(userId: string, event: E, payload: S2CPayloadMap[E]): void => {
-    const st = this.userSockets.get(userId);
+    const set = this.userSockets.get(userId);
+    if (!set || set.size === 0) return;
+    const serialized = JSON.stringify({ event, payload });
+    for (const st of set) {
+      if (st.ws.readyState === WebSocket.OPEN) {
+        st.ws.send(serialized);
+      }
+    }
+  };
+
+  sendToQueueUser = <E extends S2CEventName>(userId: string, event: E, payload: S2CPayloadMap[E]): void => {
+    const st = this.queueSockets.get(userId);
     if (!st || st.ws.readyState !== WebSocket.OPEN) return;
     st.ws.send(JSON.stringify({ event, payload }));
   };
 
+  sendToRoomUser = <E extends S2CEventName>(userId: string, event: E, payload: S2CPayloadMap[E]): void => {
+    const st = this.roomSockets.get(userId);
+    if (!st || st.ws.readyState !== WebSocket.OPEN) return;
+    st.ws.send(JSON.stringify({ event, payload }));
+  };
+
+  sendToMatchUser = <E extends S2CEventName>(userId: string, event: E, payload: S2CPayloadMap[E]): void => {
+    const st = this.matchSockets.get(userId);
+    if (!st || st.ws.readyState !== WebSocket.OPEN) return;
+    st.ws.send(JSON.stringify({ event, payload }));
+  };
+
+  bindMatchSockets = (userIds: readonly string[], roomCode: string | null): void => {
+    for (const uid of userIds) {
+      let chosen: SocketState | null = null;
+      if (roomCode !== null) {
+        const roomSock = this.roomSockets.get(uid);
+        chosen = roomSock && roomSock.ws.readyState === WebSocket.OPEN ? roomSock : this.getAnyOpenSocket(uid);
+      } else {
+        const queueSock = this.queueSockets.get(uid);
+        this.queueSockets.delete(uid);
+        chosen =
+          queueSock && queueSock.ws.readyState === WebSocket.OPEN ? queueSock : this.getAnyOpenSocket(uid);
+      }
+      if (chosen) {
+        this.matchSockets.set(uid, chosen);
+      }
+    }
+  };
+
+  clearMatchSockets = (userIds: readonly string[]): void => {
+    for (const uid of userIds) {
+      this.matchSockets.delete(uid);
+    }
+  };
+
   isUserOnline = (userId: string): boolean => {
-    const st = this.userSockets.get(userId);
-    return Boolean(st && st.ws.readyState === WebSocket.OPEN);
+    return this.getAnyOpenSocket(userId) !== null;
   };
 
   getOnlineCount = (): number => {
     const uniqueUsers = new Set<string>();
     let anonymousCount = 0;
     for (const st of this.allSockets) {
-      if (st.replaced || st.ws.readyState !== WebSocket.OPEN) continue;
+      if (st.ws.readyState !== WebSocket.OPEN) continue;
       if (st.userId) {
         uniqueUsers.add(st.userId);
       } else {
@@ -79,7 +140,7 @@ export class WsHub {
         payload: { onlineCount },
       });
       for (const st of this.allSockets) {
-        if (!st.replaced && st.ws.readyState === WebSocket.OPEN) {
+        if (st.ws.readyState === WebSocket.OPEN) {
           st.ws.send(serialized);
         }
       }
@@ -90,13 +151,36 @@ export class WsHub {
     }
   }
 
+  private detachSocketFromUser(state: SocketState, prevUserId: string): void {
+    const set = this.userSockets.get(prevUserId);
+    if (set) {
+      set.delete(state);
+      if (set.size === 0) {
+        this.userSockets.delete(prevUserId);
+      }
+    }
+    const { matchManager, queueManager, roomManager } = this.getManagers();
+    if (this.queueSockets.get(prevUserId) === state) {
+      this.queueSockets.delete(prevUserId);
+      queueManager.dequeue(prevUserId, false);
+    }
+    if (this.roomSockets.get(prevUserId) === state) {
+      this.roomSockets.delete(prevUserId);
+      roomManager.setConnected(prevUserId, false);
+    }
+    if (this.matchSockets.get(prevUserId) === state) {
+      this.matchSockets.delete(prevUserId);
+      matchManager.handleDisconnect(prevUserId);
+    }
+  }
+
   private sendRaw<E extends S2CEventName>(ws: WebSocket, event: E, payload: S2CPayloadMap[E]): void {
     if (ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ event, payload }));
   }
 
   private onConnection(ws: WebSocket): void {
-    const state: SocketState = { ws, userId: null, username: null, replaced: false };
+    const state: SocketState = { ws, userId: null, username: null };
     this.allSockets.add(state);
     this.broadcastOnlineCount(ws);
 
@@ -108,15 +192,7 @@ export class WsHub {
     ws.on('close', () => {
       this.allSockets.delete(state);
       if (state.userId) {
-        const current = this.userSockets.get(state.userId);
-        if (current === state) {
-          this.userSockets.delete(state.userId);
-
-          const { matchManager, queueManager, roomManager } = this.getManagers();
-          queueManager.dequeue(state.userId, false);
-          roomManager.setConnected(state.userId, false);
-          matchManager.handleDisconnect(state.userId);
-        }
+        this.detachSocketFromUser(state, state.userId);
       }
       this.broadcastOnlineCount();
     });
@@ -173,45 +249,59 @@ export class WsHub {
         return;
       }
 
-      if (state.userId && state.userId !== user.userId && this.userSockets.get(state.userId) === state) {
-        this.userSockets.delete(state.userId);
+      if (state.userId && state.userId !== user.userId) {
+        this.detachSocketFromUser(state, state.userId);
       }
 
       const { matchManager, queueManager, roomManager } = this.getManagers();
-      const existing = this.userSockets.get(user.userId);
       state.userId = user.userId;
       state.username = user.username;
-      state.replaced = false;
-      this.userSockets.set(user.userId, state);
-      if (existing && existing !== state) {
-        existing.replaced = true;
-        queueManager.dequeue(user.userId, false);
-        if (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING) {
-          existing.ws.close(4001, 'Replaced by new connection');
-        }
+      let userSet = this.userSockets.get(user.userId);
+      if (!userSet) {
+        userSet = new Set<SocketState>();
+        this.userSockets.set(user.userId, userSet);
       }
+      userSet.add(state);
       this.broadcastOnlineCount();
 
       const activeMatch = matchManager.getMatchForUser(user.userId);
       const activeRoomCode = roomManager.getRoomCodeForUser(user.userId);
       const queueState = queueManager.getQueueState(user.userId);
 
+      const matchOwnedElsewhere = this.isOtherOpenSocket(this.matchSockets.get(user.userId), state);
+      const roomOwnedElsewhere = this.isOtherOpenSocket(this.roomSockets.get(user.userId), state);
+      const queueOwnedElsewhere = this.isOtherOpenSocket(this.queueSockets.get(user.userId), state);
+
+      const resumedMatch = activeMatch && !matchOwnedElsewhere ? activeMatch : null;
+      const resumedRoomCode = activeRoomCode && !roomOwnedElsewhere ? activeRoomCode : null;
+      const resumedQueue = queueState && !queueOwnedElsewhere ? queueState : null;
+
+      if (resumedMatch) {
+        this.matchSockets.set(user.userId, state);
+      }
+      if (resumedRoomCode) {
+        this.roomSockets.set(user.userId, state);
+      }
+      if (resumedQueue) {
+        this.queueSockets.set(user.userId, state);
+      }
+
       this.sendRaw(state.ws, S2C_EVENTS.AUTH_OK, {
         user,
         protocolVersion: PROTOCOL_VERSION,
         serverNowMs: this.config.clockNowMs(),
-        activeRoomCode,
-        activeMatchId: activeMatch?.matchId ?? null,
-        queueMode: queueState?.mode ?? null,
-        queueRanked: queueState?.isRanked ?? null,
+        activeRoomCode: resumedRoomCode,
+        activeMatchId: resumedMatch?.matchId ?? null,
+        queueMode: resumedQueue?.mode ?? null,
+        queueRanked: resumedQueue?.isRanked ?? null,
         onlineCount: this.getOnlineCount(),
       });
 
-      if (activeRoomCode) {
+      if (resumedRoomCode) {
         roomManager.setConnected(user.userId, true);
         roomManager.sendRoomSync(user.userId);
       }
-      if (activeMatch) {
+      if (resumedMatch) {
         matchManager.handleReconnect(user.userId);
       }
       return;
@@ -238,10 +328,11 @@ export class WsHub {
       return;
     }
 
-    await this.dispatchAuthenticated(state.userId, event, validated.value);
+    await this.dispatchAuthenticated(state, event, validated.value);
   }
 
-  private async dispatchAuthenticated(userId: string, event: C2SEventName, payload: unknown): Promise<void> {
+  private async dispatchAuthenticated(state: SocketState, event: C2SEventName, payload: unknown): Promise<void> {
+    const userId = state.userId!;
     const { matchManager, queueManager, roomManager } = this.getManagers();
 
     switch (event) {
@@ -250,17 +341,40 @@ export class WsHub {
         const isRanked = p.ranked ?? true;
         const user = await this.authService.getStoredUser(userId);
         if (!user) return;
-        if (roomManager.getRoomCodeForUser(userId)) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
-            code: ERROR_CODES.ALREADY_IN_ROOM,
-            message: 'Leave your private room before joining matchmaking queue',
+        if (matchManager.isUserInMatch(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match.",
             event,
           });
           return;
         }
+        if (roomManager.getRoomCodeForUser(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: 'Leave your current room before joining matchmaking.',
+            event,
+          });
+          return;
+        }
+        const existingQueueSock = this.queueSockets.get(userId);
+        if (queueManager.getQueueState(userId) && this.isOtherOpenSocket(existingQueueSock, state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_QUEUE,
+            message: "You're already in the matchmaking queue on another device.",
+            event,
+          });
+          return;
+        }
+        this.queueSockets.set(userId, state);
         const res = queueManager.enqueue(user, p.mode, isRanked);
         if (!res.ok) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+          if (existingQueueSock) {
+            this.queueSockets.set(userId, existingQueueSock);
+          } else {
+            this.queueSockets.delete(userId);
+          }
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code,
             message: res.message,
             event,
@@ -270,18 +384,67 @@ export class WsHub {
       }
 
       case C2S_EVENTS.QUEUE_LEAVE: {
+        const existingQueueSock = this.queueSockets.get(userId);
+        if (this.isOtherOpenSocket(existingQueueSock, state)) {
+          return;
+        }
+        this.queueSockets.delete(userId);
         queueManager.dequeue(userId, true);
         return;
       }
 
       case C2S_EVENTS.ROOM_CREATE: {
-        queueManager.dequeue(userId, true);
+        if (matchManager.isUserInMatch(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match.",
+            event,
+          });
+          return;
+        }
+        if (queueManager.getQueueState(userId)) {
+          const qSock = this.queueSockets.get(userId);
+          if (this.isOtherOpenSocket(qSock, state)) {
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+              code: ERROR_CODES.ALREADY_IN_QUEUE,
+              message: "You're already in the matchmaking queue on another device.",
+              event,
+            });
+            return;
+          }
+          if (qSock === state) {
+            queueManager.dequeue(userId, true);
+            this.queueSockets.delete(userId);
+          } else {
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+              code: ERROR_CODES.ALREADY_IN_QUEUE,
+              message: 'Leave the matchmaking queue before joining a room.',
+              event,
+            });
+            return;
+          }
+        }
+        const prevRoomSock = this.roomSockets.get(userId);
+        if (roomManager.getRoomCodeForUser(userId) && this.isOtherOpenSocket(prevRoomSock, state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: "You're already in a private room on another device.",
+            event,
+          });
+          return;
+        }
         const user = await this.authService.getStoredUser(userId);
         if (!user) return;
         const p = payload as { mode?: 'no_guess' | 'classic'; boardConfig?: { width: number; height: number; mines: number }; bestOf?: 1 | 3 | 5 };
+        this.roomSockets.set(userId, state);
         const res = roomManager.createRoom(user, p);
         if (!res.ok) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+          if (prevRoomSock) {
+            this.roomSockets.set(userId, prevRoomSock);
+          } else {
+            this.roomSockets.delete(userId);
+          }
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code as typeof ERROR_CODES.INVALID_ACTION,
             message: res.message,
             event,
@@ -291,13 +454,57 @@ export class WsHub {
       }
 
       case C2S_EVENTS.ROOM_JOIN: {
-        queueManager.dequeue(userId, true);
+        if (matchManager.isUserInMatch(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match.",
+            event,
+          });
+          return;
+        }
+        if (queueManager.getQueueState(userId)) {
+          const qSock = this.queueSockets.get(userId);
+          if (this.isOtherOpenSocket(qSock, state)) {
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+              code: ERROR_CODES.ALREADY_IN_QUEUE,
+              message: "You're already in the matchmaking queue on another device.",
+              event,
+            });
+            return;
+          }
+          if (qSock === state) {
+            queueManager.dequeue(userId, true);
+            this.queueSockets.delete(userId);
+          } else {
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+              code: ERROR_CODES.ALREADY_IN_QUEUE,
+              message: 'Leave the matchmaking queue before joining a room.',
+              event,
+            });
+            return;
+          }
+        }
+        const prevRoomSock = this.roomSockets.get(userId);
+        if (roomManager.getRoomCodeForUser(userId) && this.isOtherOpenSocket(prevRoomSock, state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: "You're already in a private room on another device.",
+            event,
+          });
+          return;
+        }
         const user = await this.authService.getStoredUser(userId);
         if (!user) return;
         const p = payload as { roomCode: string };
+        this.roomSockets.set(userId, state);
         const res = roomManager.joinRoom(user, p.roomCode);
         if (!res.ok) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+          if (prevRoomSock) {
+            this.roomSockets.set(userId, prevRoomSock);
+          } else {
+            this.roomSockets.delete(userId);
+          }
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code as typeof ERROR_CODES.INVALID_ACTION,
             message: res.message,
             event,
@@ -307,15 +514,27 @@ export class WsHub {
       }
 
       case C2S_EVENTS.ROOM_LEAVE: {
+        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
+          return;
+        }
         roomManager.leaveRoom(userId);
+        this.roomSockets.delete(userId);
         return;
       }
 
       case C2S_EVENTS.ROOM_UPDATE_CONFIG: {
+        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: "You're already in a private room on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { mode?: 'no_guess' | 'classic'; boardConfig?: { width: number; height: number; mines: number }; bestOf?: 1 | 3 | 5 };
         const res = roomManager.updateConfig(userId, p);
         if (!res.ok) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code as typeof ERROR_CODES.INVALID_ACTION,
             message: res.message,
             event,
@@ -325,29 +544,55 @@ export class WsHub {
       }
 
       case C2S_EVENTS.ROOM_READY: {
+        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: "You're already in a private room on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { ready: boolean };
         roomManager.setReady(userId, p.ready);
         return;
       }
 
       case C2S_EVENTS.ROOM_KICK: {
+        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: "You're already in a private room on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { targetUserId: string };
         const res = roomManager.kickMember(userId, p.targetUserId);
         if (!res.ok) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code as typeof ERROR_CODES.INVALID_ACTION,
             message: res.message,
             event,
           });
+          return;
         }
+        this.roomSockets.delete(p.targetUserId);
         return;
       }
 
       case C2S_EVENTS.ROOM_START:
       case C2S_EVENTS.ROOM_REMATCH: {
+        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: "You're already in a private room on another device.",
+            event,
+          });
+          return;
+        }
         const res = await roomManager.startMatch(userId);
         if (!res.ok) {
-          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code as typeof ERROR_CODES.INVALID_ACTION,
             message: res.message,
             event,
@@ -357,14 +602,22 @@ export class WsHub {
       }
 
       case C2S_EVENTS.GAME_REVEAL: {
+        if (this.isOtherOpenSocket(this.matchSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { matchId: string; roundNumber: number; x: number; y: number; seq?: number };
         const match = matchManager.getMatchById(p.matchId);
         if (!match) {
           if (matchManager.isRecentlyEnded(p.matchId)) {
-            this.sendToUser(userId, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_ALREADY_ENDED, message: 'Round is no longer active', event, seq: p.seq });
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_ALREADY_ENDED, message: 'Round is no longer active', event, seq: p.seq });
             return;
           }
-          this.sendToUser(userId, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event, seq: p.seq });
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event, seq: p.seq });
           return;
         }
         match.handleReveal(userId, p.roundNumber, p.x, p.y, p.seq);
@@ -372,11 +625,19 @@ export class WsHub {
       }
 
       case C2S_EVENTS.GAME_FLAG: {
+        if (this.isOtherOpenSocket(this.matchSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { matchId: string; roundNumber: number; x: number; y: number; flagged: boolean; seq?: number };
         const match = matchManager.getMatchById(p.matchId);
         if (!match) {
           if (matchManager.isRecentlyEnded(p.matchId)) return;
-          this.sendToUser(userId, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event, seq: p.seq });
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event, seq: p.seq });
           return;
         }
         match.handleFlag(userId, p.roundNumber, p.x, p.y, p.flagged, p.seq);
@@ -384,14 +645,22 @@ export class WsHub {
       }
 
       case C2S_EVENTS.GAME_CHORD: {
+        if (this.isOtherOpenSocket(this.matchSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { matchId: string; roundNumber: number; x: number; y: number; seq?: number };
         const match = matchManager.getMatchById(p.matchId);
         if (!match) {
           if (matchManager.isRecentlyEnded(p.matchId)) {
-            this.sendToUser(userId, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_ALREADY_ENDED, message: 'Round is no longer active', event, seq: p.seq });
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_ALREADY_ENDED, message: 'Round is no longer active', event, seq: p.seq });
             return;
           }
-          this.sendToUser(userId, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event, seq: p.seq });
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event, seq: p.seq });
           return;
         }
         match.handleChord(userId, p.roundNumber, p.x, p.y, p.seq);
@@ -399,11 +668,19 @@ export class WsHub {
       }
 
       case C2S_EVENTS.GAME_FORFEIT: {
+        if (this.isOtherOpenSocket(this.matchSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { matchId: string };
         const match = matchManager.getMatchById(p.matchId);
         if (!match) {
           if (matchManager.isRecentlyEnded(p.matchId)) return;
-          this.sendToUser(userId, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event });
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, { code: ERROR_CODES.MATCH_NOT_FOUND, message: 'Match not found', event });
           return;
         }
         match.handleForfeit(userId);
@@ -411,6 +688,14 @@ export class WsHub {
       }
 
       case C2S_EVENTS.ROUND_NEXT: {
+        if (this.isOtherOpenSocket(this.matchSockets.get(userId), state)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match on another device.",
+            event,
+          });
+          return;
+        }
         const p = payload as { matchId: string; roundNumber: number };
         const match = matchManager.getMatchById(p.matchId);
         if (!match) return;
@@ -427,11 +712,16 @@ export class WsHub {
     for (const st of this.allSockets) {
       st.ws.terminate();
     }
-    for (const st of this.userSockets.values()) {
-      st.ws.terminate();
+    for (const set of this.userSockets.values()) {
+      for (const st of set) {
+        st.ws.terminate();
+      }
     }
     this.allSockets.clear();
     this.userSockets.clear();
+    this.queueSockets.clear();
+    this.roomSockets.clear();
+    this.matchSockets.clear();
     this.lastBroadcastCount = -1;
   }
 }

@@ -54,17 +54,28 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     roomManager,
   }));
 
-  matchManager = new MatchManager(config, storage, authService, anomalyLogger, wsHub.sendToUser);
+  matchManager = new MatchManager(config, storage, authService, anomalyLogger, wsHub.sendToMatchUser);
   queueManager = new QueueManager(
     config,
     authService,
     matchManager,
-    wsHub.sendToUser,
+    wsHub.sendToQueueUser,
     wsHub.getOnlineCount,
+    (uid) => roomManager.getRoomCodeForUser(uid) !== null,
   );
-  roomManager = new RoomManager(config, authService, matchManager, wsHub.sendToUser);
+  roomManager = new RoomManager(
+    config,
+    authService,
+    matchManager,
+    wsHub.sendToRoomUser,
+    (uid) => queueManager.getQueueState(uid) !== null,
+  );
 
+  matchManager.setOnBeforeMatchCreateHook((userIds, roomCode) => {
+    wsHub.bindMatchSockets(userIds, roomCode);
+  });
   matchManager.setOnMatchEndedHook((session) => {
+    wsHub.clearMatchSockets(session.getParticipantIds());
     roomManager.onMatchEnded(session.roomCode);
   });
 

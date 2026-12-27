@@ -141,29 +141,32 @@ describe('Online players live presence counter', () => {
     expect(anonClient.getSnapshot().onlineCount).toBe(3);
     expect(await fetchHealthOnlinePlayers(server.url)).toBe(3);
 
-    // 5. Duplicate tab restores clientA session -> old tab kicked with 4001, unique count stays 3.
+    // 5. Duplicate tab restores clientA session -> BOTH stay connected simultaneously, unique count stays 3.
     const dupTab = makeClient(sharedStorage);
     const restored = await dupTab.restoreSession();
     expect(restored).toBe(true);
-    await Promise.all([
-      waitForSnapshot(
-        dupTab,
-        (s) => s.connectionStatus === 'CONNECTED' && s.onlineCount === 3,
-        'dupTab connected with 3 online',
-      ),
-      waitForSnapshot(
-        clientA,
-        (s) => s.connectionStatus === 'DISCONNECTED' && s.lastError?.code === 'SESSION_REPLACED',
-        'clientA replaced',
-      ),
-    ]);
+    await waitForSnapshot(
+      dupTab,
+      (s) => s.connectionStatus === 'CONNECTED' && s.onlineCount === 3,
+      'dupTab connected with 3 online',
+    );
     await new Promise((r) => setTimeout(r, 80));
+    expect(clientA.getSnapshot().connectionStatus).toBe('CONNECTED');
+    expect(clientA.getSnapshot().lastError).toBeNull();
+    expect(dupTab.getSnapshot().connectionStatus).toBe('CONNECTED');
     expect(clientB.getSnapshot().onlineCount).toBe(3);
     expect(anonClient.getSnapshot().onlineCount).toBe(3);
     expect(dupTab.getSnapshot().onlineCount).toBe(3);
     expect(await fetchHealthOnlinePlayers(server.url)).toBe(3);
 
-    // 6. Clients disconnect one by one -> remaining clients receive live decrements down to 0.
+    // 6. Closing one of clientA's two concurrent sockets keeps clientA online and count at 3.
+    clientA.disconnect();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dupTab.getSnapshot().connectionStatus).toBe('CONNECTED');
+    expect(dupTab.getSnapshot().onlineCount).toBe(3);
+    expect(await fetchHealthOnlinePlayers(server.url)).toBe(3);
+
+    // 7. Remaining clients disconnect one by one -> live decrements down to 0.
     anonClient.disconnect();
     await Promise.all([
       waitForSnapshot(dupTab, (s) => s.onlineCount === 2, 'dupTab sees 2 online'),

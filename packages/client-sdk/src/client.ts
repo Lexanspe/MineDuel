@@ -647,7 +647,7 @@ export class GameClient {
         if (gen !== this.socketGeneration) return;
         this.handleRawMessage(raw);
       },
-      onClose: (code) => {
+      onClose: () => {
         if (gen !== this.socketGeneration) return;
         this.socket = null;
         this.socketIsAnonymous = false;
@@ -655,29 +655,6 @@ export class GameClient {
         this.clearStableTimer();
         if (this.manualDisconnect || (!this.state.token && !this.allowAnonymousSocket)) {
           this.state = { ...this.state, connectionStatus: 'DISCONNECTED', onlineCount: null };
-          this.emit();
-          return;
-        }
-        if (code === 4001) {
-          this.clearReconnectTimer();
-          this.reconnectAttempts = 0;
-          this.allowAnonymousSocket = false;
-          this.state = {
-            ...this.state,
-            connectionStatus: 'DISCONNECTED',
-            onlineCount: null,
-            queueMode: null,
-            queueRanked: null,
-            queueJoinedAtMs: null,
-            queueSize: 0,
-            queueEstimatedWaitMs: null,
-            lastError: {
-              code: 'SESSION_REPLACED',
-              message:
-                'Connected in another tab or window. Click Reconnect to take over here, or Logout to use a separate guest.',
-              atMs: Date.now(),
-            },
-          };
           this.emit();
           return;
         }
@@ -921,7 +898,6 @@ export class GameClient {
         const p = msg.payload as S2CMessage<typeof S2C_EVENTS.AUTH_OK>['payload'];
         this.clearReconnectTimer();
         this.scheduleStableReset(this.socketGeneration);
-        const clearReplaced = this.state.lastError?.code === 'SESSION_REPLACED';
         const nextOnlineCount =
           typeof p.onlineCount === 'number' && Number.isFinite(p.onlineCount)
             ? Math.max(0, Math.floor(p.onlineCount))
@@ -935,7 +911,6 @@ export class GameClient {
           queueRanked: p.queueRanked ?? null,
           serverClockOffsetMs: p.serverNowMs - Date.now(),
           onlineCount: nextOnlineCount,
-          ...(clearReplaced ? { lastError: null } : {}),
         };
         this.emit();
         return;

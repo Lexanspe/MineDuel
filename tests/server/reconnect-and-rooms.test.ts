@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
 import {
   C2S_EVENTS,
   ERROR_CODES,
+  PROTOCOL_VERSION,
   RANKED_BOARD_CONFIG,
   S2C_EVENTS,
   type BoardDeltaPayload,
@@ -588,6 +590,114 @@ describe('Disconnect/Reconnect, dual Elo pools, and custom Bo3 rooms', () => {
       expect(afterKick.room.members[0]?.userId).toBe(host.user.userId);
       expect(server.managers.roomManager.getRoomCodeForUser(guest.user.userId)).toBeNull();
     } finally {
+      await host.close();
+      await guest.close();
+    }
+  });
+
+  it('guards private rooms across concurrent sockets without disrupting ready status or host connection', async () => {
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+    });
+    const host = await createTestClient(server.url, server.wsUrl, 'RoomDualHost');
+    const guest = await createTestClient(server.url, server.wsUrl, 'RoomDualGuest');
+    const guestSecondWs = new WebSocket(server.wsUrl);
+    const secondMessages: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const waitSecond = (
+      event: string,
+      predicate?: (payload: Record<string, unknown>) => boolean,
+      fromIndex = 0,
+    ): Promise<Record<string, unknown>> => {
+      for (let i = fromIndex; i < secondMessages.length; i++) {
+        const m = secondMessages[i]!;
+        if (m.event === event && (!predicate || predicate(m.payload))) {
+          return Promise.resolve(m.payload);
+        }
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 4000);
+        const onMsg = (raw: WebSocket.RawData) => {
+          const parsed = JSON.parse(raw.toString('utf8')) as { event: string; payload: Record<string, unknown> };
+          if (parsed.event === event && (!predicate || predicate(parsed.payload))) {
+            clearTimeout(timer);
+            guestSecondWs.off('message', onMsg);
+            resolve(parsed.payload);
+          }
+        };
+        guestSecondWs.on('message', onMsg);
+      });
+    };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        guestSecondWs.once('open', () => resolve());
+        guestSecondWs.once('error', reject);
+      });
+      guestSecondWs.on('message', (data) => {
+        secondMessages.push(JSON.parse(data.toString('utf8')) as { event: string; payload: Record<string, unknown> });
+      });
+
+      host.send(C2S_EVENTS.ROOM_CREATE, { mode: 'no_guess', bestOf: 1 });
+      const created = await host.waitFor<{ room: { roomCode: string } }>(S2C_EVENTS.ROOM_STATE);
+      const roomCode = created.room.roomCode;
+
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode });
+      await host.waitFor<{ room: { members: Array<{ userId: string }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2,
+      );
+      let hIdx = host.messages.length;
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await host.waitFor<{ room: { members: Array<{ userId: string; ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.find((m) => m.userId === guest.user.userId)?.ready === true,
+        4000,
+        hIdx,
+      );
+
+      // Second socket for the guest authenticates -> stays in lobby without resetting guest's ready status.
+      const authIdx = secondMessages.length;
+      guestSecondWs.send(
+        JSON.stringify({
+          event: C2S_EVENTS.AUTH_HELLO,
+          payload: { token: guest.token, protocolVersion: PROTOCOL_VERSION },
+        }),
+      );
+      const authOk = await waitSecond(S2C_EVENTS.AUTH_OK, undefined, authIdx);
+      expect(authOk.activeRoomCode).toBeNull();
+      const snap = server.managers.roomManager.getRoomSnapshot(roomCode);
+      expect(snap?.members.find((m) => m.userId === guest.user.userId)?.ready).toBe(true);
+      expect(snap?.members.find((m) => m.userId === guest.user.userId)?.connected).toBe(true);
+
+      // Attempting queue.join or room.create from second socket is rejected with ALREADY_IN_ROOM.
+      let sIdx = secondMessages.length;
+      guestSecondWs.send(
+        JSON.stringify({ event: C2S_EVENTS.QUEUE_JOIN, payload: { mode: 'no_guess', ranked: false } }),
+      );
+      const qErr = await waitSecond(S2C_EVENTS.ERROR, (p) => p.code === ERROR_CODES.ALREADY_IN_ROOM, sIdx);
+      expect(qErr.message).toBe('Leave your current room before joining matchmaking.');
+
+      sIdx = secondMessages.length;
+      guestSecondWs.send(
+        JSON.stringify({ event: C2S_EVENTS.ROOM_CREATE, payload: { mode: 'no_guess', bestOf: 1 } }),
+      );
+      const rErr = await waitSecond(S2C_EVENTS.ERROR, (p) => p.code === ERROR_CODES.ALREADY_IN_ROOM, sIdx);
+      expect(rErr.message).toBe("You're already in a private room on another device.");
+
+      // Closing the idle second socket does not disconnect or unready the guest in the room.
+      await new Promise<void>((resolve) => {
+        guestSecondWs.once('close', () => resolve());
+        guestSecondWs.close();
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      const snapAfter = server.managers.roomManager.getRoomSnapshot(roomCode);
+      expect(snapAfter?.members.find((m) => m.userId === guest.user.userId)?.connected).toBe(true);
+      expect(snapAfter?.members.find((m) => m.userId === guest.user.userId)?.ready).toBe(true);
+    } finally {
+      if (guestSecondWs.readyState === WebSocket.OPEN || guestSecondWs.readyState === WebSocket.CONNECTING) {
+        guestSecondWs.close();
+      }
       await host.close();
       await guest.close();
     }

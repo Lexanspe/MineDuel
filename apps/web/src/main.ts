@@ -560,7 +560,6 @@ const render = (): void => {
   const suppressOfflineToast =
     networkStatus.isOffline() &&
     snap.lastError !== null &&
-    snap.lastError.code !== 'SESSION_REPLACED' &&
     snap.lastError.code !== 'ROOM_KICKED';
   const visibleError = suppressOfflineToast ? null : snap.lastError;
   const errorKey = visibleError ? `${visibleError.code}:${visibleError.atMs}` : '';
@@ -571,10 +570,15 @@ const render = (): void => {
       errorExitTimer = null;
     }
     if (visibleError) {
-      const errText =
-        visibleError.code === 'ROOM_KICKED'
-          ? escapeHtml(visibleError.message)
-          : `<strong>${escapeHtml(visibleError.code)}:</strong> ${escapeHtml(visibleError.message)}`;
+      const friendlyCodes = new Set([
+        'ROOM_KICKED',
+        'ALREADY_IN_QUEUE',
+        'ALREADY_IN_MATCH',
+        'ALREADY_IN_ROOM',
+      ]);
+      const errText = friendlyCodes.has(visibleError.code)
+        ? escapeHtml(visibleError.message)
+        : `<strong>${escapeHtml(visibleError.code)}:</strong> ${escapeHtml(visibleError.message)}`;
       errorSlot.innerHTML = `
         <div class="toast-error">
           <span>${errText}</span>
