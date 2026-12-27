@@ -9456,12 +9456,12 @@ body.replay-inspect-open {
 
 .match-wipe-root.phase-exit .match-wipe-curtain {
   transition: transform 230ms cubic-bezier(0.65, 0, 0.35, 1) 0ms;
-  transform: translate3d(-102%, 0, 0);
+  transform: translate3d(102%, 0, 0);
 }
 
 .match-wipe-root.phase-exit .match-wipe-lead {
   transition: transform 230ms cubic-bezier(0.65, 0, 0.35, 1) 50ms;
-  transform: translate3d(-102%, 0, 0);
+  transform: translate3d(102%, 0, 0);
 }
 
 .match-wipe-root.is-reduced .match-wipe-lead {

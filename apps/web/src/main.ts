@@ -159,6 +159,7 @@ let initialReplayId: string | null =
   initialRoute.view === 'replay' ? initialRoute.replayId : null;
 let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | 'debug_lab' | null = null;
 let lastMatchId: string | null = null;
+let pendingMatchMountId: string | null = null;
 let lastSoloMountKey = '';
 let lastProfileRenderKey = '';
 let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'play';
@@ -795,7 +796,18 @@ const render = (): void => {
 
   // 4. Handle view transitions cleanly.
   const viewChanged = activeView !== lastRenderedView;
-  if (viewChanged) {
+  if (viewChanged && activeView !== 'match' && pendingMatchMountId !== null) {
+    pendingMatchMountId = null;
+    matchWipe.cancel();
+  }
+  const deferFreshMatchMount =
+    activeView === 'match' &&
+    Boolean(snap.match) &&
+    lastMatchId !== snap.match!.matchId &&
+    snap.match!.phase === 'COUNTDOWN' &&
+    snap.match!.roundNumber === 1;
+
+  if (viewChanged && !deferFreshMatchMount) {
     if (lastRenderedView === 'match') matchView.destroy();
     if (lastRenderedView === 'replay') replayView.destroy();
     if (lastRenderedView === 'lobby') lobbyView.destroy();
@@ -821,6 +833,38 @@ const render = (): void => {
   }
 
   if (activeView === 'match' && snap.match) {
+    if (deferFreshMatchMount) {
+      const targetMatchId = snap.match.matchId;
+      if (pendingMatchMountId === targetMatchId) {
+        return;
+      }
+      pendingMatchMountId = targetMatchId;
+      matchWipe.play({
+        animate: enableAnimations && !prefersReducedMotion(),
+        subtitle: snap.match.bestOf > 1 ? 'ROUND 1' : undefined,
+        onCovered: () => {
+          if (pendingMatchMountId !== targetMatchId) return;
+          pendingMatchMountId = null;
+          const latest = client.getSnapshot();
+          if (!latest.match || latest.match.matchId !== targetMatchId) return;
+          if (lastRenderedView === 'match') matchView.destroy();
+          if (lastRenderedView === 'replay') replayView.destroy();
+          if (lastRenderedView === 'lobby') lobbyView.destroy();
+          if (lastRenderedView === 'room') roomView.destroy();
+          if (lastRenderedView === 'profile') profileView.destroy();
+          if (lastRenderedView === 'solo') soloView.destroy();
+          if (lastRenderedView === 'settings') settingsView.destroy();
+          if (lastRenderedView === 'debug_lab') debugLabView.destroy();
+          lastRenderedView = 'match';
+          lastLobbyKey = '';
+          lastSoloMountKey = '';
+          lastMatchId = targetMatchId;
+          mainSlot.innerHTML = matchView.render(latest);
+          matchView.bind(mainSlot);
+        },
+      });
+      return;
+    }
     if (!viewChanged && lastMatchId === snap.match.matchId && mainSlot.querySelector('#match-board-canvas')) {
       matchView.syncMatchState(mainSlot, snap);
       return;

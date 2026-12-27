@@ -27,10 +27,7 @@ import {
 import { flashTextIfChanged, triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
 import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
-import {
-  WIPE_COVER_LEAD_MS,
-  type MatchWipeTransitionController,
-} from './matchWipeTransition';
+import type { MatchWipeTransitionController } from './matchWipeTransition';
 import {
   captureResultTransitionBefore,
   playResultTransition,
@@ -1851,25 +1848,6 @@ export class MatchViewController {
     const rem = isCountdown ? Math.max(0, m.playStartMs - serverNow) : 0;
     const countdownPulse = isCountdown ? Math.pow((rem % 1000) / 1000, 0.75) : 0;
     const roundKey = `${m.matchId}:${m.roundNumber}`;
-
-    if (
-      isCountdown &&
-      m.roundNumber === 1 &&
-      this.wipeTransition &&
-      this.wipedRoundKey !== roundKey &&
-      rem <= WIPE_COVER_LEAD_MS
-    ) {
-      this.wipedRoundKey = roundKey;
-      this.wipeTransition.play({
-        animate: shouldAnimateResultTransition(this.isAnimationsEnabled()),
-        subtitle: m.bestOf > 1 ? 'ROUND 1' : undefined,
-        onCovered: () => {
-          this.hiddenCountdownRoundKey = roundKey;
-          root.querySelector('#countdown-overlay')?.classList.add('is-hidden');
-          this.paintFrame(root);
-        },
-      });
-    }
 
     // Update live or final Canvas frame.
     const canvas = root.querySelector('#match-board-canvas') as HTMLCanvasElement | null;
