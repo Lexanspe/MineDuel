@@ -631,7 +631,7 @@ describe('SettingsViewController', () => {
     expect(splitHtml).toMatch(/data-board-color-preset="forest" aria-pressed="true"/);
   });
 
-  it('persists Progress Bar display mode and 90%/95% Danger Alert toggle under Gameplay (not Debug)', () => {
+  it('persists Progress Bar display mode and 50%/70% Alerts & Sudden Death toggle under Gameplay (not Debug)', () => {
     const store = new Map<string, string>();
     vi.stubGlobal('window', {
       localStorage: {
@@ -686,7 +686,8 @@ describe('SettingsViewController', () => {
     expect(gameplayHtml).toContain('data-settings-progress-display="opponent"');
     expect(gameplayHtml).toContain('data-settings-progress-display="self"');
     expect(gameplayHtml).toContain('id="btn-settings-danger-alert"');
-    expect(gameplayHtml).toContain('90% / 95% Danger Alert');
+    expect(gameplayHtml).toContain('50% / 70% Alerts &amp; Sudden Death');
+    expect(gameplayHtml).toContain('One-shot cues when trailing past 50% / 70%, plus Sudden Death tension when close above 70%.');
     expect(gameplayHtml).toMatch(/id="settings-progress-scope">Synced</);
     expect(gameplayHtml).toMatch(/id="settings-danger-alert-scope">Synced</);
     expect(debugHtml).not.toContain('btn-settings-danger-alert');

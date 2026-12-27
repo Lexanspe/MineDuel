@@ -263,43 +263,45 @@ function renderIntroCardHtml(m: ActiveMatchView, myId: string): string {
   `;
 }
 
-export type MatchDangerLevel = 'none' | 'danger90' | 'danger95' | 'both90';
+export type MatchDangerLevel = 'none' | 'sudden_death';
 
 export interface SuddenDeathMetrics {
   readonly leaderProgress: number;
-  /** Normalized progress in [0, 1] from 90% to 99%. */
+  /** Normalized progress in [0, 1] from 70% to 99%. */
   readonly intensity: number;
-  /** Smoothly scaled heartbeat BPM (~72 at 90%, ~95 at 95%, ~120 at 99%). */
+  /** Smoothly scaled pulse BPM (~82 at 70%, ~100 at 80%, ~118 at 90%, ~134 at 99%). */
   readonly bpm: number;
   /** Cycle period in milliseconds matching BPM. */
   readonly periodMs: number;
-  /** Gentle audio gain multiplier (climbs softly past 95%). */
+  /** Smooth audio gain multiplier tucked under SFX levels. */
   readonly audioGainScale: number;
-  /** Edge vignette peak opacity factor in [0.55, 1.0]. */
+  /** Adds the faint crisp upper tick layer once leaderProgress >= 90%. */
+  readonly highTensionTick: boolean;
+  /** Edge vignette peak opacity factor in [0.46, 1.0]. */
   readonly vignetteMaxOpacity: number;
   /** Bottom alarm line height in px [2.0, 3.5]. */
   readonly lineHeightPx: number;
-  /** Pill ring alpha [0.18, 0.46]. */
+  /** Pill ring alpha [0.16, 0.48]. */
   readonly pillRingAlpha: number;
 }
 
 export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMetrics {
-  const p = Math.max(90, Math.min(99, leaderProgress));
-  const intensity = Number(((p - 90) / 9).toFixed(4));
-  const bpm = Math.round(72 + (p - 90) * 4.6 + Math.pow(Math.max(0, p - 95) / 4, 1.2) * 6.6);
+  const p = Math.max(70, Math.min(99, leaderProgress));
+  const intensity = Number(((p - 70) / 29).toFixed(4));
+  const bpm = Math.round(82 + intensity * 52);
   const periodMs = Math.round(60000 / bpm);
-  const audioGainScale = Number(
-    (0.78 + intensity * 0.22 + Math.max(0, (p - 95) / 4) * 0.28).toFixed(3),
-  );
-  const vignetteMaxOpacity = Number((0.55 + intensity * 0.45).toFixed(3));
+  const audioGainScale = Number((0.76 + intensity * 0.42).toFixed(3));
+  const highTensionTick = p >= 90;
+  const vignetteMaxOpacity = Number((0.46 + intensity * 0.54).toFixed(3));
   const lineHeightPx = Number((2 + intensity * 1.5).toFixed(2));
-  const pillRingAlpha = Number((0.18 + intensity * 0.28).toFixed(3));
+  const pillRingAlpha = Number((0.16 + intensity * 0.32).toFixed(3));
   return {
     leaderProgress: p,
     intensity,
     bpm,
     periodMs,
     audioGainScale,
+    highTensionTick,
     vignetteMaxOpacity,
     lineHeightPx,
     pillRingAlpha,
@@ -350,6 +352,7 @@ export function evaluateMatchProgressState(params: {
   readonly isLive: boolean;
   readonly dangerAlertEnabled: boolean;
   readonly opponentEliminated?: boolean;
+  readonly suddenDeathLatched?: boolean;
 }): MatchProgressEvaluation {
   const leader: 'self' | 'opponent' | 'none' =
     params.myProgress > params.opponentProgress
@@ -361,19 +364,18 @@ export function evaluateMatchProgressState(params: {
   let dangerLevel: MatchDangerLevel = 'none';
   let suddenDeath: SuddenDeathMetrics | null = null;
   if (params.isLive && params.dangerAlertEnabled && !params.opponentEliminated) {
-    if (params.myProgress >= 90 && params.opponentProgress >= 90) {
-      dangerLevel = 'both90';
-      suddenDeath = computeSuddenDeathMetrics(Math.max(params.myProgress, params.opponentProgress));
-    } else if (params.myProgress < 90 && params.opponentProgress >= 90) {
-      dangerLevel = params.opponentProgress >= 95 ? 'danger95' : 'danger90';
+    const leaderProgress = Math.max(params.myProgress, params.opponentProgress);
+    const gap = Math.abs(params.myProgress - params.opponentProgress);
+    if (Boolean(params.suddenDeathLatched) || (leaderProgress > 70 && gap <= 10)) {
+      dangerLevel = 'sudden_death';
+      suddenDeath = computeSuddenDeathMetrics(leaderProgress);
     }
   }
 
   return {
     leader,
     selfLeaderHighlight: leader === 'self',
-    oppLeaderHighlight:
-      leader === 'opponent' && dangerLevel !== 'danger90' && dangerLevel !== 'danger95',
+    oppLeaderHighlight: leader === 'opponent',
     selfTrailing: leader === 'opponent',
     oppTrailing: leader === 'self',
     dangerLevel,
@@ -383,41 +385,89 @@ export function evaluateMatchProgressState(params: {
 
 export interface DangerAlertAudioState {
   roundKey: string | null;
-  played90Alert: boolean;
-  played95Alert: boolean;
-  playedBoth90Alert: boolean;
+  played50Alert: boolean;
+  played70Alert: boolean;
+  playedSuddenDeathEntry: boolean;
+  suddenDeathLatched: boolean;
 }
 
-export function resolveDangerAlertSound(
+export interface RoundAlertStepResult {
+  readonly evaluation: MatchProgressEvaluation;
+  readonly audioCue: 'warn50' | 'warn70' | 'suddenDeathEntry' | null;
+  readonly pillPulse: 'warn50' | 'warn70' | null;
+}
+
+export function resolveRoundAlertStep(
   state: DangerAlertAudioState,
   roundKey: string,
-  dangerLevel: MatchDangerLevel,
-): 'danger90' | 'danger95' | 'both90Drop' | null {
+  params: {
+    readonly myProgress: number;
+    readonly opponentProgress: number;
+    readonly isLive: boolean;
+    readonly dangerAlertEnabled: boolean;
+    readonly opponentEliminated?: boolean;
+  },
+): RoundAlertStepResult {
   if (state.roundKey !== roundKey) {
     state.roundKey = roundKey;
-    state.played90Alert = false;
-    state.played95Alert = false;
-    state.playedBoth90Alert = false;
+    state.played50Alert = false;
+    state.played70Alert = false;
+    state.playedSuddenDeathEntry = false;
+    state.suddenDeathLatched = false;
   }
-  if (dangerLevel === 'both90') {
-    if (state.playedBoth90Alert) return null;
-    state.playedBoth90Alert = true;
-    state.played90Alert = true;
-    state.played95Alert = true;
-    return 'both90Drop';
+
+  const canTrigger =
+    params.isLive && params.dangerAlertEnabled && !params.opponentEliminated;
+  const leaderProgress = Math.max(params.myProgress, params.opponentProgress);
+  const gap = Math.abs(params.myProgress - params.opponentProgress);
+
+  if (canTrigger && leaderProgress > 70 && gap <= 10) {
+    state.suddenDeathLatched = true;
   }
-  if (dangerLevel === 'danger95') {
-    if (state.played95Alert) return null;
-    state.played90Alert = true;
-    state.played95Alert = true;
-    return 'danger95';
+
+  const evaluation = evaluateMatchProgressState({
+    ...params,
+    suddenDeathLatched: state.suddenDeathLatched,
+  });
+
+  if (!canTrigger) {
+    return { evaluation, audioCue: null, pillPulse: null };
   }
-  if (dangerLevel === 'danger90') {
-    if (state.played90Alert) return null;
-    state.played90Alert = true;
-    return 'danger90';
+
+  let audioCue: 'warn50' | 'warn70' | 'suddenDeathEntry' | null = null;
+  let pillPulse: 'warn50' | 'warn70' | null = null;
+  const trailing = params.myProgress < params.opponentProgress;
+
+  if (evaluation.dangerLevel === 'sudden_death') {
+    if (!state.playedSuddenDeathEntry) {
+      state.playedSuddenDeathEntry = true;
+      if (params.opponentProgress >= 70) {
+        state.played50Alert = true;
+        state.played70Alert = true;
+      } else if (params.opponentProgress >= 50) {
+        state.played50Alert = true;
+      }
+      audioCue = 'suddenDeathEntry';
+    }
+    return { evaluation, audioCue, pillPulse };
   }
-  return null;
+
+  if (trailing && params.opponentProgress >= 70) {
+    if (!state.played70Alert) {
+      state.played50Alert = true;
+      state.played70Alert = true;
+      audioCue = 'warn70';
+      pillPulse = 'warn70';
+    }
+  } else if (trailing && params.opponentProgress >= 50) {
+    if (!state.played50Alert) {
+      state.played50Alert = true;
+      audioCue = 'warn50';
+      pillPulse = 'warn50';
+    }
+  }
+
+  return { evaluation, audioCue, pillPulse };
 }
 
 function resolveSelfDotTone(
@@ -481,12 +531,16 @@ export class MatchViewController {
   private winSoundRoundKey: string | null = null;
   private readonly dangerAudioState: DangerAlertAudioState = {
     roundKey: null,
-    played90Alert: false,
-    played95Alert: false,
-    playedBoth90Alert: false,
+    played50Alert: false,
+    played70Alert: false,
+    playedSuddenDeathEntry: false,
+    suddenDeathLatched: false,
   };
-  private readonly heartbeat = new HeartbeatAudioController((gainScale) => {
-    this.sound?.play('heartbeat', { force: true, gainScale });
+  private readonly heartbeat = new HeartbeatAudioController((gainScale, highTensionTick) => {
+    this.sound?.play('suddenDeathPulse', { force: true, gainScale });
+    if (highTensionTick) {
+      this.sound?.play('suddenDeathTick', { force: true, gainScale });
+    }
   });
 
   constructor(
@@ -743,6 +797,11 @@ export class MatchViewController {
     this.prevAudioMistakes = 0;
     this.prevAudioStatus = null;
     this.winSoundRoundKey = null;
+    this.dangerAudioState.roundKey = null;
+    this.dangerAudioState.played50Alert = false;
+    this.dangerAudioState.played70Alert = false;
+    this.dangerAudioState.playedSuddenDeathEntry = false;
+    this.dangerAudioState.suddenDeathLatched = false;
   }
 
   private ensureRenderer(canvas: HTMLCanvasElement): void {
@@ -1217,6 +1276,11 @@ export class MatchViewController {
       this.resultStatsOpen = false;
       this.endgameMinesRevealedRoundKey = null;
       this.heartbeat.stop();
+      this.dangerAudioState.roundKey = roundKey;
+      this.dangerAudioState.played50Alert = false;
+      this.dangerAudioState.played70Alert = false;
+      this.dangerAudioState.playedSuddenDeathEntry = false;
+      this.dangerAudioState.suddenDeathLatched = false;
       this.prevRoundNumber = m.roundNumber;
     }
 
@@ -1564,28 +1628,25 @@ export class MatchViewController {
     const showSelfPill = displayMode === 'both' || displayMode === 'self';
     const showOppPill = displayMode === 'both' || displayMode === 'opponent';
     const isRoundLive = m.phase === 'ACTIVE' && m.lastRoundEnded === null && m.matchEnded === null;
+    const renderRoundKey = `${m.matchId}:${m.roundNumber}`;
     const evalState = evaluateMatchProgressState({
       myProgress: panelPair.self.percentCleared,
       opponentProgress: panelPair.opponent.percentCleared,
       isLive: isRoundLive,
       dangerAlertEnabled: this.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED,
       opponentEliminated: oppLost,
+      suddenDeathLatched:
+        this.dangerAudioState.roundKey === renderRoundKey && this.dangerAudioState.suddenDeathLatched,
     });
-    const isBoth90 = evalState.dangerLevel === 'both90';
-    const dangerCls = isBoth90
-      ? ' is-both-90'
-      : evalState.dangerLevel === 'danger95'
-        ? ' is-danger-95'
-        : evalState.dangerLevel === 'danger90'
-          ? ' is-danger-90'
-          : '';
+    const isSuddenDeath = evalState.dangerLevel === 'sudden_death';
+    const sdCls = isSuddenDeath ? ' is-sudden-death' : '';
     const sdStyle = formatSuddenDeathStyle(evalState.suddenDeath);
     const sdAttr = sdStyle ? ` style="${sdStyle}"` : '';
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
 
     return `
-      <div class="match-danger-vignette${dangerCls}" id="match-danger-vignette"${sdAttr} aria-hidden="true"></div>
-      <div class="clean-play-header is-match-header${dangerCls}" id="match-clean-header"${sdAttr}>
+      <div class="match-danger-vignette${sdCls}" id="match-danger-vignette"${sdAttr} aria-hidden="true"></div>
+      <div class="clean-play-header is-match-header${sdCls}" id="match-clean-header"${sdAttr}>
         <div class="clean-header-left">
           ${
             showForfeit
@@ -1601,13 +1662,13 @@ export class MatchViewController {
             <span class="clean-score-pill mono" id="match-clean-score" aria-label="Series score">${myScore}:${oppScore}</span>
           </div>
           <div class="clean-progress-pills" id="match-clean-progress-pills">
-            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}${evalState.selfTrailing ? ' is-trailing' : ''}${isBoth90 ? ' is-sudden-death' : ''}" id="match-clean-self-pill"${sdAttr} data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
+            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}${evalState.selfTrailing ? ' is-trailing' : ''}${sdCls}" id="match-clean-self-pill"${sdAttr} data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
               <span class="clean-opp-dot is-self tone-${selfTone}" id="match-clean-self-dot" aria-hidden="true"></span>
               <span class="clean-opp-name">You</span>
               <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill is-self${selfLost ? ' lost' : ''}" id="match-clean-self-fill" style="width:${panelPair.self.percentCleared}%"></span></span>
               <span class="clean-opp-pct mono" id="match-clean-self-pct">${panelPair.self.percentCleared.toFixed(0)}%</span>
             </button>
-            <button type="button" class="clean-progress-pill clean-opp-btn is-opponent${evalState.oppLeaderHighlight ? ' is-leader' : ''}${evalState.oppTrailing ? ' is-trailing' : ''}${isBoth90 ? ' is-sudden-death' : dangerCls}" id="btn-match-clean-details"${sdAttr} data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showOppPill ? '' : ' hidden'}>
+            <button type="button" class="clean-progress-pill clean-opp-btn is-opponent${evalState.oppLeaderHighlight ? ' is-leader' : ''}${evalState.oppTrailing ? ' is-trailing' : ''}${sdCls}" id="btn-match-clean-details"${sdAttr} data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showOppPill ? '' : ' hidden'}>
               <span class="clean-opp-dot tone-${oppBadge.tone}" id="match-clean-opp-dot" aria-hidden="true"></span>
               <span class="clean-opp-name">${escapeHtml(oppName)}</span>
               <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill${oppLost ? ' lost' : ''}" id="match-clean-opp-fill" style="width:${panelPair.opponent.percentCleared}%"></span></span>
@@ -1873,59 +1934,69 @@ export class MatchViewController {
     if (oppPillEl) oppPillEl.hidden = !showOppPill;
 
     const isRoundLive = m.phase === 'ACTIVE' && m.lastRoundEnded === null && m.matchEnded === null;
-    const evalState = evaluateMatchProgressState({
+    const roundKey = `${m.matchId}:${m.roundNumber}`;
+    const evalParams = {
       myProgress: self.percentCleared,
       opponentProgress: opp.percentCleared,
       isLive: isRoundLive,
       dangerAlertEnabled: this.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED,
       opponentEliminated: oppLost,
-    });
-
-    const isDanger90 = evalState.dangerLevel === 'danger90';
-    const isDanger95 = evalState.dangerLevel === 'danger95';
-    const isBoth90 = evalState.dangerLevel === 'both90';
+    };
+    const step = triggerAudio
+      ? resolveRoundAlertStep(this.dangerAudioState, roundKey, evalParams)
+      : {
+          evaluation: evaluateMatchProgressState({
+            ...evalParams,
+            suddenDeathLatched:
+              this.dangerAudioState.roundKey === roundKey && this.dangerAudioState.suddenDeathLatched,
+          }),
+          audioCue: null,
+          pillPulse: null,
+        };
+    const evalState = step.evaluation;
+    const isSuddenDeath = evalState.dangerLevel === 'sudden_death';
 
     if (selfPillEl) {
       selfPillEl.classList.toggle('is-leader', evalState.selfLeaderHighlight);
       selfPillEl.classList.toggle('is-trailing', evalState.selfTrailing);
-      selfPillEl.classList.toggle('is-sudden-death', isBoth90);
+      selfPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(selfPillEl, evalState.suddenDeath);
     }
     if (oppPillEl) {
       oppPillEl.classList.toggle('is-leader', evalState.oppLeaderHighlight);
       oppPillEl.classList.toggle('is-trailing', evalState.oppTrailing);
-      oppPillEl.classList.toggle('is-danger-90', isDanger90);
-      oppPillEl.classList.toggle('is-danger-95', isDanger95);
-      oppPillEl.classList.toggle('is-sudden-death', isBoth90);
+      oppPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(oppPillEl, evalState.suddenDeath);
     }
     const headerEl = root.querySelector('#match-clean-header');
     if (headerEl) {
-      headerEl.classList.toggle('is-danger-90', isDanger90);
-      headerEl.classList.toggle('is-danger-95', isDanger95);
-      headerEl.classList.toggle('is-both-90', isBoth90);
+      headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
     }
     const vignetteEl = root.querySelector('#match-danger-vignette');
     if (vignetteEl) {
-      vignetteEl.classList.toggle('is-danger-90', isDanger90);
-      vignetteEl.classList.toggle('is-danger-95', isDanger95);
-      vignetteEl.classList.toggle('is-both-90', isBoth90);
+      vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
     }
 
     if (triggerAudio) {
-      const roundKey = `${m.matchId}:${m.roundNumber}`;
-      const cue = resolveDangerAlertSound(this.dangerAudioState, roundKey, evalState.dangerLevel);
-      if (cue) {
-        this.sound?.play(cue, { force: true });
+      if (step.pillPulse && oppPillEl) {
+        triggerAnimClass(
+          oppPillEl,
+          step.pillPulse === 'warn70' ? 'pill-warn-70' : 'pill-warn-50',
+          this.isAnimationsEnabled(),
+        );
+      }
+      if (step.audioCue) {
+        this.sound?.play(step.audioCue, { force: true });
       }
       this.heartbeat.update(
-        isBoth90 && evalState.suddenDeath !== null,
-        evalState.suddenDeath?.periodMs ?? 833,
-        evalState.suddenDeath?.audioGainScale ?? 0.78,
+        isSuddenDeath && evalState.suddenDeath !== null,
+        evalState.suddenDeath?.periodMs ?? 732,
+        evalState.suddenDeath?.audioGainScale ?? 0.76,
+        evalState.suddenDeath?.highTensionTick ?? false,
       );
-    } else if (!isBoth90) {
+    } else if (!isSuddenDeath) {
       this.heartbeat.stop();
     }
   }
@@ -1995,9 +2066,10 @@ export class MatchViewController {
     if (this.dangerAudioState.roundKey !== bindRoundKey) {
       this.heartbeat.stop();
       this.dangerAudioState.roundKey = bindRoundKey;
-      this.dangerAudioState.played90Alert = false;
-      this.dangerAudioState.played95Alert = false;
-      this.dangerAudioState.playedBoth90Alert = false;
+      this.dangerAudioState.played50Alert = false;
+      this.dangerAudioState.played70Alert = false;
+      this.dangerAudioState.playedSuddenDeathEntry = false;
+      this.dangerAudioState.suddenDeathLatched = false;
     }
     this.resetAudioBaseline(m);
 

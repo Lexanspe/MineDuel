@@ -2,10 +2,10 @@ import { buildBoardFromMines, type MineBoard } from '@minesweeper/core';
 import type { GameMode, PlayerRoundStatus, PublicCellState } from '@minesweeper/protocol';
 
 export type DebugScenarioId =
-  | 'danger_90_95'
-  | 'direct_jump_85_97'
-  | 'lead_swap_ping_pong'
-  | 'tie_standoff'
+  | 'warn_50_70'
+  | 'direct_jump_45_74'
+  | 'sudden_death_trigger'
+  | 'sudden_death_latch'
   | 'comeback_late_mine'
   | 'close_finish_cut';
 
@@ -53,6 +53,7 @@ export interface DebugScenarioFrame {
   readonly offsetMs: number;
   readonly durationMs: number;
   readonly isLive: boolean;
+  readonly suddenDeathLatched: boolean;
   readonly winner: 'A' | 'B' | 'draw' | null;
   readonly note: string;
   readonly playerA: DebugPovFrame;
@@ -124,91 +125,85 @@ function makeScenario(cfg: {
 
 export const DEBUG_SCENARIOS: readonly DebugScenarioDefinition[] = Object.freeze([
   makeScenario({
-    id: 'danger_90_95',
-    title: '90% / 95% Danger Alert',
-    summary: 'Player A climbs steadily from 85% across 90% -> 95% -> 100% while Player B trails around 50–60%.',
+    id: 'warn_50_70',
+    title: '50% / 70% Warning Cues',
+    summary: 'Player A climbs 42% -> 50% -> 70% -> 85% while Player B trails at 30%–45% (gap stays > 10%, so no Sudden Death).',
     mode: 'no_guess',
     steps: [
-      { atMs: 0, aRevealed: 85, bRevealed: 50, note: 'Player A leads 85% vs 50% — theme leader wrap on A.' },
-      { atMs: 800, aRevealed: 87, bRevealed: 52, note: 'Player A advances to 87% (still below 90%).' },
-      { atMs: 1600, aRevealed: 89, bRevealed: 54, note: 'Player A at 89% — one safe cell from warning.' },
-      { atMs: 2400, aRevealed: 90, bRevealed: 55, note: 'Player A hits 90% — gentle red vignette & 90% cue on B.' },
-      { atMs: 3600, aRevealed: 92, bRevealed: 57, note: '90%–94% breathing vignette active on Player B POV.' },
-      { atMs: 4600, aRevealed: 94, bRevealed: 58, note: 'Player A at 94% — about to escalate.' },
-      { atMs: 5600, aRevealed: 95, bRevealed: 59, note: 'Player A hits 95% — heartbeat vignette & 95% cue on B.' },
-      { atMs: 7000, aRevealed: 97, bRevealed: 60, note: '95%+ intensified cadence active on Player B POV.' },
-      { atMs: 8200, aRevealed: 99, bRevealed: 60, note: 'Player A one cell from clearing.' },
-      { atMs: 9400, aRevealed: 100, bRevealed: 60, aWon: true, note: 'Player A clears 100% — alarm clears into endgame.' },
+      { atMs: 0, aRevealed: 42, bRevealed: 30, note: 'Player A leads 42% vs 30% — theme leader wrap on A.' },
+      { atMs: 1200, aRevealed: 50, bRevealed: 34, note: 'Player A hits 50% — one-shot warn50 cue & brief pill pulse on B.' },
+      { atMs: 2800, aRevealed: 62, bRevealed: 37, note: 'Gap stays > 10% — no lingering vignette on Player B.' },
+      { atMs: 4200, aRevealed: 70, bRevealed: 40, note: 'Player A hits 70% — heavier one-shot warn70 cue & pill pulse on B.' },
+      { atMs: 5800, aRevealed: 85, bRevealed: 45, note: 'Player A surges to 85% while gap stays > 10% (no Sudden Death).' },
+      { atMs: 7400, aRevealed: 100, bRevealed: 45, aWon: true, note: 'Player A clears 100% — endgame transition.' },
     ],
   }),
   makeScenario({
-    id: 'direct_jump_85_97',
-    title: 'Direct Jump (85% -> 97%)',
-    summary: 'Player A reveals a 12-cell wave jumping straight from 85% to 97%. Only the 95% audio cue should fire.',
+    id: 'direct_jump_45_74',
+    title: 'Direct Jump (45% -> 74%)',
+    summary: 'Player A jumps straight from 45% to 74% while Player B is at 35%. Only the 70% cue should fire.',
     mode: 'no_guess',
     steps: [
-      { atMs: 0, aRevealed: 85, bRevealed: 62, note: 'Player A at 85%, Player B trails at 62%.' },
-      { atMs: 1400, aRevealed: 97, bRevealed: 64, note: 'Direct jump 85% -> 97% — only 95% cue plays on B (never 90%).' },
-      { atMs: 3200, aRevealed: 98, bRevealed: 68, note: '95%+ heartbeat alert holds on Player B.' },
-      { atMs: 4400, aRevealed: 99, bRevealed: 72, note: 'Player A at 99%.' },
-      { atMs: 5600, aRevealed: 100, bRevealed: 75, aWon: true, note: 'Player A finishes 100% — alerts clear.' },
+      { atMs: 0, aRevealed: 45, bRevealed: 35, note: 'Player A at 45%, Player B trails at 35%.' },
+      { atMs: 1400, aRevealed: 74, bRevealed: 35, note: 'Direct jump 45% -> 74% — only warn70 plays on B (warn50 skipped).' },
+      { atMs: 3200, aRevealed: 82, bRevealed: 42, note: 'Gap remains > 10% — no Sudden Death, no duplicate warning.' },
+      { atMs: 4800, aRevealed: 100, bRevealed: 52, aWon: true, note: 'Player A finishes 100% — clean endgame.' },
     ],
   }),
   makeScenario({
-    id: 'lead_swap_ping_pong',
-    title: 'Relentless Lead Swap (90%+ Ping-Pong)',
-    summary: '7 rapid lead swaps in Both 90+ Sudden Death. Heartbeat & vignette scale smoothly from leaderProgress with zero spam.',
+    id: 'sudden_death_trigger',
+    title: 'Sudden Death Trigger (70%+, <=10% Gap)',
+    summary: 'Crosses 70% within a 10% gap (73/66), then trades leads smoothly up to 100% with the 90%+ high-tension tick.',
     mode: 'no_guess',
     steps: [
-      { atMs: 0, aRevealed: 88, bRevealed: 88, note: 'Tied 88% vs 88% — normal neutral state.' },
-      { atMs: 1000, aRevealed: 91, bRevealed: 89, note: 'Swap 1: A leads 91% / B 89% — behind-danger 90% cue on B.' },
-      { atMs: 2200, aRevealed: 91, bRevealed: 92, note: 'Swap 2: Both 90+ (91/92) — single both90Drop & heartbeat starts.' },
-      { atMs: 3400, aRevealed: 94, bRevealed: 92, note: 'Swap 3: A leads 94% / B 92% — leader wrap swaps, heartbeat climbs smoothly.' },
-      { atMs: 4600, aRevealed: 94, bRevealed: 96, note: 'Swap 4: B leads 96% / A 94% — smooth curve past 95% (no spike!).' },
-      { atMs: 5800, aRevealed: 97, bRevealed: 96, note: 'Swap 5: A leads 97% / B 96% — tempo accelerates silently.' },
-      { atMs: 7000, aRevealed: 97, bRevealed: 99, note: 'Swap 6: B leads 99% / A 97% — peak ~120 BPM tension.' },
-      { atMs: 8200, aRevealed: 100, bRevealed: 99, aWon: true, note: 'Swap 7: A steals 100% — heartbeat stops cleanly into endgame.' },
+      { atMs: 0, aRevealed: 66, bRevealed: 60, note: 'Close race below 70% (66% vs 60%) — normal theme chrome.' },
+      { atMs: 1100, aRevealed: 73, bRevealed: 66, note: 'Crosses 70% within 7% gap (73/66) — Sudden Death entry hit & pulse start.' },
+      { atMs: 2400, aRevealed: 75, bRevealed: 72, note: '75% vs 72% — smooth driving tension active on both POVs.' },
+      { atMs: 3600, aRevealed: 76, bRevealed: 79, note: 'Lead swap: B leads 79% / A 76% — leader wrap swaps, SD continues.' },
+      { atMs: 4800, aRevealed: 84, bRevealed: 81, note: 'Lead swap: A leads 84% / B 81% — tempo & glow climb smoothly.' },
+      { atMs: 6000, aRevealed: 89, bRevealed: 92, note: 'Crosses 90% (89/92) — faint crisp upper tick layer joins.' },
+      { atMs: 7200, aRevealed: 95, bRevealed: 94, note: '95% vs 94% — high-tempo Sudden Death climax.' },
+      { atMs: 8400, aRevealed: 100, bRevealed: 96, aWon: true, note: 'A clears 100% — Sudden Death stops cleanly into endgame.' },
     ],
   }),
   makeScenario({
-    id: 'tie_standoff',
-    title: '90% / 95% Tie Standoff',
-    summary: 'Both players reach 90% and 95% tied. Neither pill shows a leader wrap while Both 90+ Sudden Death scales smoothly.',
+    id: 'sudden_death_latch',
+    title: 'Sudden Death Latch (Gap Widens to 30%)',
+    summary: 'Latches Sudden Death at 73% vs 68% (5% gap), then A surges to 98% while B stalls at 68% (30% gap) — SD stays latched ON.',
     mode: 'no_guess',
     steps: [
-      { atMs: 0, aRevealed: 86, bRevealed: 86, note: 'Tied 86% vs 86% — normal state.' },
-      { atMs: 1200, aRevealed: 90, bRevealed: 90, note: 'Tied 90% vs 90% — Both 90+ enters (~72 BPM), NO leader wrap.' },
-      { atMs: 3400, aRevealed: 95, bRevealed: 95, note: 'Tied 95% vs 95% — smooth climb to ~95 BPM, still NO leader wrap.' },
-      { atMs: 5800, aRevealed: 97, bRevealed: 95, note: 'Tie broken! A takes leader wrap at 97% (continuous tension).' },
-      { atMs: 7400, aRevealed: 100, bRevealed: 96, aWon: true, note: 'Player A clears 100% — heartbeat stops cleanly.' },
+      { atMs: 0, aRevealed: 68, bRevealed: 64, note: 'Close below 70% (68% vs 64%) — Sudden Death not yet latched.' },
+      { atMs: 1200, aRevealed: 73, bRevealed: 68, note: '73% vs 68% (5% gap) — Sudden Death latches ON for the round.' },
+      { atMs: 2800, aRevealed: 82, bRevealed: 68, note: 'Gap widens to 14% — Sudden Death remains latched ON.' },
+      { atMs: 4400, aRevealed: 90, bRevealed: 68, note: 'A hits 90% (22% gap) — latched SD adds high-tension tick layer.' },
+      { atMs: 6000, aRevealed: 98, bRevealed: 68, note: 'A surges to 98% (30% gap) — Sudden Death stays latched at peak tempo.' },
+      { atMs: 7600, aRevealed: 100, bRevealed: 68, aWon: true, note: 'A clears 100% — latch clears only on round end.' },
     ],
   }),
   makeScenario({
     id: 'comeback_late_mine',
-    title: '97% Comeback / Late Mine',
-    summary: 'Classic mode: A stalls with a mine hit at 97% while B surges from 70% to overtake and win 100%.',
+    title: '70%+ Comeback / Late Mine',
+    summary: 'Classic mode: Sudden Death activates at 78% vs 69%, A hits a penalty mine and stalls, and B overtakes to 100%.',
     mode: 'classic',
     steps: [
-      { atMs: 0, aRevealed: 88, bRevealed: 68, note: 'A leads 88% vs 68% in Classic mode.' },
-      { atMs: 1200, aRevealed: 92, bRevealed: 70, note: 'A reaches 92% — 90% warning starts on B.' },
-      { atMs: 2500, aRevealed: 97, bRevealed: 72, note: 'A reaches 97% — 95% heartbeat active on B.' },
-      { atMs: 4000, aRevealed: 97, bRevealed: 74, aHitMine: true, note: 'A hits a mine (+5s penalty) — explosion scoped to A only.' },
-      { atMs: 5300, aRevealed: 97, bRevealed: 86, aHitMine: true, note: 'B surges to 86% while A recovers.' },
-      { atMs: 6500, aRevealed: 97, bRevealed: 97, aHitMine: true, note: 'B ties A at 97% — Both 90+ Sudden Death active (no leader wrap).' },
-      { atMs: 7600, aRevealed: 97, bRevealed: 99, aHitMine: true, note: 'B overtakes 99% — Both 90+ peak tempo, leader wrap on B.' },
-      { atMs: 8800, aRevealed: 97, bRevealed: 100, aHitMine: true, bWon: true, note: 'B completes comeback at 100%!' },
+      { atMs: 0, aRevealed: 68, bRevealed: 62, note: 'Classic mode: A leads 68% vs 62%.' },
+      { atMs: 1200, aRevealed: 78, bRevealed: 69, note: '78% vs 69% (9% gap) — Sudden Death latches ON.' },
+      { atMs: 2800, aRevealed: 78, bRevealed: 69, aHitMine: true, note: 'A hits a mine (+5s penalty) — explosion scoped to A, SD stays ON.' },
+      { atMs: 4200, aRevealed: 78, bRevealed: 76, aHitMine: true, note: 'B closes the gap to 76% while A recovers.' },
+      { atMs: 5600, aRevealed: 78, bRevealed: 91, aHitMine: true, note: 'B overtakes to 91% — upper tick layer enters on both POVs.' },
+      { atMs: 7000, aRevealed: 78, bRevealed: 100, aHitMine: true, bWon: true, note: 'B completes comeback at 100% — Sudden Death clears.' },
     ],
   }),
   makeScenario({
     id: 'close_finish_cut',
     title: 'Close Finish (Endgame Cut)',
-    summary: 'Both players fight past 95% until A abruptly ends the round, fading alerts straight into win/loss FX.',
+    summary: 'Sudden Death active past 90% until A ends the round, cutting cleanly into scoped win/loss endgame FX.',
     mode: 'no_guess',
     steps: [
-      { atMs: 0, aRevealed: 92, bRevealed: 90, note: 'Both 90+: A 92% / B 90% — heartbeat loop starts (~81 BPM).' },
-      { atMs: 1300, aRevealed: 96, bRevealed: 95, note: 'Climbing smoothly: A 96% / B 95% (~101 BPM).' },
-      { atMs: 2800, aRevealed: 98, bRevealed: 97, note: 'Peak tension: A 98% / B 97% (~113 BPM).' },
-      { atMs: 4300, aRevealed: 100, bRevealed: 98, aWon: true, note: 'Abrupt finish! Heartbeat, vignette & alarm clear into endgame FX.' },
+      { atMs: 0, aRevealed: 92, bRevealed: 90, note: 'Sudden Death active at 92% vs 90% with upper tick layer.' },
+      { atMs: 1300, aRevealed: 96, bRevealed: 95, note: 'Climbing smoothly: A 96% / B 95%.' },
+      { atMs: 2800, aRevealed: 98, bRevealed: 97, note: 'Peak Sudden Death tension: A 98% / B 97%.' },
+      { atMs: 4300, aRevealed: 100, bRevealed: 98, aWon: true, note: 'Abrupt finish! Pulse, tick, vignette & alarm clear into endgame FX.' },
     ],
   }),
 ]);
@@ -291,9 +286,18 @@ export function sampleDebugScenarioFrame(
 ): DebugScenarioFrame {
   const clamped = Math.max(0, Math.min(scenario.durationMs, offsetMs));
   let activeStep = scenario.steps[0]!;
+  let suddenDeathLatched = false;
   for (const step of scenario.steps) {
     if (clamped >= step.atMs) {
       activeStep = step;
+      const stepLive = step.atMs < scenario.finishAtMs && !step.aWon && !step.bWon;
+      if (stepLive) {
+        const aPct = (step.aRevealed / Math.max(1, scenario.board.totalSafeCells)) * 100;
+        const bPct = (step.bRevealed / Math.max(1, scenario.board.totalSafeCells)) * 100;
+        if (Math.max(aPct, bPct) > 70 && Math.abs(aPct - bPct) <= 10) {
+          suddenDeathLatched = true;
+        }
+      }
     } else {
       break;
     }
@@ -314,6 +318,7 @@ export function sampleDebugScenarioFrame(
     offsetMs: clamped,
     durationMs: scenario.durationMs,
     isLive,
+    suddenDeathLatched: isLive && suddenDeathLatched,
     winner,
     note: activeStep.note,
     playerA: buildPovFrame(

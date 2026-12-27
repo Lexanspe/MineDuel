@@ -331,21 +331,29 @@ describe('SoloGameSession sound event classification', () => {
     expect(hitNg.fatalMineHit).toBe(true);
   });
 
-  it('plays soft-attack low-frequency danger90 and danger95 tension cues across presets and respects mute/volume', () => {
+  it('plays soft-attack warn50 and heavier warn70 one-shot cues across presets and respects mute/volume', () => {
     const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
     for (const id of presetIds) {
       const preset = SOUND_PRESETS[id];
-      for (const key of ['danger90', 'danger95'] as const) {
+      for (const key of ['warn50', 'warn70'] as const) {
         const recipe = preset.events[key];
         expect(recipe.voices.length).toBeGreaterThanOrEqual(2);
         for (const v of recipe.voices) {
           expect(v.type).toBe('tone');
-          expect(v.attackMs).toBeGreaterThanOrEqual(20);
+          expect(v.attackMs).toBeGreaterThanOrEqual(16);
           if (v.type === 'tone') {
-            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(1000);
+            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(1200);
           }
         }
       }
+      // warn70 is strictly deeper/heavier than warn50.
+      const min50Hz = Math.min(
+        ...preset.events.warn50.voices.map((v) => (v.type === 'tone' ? v.startHz : Infinity)),
+      );
+      const min70Hz = Math.min(
+        ...preset.events.warn70.voices.map((v) => (v.type === 'tone' ? v.startHz : Infinity)),
+      );
+      expect(min70Hz).toBeLessThan(min50Hz * 0.5);
 
       const mock = createMockAudioContext();
       const engine = new SoundEngine({
@@ -353,9 +361,9 @@ describe('SoloGameSession sound event classification', () => {
         volume: 0.6,
         contextFactory: () => mock.ctx,
       });
-      expect(engine.play('danger90', { force: true })).toBe(true);
-      expect(engine.play('danger95', { force: true })).toBe(true);
-      expect(mock.oscCount).toBeGreaterThanOrEqual(6);
+      expect(engine.play('warn50', { force: true })).toBe(true);
+      expect(engine.play('warn70', { force: true })).toBe(true);
+      expect(mock.oscCount).toBeGreaterThanOrEqual(5);
       expect(mock.noiseCount).toBe(0);
     }
 
@@ -365,8 +373,8 @@ describe('SoloGameSession sound event classification', () => {
       volume: 0.8,
       contextFactory: () => mutedMock.ctx,
     });
-    expect(muted.play('danger90', { force: true })).toBe(false);
-    expect(muted.play('danger95', { force: true })).toBe(false);
+    expect(muted.play('warn50', { force: true })).toBe(false);
+    expect(muted.play('warn70', { force: true })).toBe(false);
     expect(mutedMock.oscCount).toBe(0);
 
     const zeroVol = new SoundEngine({
@@ -374,30 +382,39 @@ describe('SoloGameSession sound event classification', () => {
       volume: 0,
       contextFactory: () => mutedMock.ctx,
     });
-    expect(zeroVol.play('danger90', { force: true })).toBe(false);
-    expect(zeroVol.play('danger95', { force: true })).toBe(false);
+    expect(zeroVol.play('warn50', { force: true })).toBe(false);
+    expect(zeroVol.play('warn70', { force: true })).toBe(false);
   });
 
-  it('provides muffled both90Drop and heartbeat recipes with gainScale and phase-continuous HeartbeatAudioController', () => {
+  it('provides suddenDeathEntry, suddenDeathPulse, and suddenDeathTick recipes with phase-continuous HeartbeatAudioController', () => {
     const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
     for (const id of presetIds) {
       const preset = SOUND_PRESETS[id];
       const revealTone = preset.events.reveal.voices.find((v) => v.type === 'tone');
       const revealGain = revealTone && revealTone.type === 'tone' ? revealTone.gain : 0.3;
 
-      for (const key of ['both90Drop', 'heartbeat'] as const) {
+      for (const key of ['suddenDeathEntry', 'suddenDeathPulse'] as const) {
         const recipe = preset.events[key];
         expect(recipe.voices.length).toBeGreaterThanOrEqual(2);
         for (const v of recipe.voices) {
           expect(v.type).toBe('tone');
-          expect(v.attackMs).toBeGreaterThanOrEqual(20);
+          expect(v.attackMs).toBeGreaterThanOrEqual(10);
           if (v.type === 'tone') {
             expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(600);
-            if (key === 'heartbeat') {
+            if (key === 'suddenDeathPulse') {
               expect(v.gain).toBeLessThan(revealGain * 0.5);
             }
           }
         }
+      }
+
+      const tickRecipe = preset.events.suddenDeathTick;
+      expect(tickRecipe.voices).toHaveLength(1);
+      const tickVoice = tickRecipe.voices[0]!;
+      expect(tickVoice.type).toBe('tone');
+      if (tickVoice.type === 'tone') {
+        expect(tickVoice.lowpassHz ?? 0).toBeLessThanOrEqual(2100);
+        expect(tickVoice.gain).toBeLessThan(revealGain * 0.25);
       }
 
       const mock = createMockAudioContext();
@@ -406,29 +423,33 @@ describe('SoloGameSession sound event classification', () => {
         volume: 0.6,
         contextFactory: () => mock.ctx,
       });
-      expect(engine.play('both90Drop', { force: true })).toBe(true);
-      expect(engine.play('heartbeat', { force: true, gainScale: 1.2 })).toBe(true);
+      expect(engine.play('suddenDeathEntry', { force: true })).toBe(true);
+      expect(engine.play('suddenDeathPulse', { force: true, gainScale: 1.15 })).toBe(true);
+      expect(engine.play('suddenDeathTick', { force: true, gainScale: 1.15 })).toBe(true);
+
       const gainLow = createMockAudioContext();
       const engLow = new SoundEngine({
         preset: id,
         volume: 0.6,
         contextFactory: () => gainLow.ctx,
       });
-      engLow.play('heartbeat', { force: true, gainScale: 0.5 });
+      engLow.play('suddenDeathPulse', { force: true, gainScale: 0.5 });
       const gainHigh = createMockAudioContext();
       const engHigh = new SoundEngine({
         preset: id,
         volume: 0.6,
         contextFactory: () => gainHigh.ctx,
       });
-      engHigh.play('heartbeat', { force: true, gainScale: 1.2 });
+      engHigh.play('suddenDeathPulse', { force: true, gainScale: 1.2 });
       expect(Math.max(...gainHigh.startedOscGains)).toBeGreaterThan(Math.max(...gainLow.startedOscGains));
     }
 
-    // HeartbeatAudioController updates tempo smoothly without resetting active timer and stops cleanly.
+    // HeartbeatAudioController updates tempo, gainScale, and highTensionTick smoothly without resetting active timer.
     const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
-    const beats: number[] = [];
-    const loop = new HeartbeatAudioController((g) => beats.push(g), {
+    const beats: Array<{ gainScale: number; highTensionTick: boolean }> = [];
+    const loop = new HeartbeatAudioController((gainScale, highTensionTick) => {
+      beats.push({ gainScale, highTensionTick });
+    }, {
       setTimer: (fn, ms) => {
         const entry = { fn, ms, cleared: false };
         scheduled.push(entry);
@@ -439,24 +460,26 @@ describe('SoloGameSession sound event classification', () => {
       },
     });
 
-    loop.update(true, 833, 0.8);
+    loop.update(true, 732, 0.76, false);
     expect(loop.isActive()).toBe(true);
+    expect(loop.getHighTensionTick()).toBe(false);
     expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]!.ms).toBe(Math.round(833 * 0.65));
+    expect(scheduled[0]!.ms).toBe(Math.round(732 * 0.65));
 
-    // Smooth tempo/gain update mid-cycle does NOT cancel or re-schedule the in-flight beat.
-    loop.update(true, 632, 1.05);
+    // Smooth tempo/gain/tick update mid-cycle does NOT cancel or re-schedule the in-flight beat.
+    loop.update(true, 508, 1.05, true);
     expect(scheduled).toHaveLength(1);
     expect(scheduled[0]!.cleared).toBe(false);
 
-    // Firing beat 1 uses updated gainScale and schedules next beat at updated periodMs.
+    // Firing beat 1 uses updated gainScale & highTensionTick and schedules next beat at updated periodMs.
     scheduled[0]!.fn();
-    expect(beats).toEqual([1.05]);
+    expect(beats).toEqual([{ gainScale: 1.05, highTensionTick: true }]);
     expect(scheduled).toHaveLength(2);
-    expect(scheduled[1]!.ms).toBe(632);
+    expect(scheduled[1]!.ms).toBe(508);
 
     loop.stop();
     expect(loop.isActive()).toBe(false);
+    expect(loop.getHighTensionTick()).toBe(false);
     expect(scheduled[1]!.cleared).toBe(true);
   });
 });

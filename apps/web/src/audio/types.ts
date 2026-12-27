@@ -9,10 +9,11 @@ export type GameplaySoundEvent =
   | 'chord'
   | 'mineHit'
   | 'win'
-  | 'danger90'
-  | 'danger95'
-  | 'both90Drop'
-  | 'heartbeat';
+  | 'warn50'
+  | 'warn70'
+  | 'suddenDeathEntry'
+  | 'suddenDeathPulse'
+  | 'suddenDeathTick';
 
 export type SoundRecipeKey =
   | 'reveal'
@@ -23,10 +24,11 @@ export type SoundRecipeKey =
   | 'mineHitPenalty'
   | 'mineHitFatal'
   | 'win'
-  | 'danger90'
-  | 'danger95'
-  | 'both90Drop'
-  | 'heartbeat';
+  | 'warn50'
+  | 'warn70'
+  | 'suddenDeathEntry'
+  | 'suddenDeathPulse'
+  | 'suddenDeathTick';
 
 export interface SoundToneVoice {
   readonly type: 'tone';

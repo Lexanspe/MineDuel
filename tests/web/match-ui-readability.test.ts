@@ -10,8 +10,8 @@ import {
   evaluateMatchProgressState,
   formatHumanOutcomeReason,
   MatchViewController,
-  resolveDangerAlertSound,
   resolveHudStatusBadge,
+  resolveRoundAlertStep,
   type DangerAlertAudioState,
 } from '../../apps/web/src/views/matchView';
 import {
@@ -506,7 +506,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(ctrl.render(makeSnap(makeMatch()))).toContain('>← Back to Match</button>');
   });
 
-  it('evaluates dual progress leader wrap, 90%/95% danger overrides, and strictly capped per-round audio alerts', () => {
+  it('evaluates dual progress leader wrap, 50%/70% one-shot cues, and latched >70% Sudden Death', () => {
     // Ties (including 0%) highlight neither pill.
     expect(
       evaluateMatchProgressState({
@@ -525,121 +525,83 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       suddenDeath: null,
     });
 
-    // Both >= 90% enters Sudden Death (both90), keeps leader highlight on whoever leads, and scales smoothly.
-    const selfLeadSd = evaluateMatchProgressState({
-      myProgress: 96,
-      opponentProgress: 95,
+    // At exactly 70% with gap <= 10% -> NOT Sudden Death yet (strictly > 70%).
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 65,
+        opponentProgress: 70,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }).dangerLevel,
+    ).toBe('none');
+
+    // Above 70% with gap 11% -> NOT Sudden Death.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 62,
+        opponentProgress: 73,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }).dangerLevel,
+    ).toBe('none');
+
+    // Above 70% with gap exactly 10% -> enters Sudden Death while keeping leader wrap.
+    const sdEntry = evaluateMatchProgressState({
+      myProgress: 61,
+      opponentProgress: 71,
       isLive: true,
       dangerAlertEnabled: true,
     });
-    expect(selfLeadSd.leader).toBe('self');
-    expect(selfLeadSd.selfLeaderHighlight).toBe(true);
-    expect(selfLeadSd.oppLeaderHighlight).toBe(false);
-    expect(selfLeadSd.dangerLevel).toBe('both90');
-    expect(selfLeadSd.suddenDeath?.leaderProgress).toBe(96);
+    expect(sdEntry.leader).toBe('opponent');
+    expect(sdEntry.oppLeaderHighlight).toBe(true);
+    expect(sdEntry.dangerLevel).toBe('sudden_death');
+    expect(sdEntry.suddenDeath?.leaderProgress).toBe(71);
 
-    const tieSd = evaluateMatchProgressState({
-      myProgress: 95,
-      opponentProgress: 95,
-      isLive: true,
-      dangerAlertEnabled: true,
-    });
-    expect(tieSd.leader).toBe('none');
-    expect(tieSd.selfLeaderHighlight).toBe(false);
-    expect(tieSd.oppLeaderHighlight).toBe(false);
-    expect(tieSd.dangerLevel).toBe('both90');
-
-    // Continuous BPM & gain curve check: 72 BPM at 90%, ~95 BPM at 95%, ~120 BPM at 99%.
-    const sd90 = computeSuddenDeathMetrics(90);
-    const sd95 = computeSuddenDeathMetrics(95);
-    const sd99 = computeSuddenDeathMetrics(99);
-    expect(sd90.bpm).toBe(72);
-    expect(sd95.bpm).toBe(95);
-    expect(sd99.bpm).toBe(120);
-    expect(sd95.periodMs).toBeLessThan(sd90.periodMs);
-    expect(sd99.periodMs).toBeLessThan(sd95.periodMs);
-    expect(sd99.audioGainScale).toBeGreaterThan(sd95.audioGainScale);
-    expect(sd95.audioGainScale).toBeGreaterThan(sd90.audioGainScale);
-
-    // Self >= 90% while opponent < 90% stays completely normal.
+    // Self >= 70% while opponent trails by > 10% -> stays normal without Sudden Death.
     expect(
       evaluateMatchProgressState({
         myProgress: 94,
         opponentProgress: 60,
         isLive: true,
         dangerAlertEnabled: true,
-      }),
-    ).toEqual({
-      leader: 'self',
-      selfLeaderHighlight: true,
-      oppLeaderHighlight: false,
-      selfTrailing: false,
-      oppTrailing: true,
-      dangerLevel: 'none',
-      suddenDeath: null,
-    });
+      }).dangerLevel,
+    ).toBe('none');
 
-    // Opponent ahead below 90% -> normal theme leader wrap on opponent.
+    // Once latched, Sudden Death stays ON even if gap widens to 30% while live and alert ON.
+    const latchedWidened = evaluateMatchProgressState({
+      myProgress: 68,
+      opponentProgress: 98,
+      isLive: true,
+      dangerAlertEnabled: true,
+      suddenDeathLatched: true,
+    });
+    expect(latchedWidened.dangerLevel).toBe('sudden_death');
+    expect(latchedWidened.suddenDeath?.leaderProgress).toBe(98);
+    expect(latchedWidened.suddenDeath?.highTensionTick).toBe(true);
+
+    // Continuous BPM, gain, and highTensionTick curve across 70% -> 89% -> 90% -> 99%.
+    const sd70 = computeSuddenDeathMetrics(70);
+    const sd89 = computeSuddenDeathMetrics(89);
+    const sd90 = computeSuddenDeathMetrics(90);
+    const sd99 = computeSuddenDeathMetrics(99);
+    expect(sd70.bpm).toBe(82);
+    expect(sd70.highTensionTick).toBe(false);
+    expect(sd89.highTensionTick).toBe(false);
+    expect(sd90.highTensionTick).toBe(true);
+    expect(sd99.bpm).toBe(134);
+    expect(sd99.periodMs).toBeLessThan(sd90.periodMs);
+    expect(sd90.periodMs).toBeLessThan(sd70.periodMs);
+    expect(sd99.audioGainScale).toBeGreaterThan(sd90.audioGainScale);
+    expect(sd90.audioGainScale).toBeGreaterThan(sd70.audioGainScale);
+
+    // Danger alert OFF or round ended -> suppresses Sudden Death while preserving leader wrap.
     expect(
       evaluateMatchProgressState({
-        myProgress: 50,
-        opponentProgress: 89.9,
-        isLive: true,
-        dangerAlertEnabled: true,
-      }),
-    ).toEqual({
-      leader: 'opponent',
-      selfLeaderHighlight: false,
-      oppLeaderHighlight: true,
-      selfTrailing: true,
-      oppTrailing: false,
-      dangerLevel: 'none',
-      suddenDeath: null,
-    });
-
-    // Behind at 90%-94% -> semantic danger90 overrides theme leader wrap.
-    expect(
-      evaluateMatchProgressState({
-        myProgress: 70,
-        opponentProgress: 90,
-        isLive: true,
-        dangerAlertEnabled: true,
-      }),
-    ).toEqual({
-      leader: 'opponent',
-      selfLeaderHighlight: false,
-      oppLeaderHighlight: false,
-      selfTrailing: true,
-      oppTrailing: false,
-      dangerLevel: 'danger90',
-      suddenDeath: null,
-    });
-
-    // Behind at 95%+ -> intensified danger95 overrides theme leader wrap.
-    expect(
-      evaluateMatchProgressState({
-        myProgress: 70,
-        opponentProgress: 95,
-        isLive: true,
-        dangerAlertEnabled: true,
-      }),
-    ).toEqual({
-      leader: 'opponent',
-      selfLeaderHighlight: false,
-      oppLeaderHighlight: false,
-      selfTrailing: true,
-      oppTrailing: false,
-      dangerLevel: 'danger95',
-      suddenDeath: null,
-    });
-
-    // Danger alert OFF -> suppresses danger while preserving normal leader wrap.
-    expect(
-      evaluateMatchProgressState({
-        myProgress: 70,
-        opponentProgress: 97,
+        myProgress: 75,
+        opponentProgress: 80,
         isLive: true,
         dangerAlertEnabled: false,
+        suddenDeathLatched: true,
       }),
     ).toEqual({
       leader: 'opponent',
@@ -650,66 +612,115 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       dangerLevel: 'none',
       suddenDeath: null,
     });
-
-    // Round ended -> no danger pulse.
     expect(
       evaluateMatchProgressState({
-        myProgress: 70,
-        opponentProgress: 97,
+        myProgress: 75,
+        opponentProgress: 80,
         isLive: false,
         dangerAlertEnabled: true,
-      }),
-    ).toEqual({
-      leader: 'opponent',
-      selfLeaderHighlight: false,
-      oppLeaderHighlight: true,
-      selfTrailing: true,
-      oppTrailing: false,
-      dangerLevel: 'none',
-      suddenDeath: null,
-    });
+        suddenDeathLatched: true,
+      }).dangerLevel,
+    ).toBe('none');
 
-    // Anti-spam per-round audio capping.
+    // One-shot 50% / 70% alerts (with pillPulse) and anti-spam per-round capping.
     const state: DangerAlertAudioState = {
       roundKey: null,
-      played90Alert: false,
-      played95Alert: false,
-      playedBoth90Alert: false,
+      played50Alert: false,
+      played70Alert: false,
+      playedSuddenDeathEntry: false,
+      suddenDeathLatched: false,
     };
-    expect(resolveDangerAlertSound(state, 'm1:1', 'danger90')).toBe('danger90');
-    expect(resolveDangerAlertSound(state, 'm1:1', 'none')).toBeNull();
-    expect(resolveDangerAlertSound(state, 'm1:1', 'danger90')).toBeNull();
-    expect(resolveDangerAlertSound(state, 'm1:1', 'danger95')).toBe('danger95');
-    expect(resolveDangerAlertSound(state, 'm1:1', 'danger95')).toBeNull();
+    expect(
+      resolveRoundAlertStep(state, 'm1:1', {
+        myProgress: 30,
+        opponentProgress: 50,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toMatchObject({ audioCue: 'warn50', pillPulse: 'warn50' });
+    expect(
+      resolveRoundAlertStep(state, 'm1:1', {
+        myProgress: 32,
+        opponentProgress: 58,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toMatchObject({ audioCue: null, pillPulse: null });
+    expect(
+      resolveRoundAlertStep(state, 'm1:1', {
+        myProgress: 40,
+        opponentProgress: 70,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toMatchObject({ audioCue: 'warn70', pillPulse: 'warn70' });
+    expect(
+      resolveRoundAlertStep(state, 'm1:1', {
+        myProgress: 42,
+        opponentProgress: 85,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toMatchObject({ audioCue: null, pillPulse: null });
 
-    // Direct jump from <90% to >=95% plays only danger95 and marks both flags.
-    expect(resolveDangerAlertSound(state, 'm1:2', 'danger95')).toBe('danger95');
-    expect(state.played90Alert).toBe(true);
-    expect(state.played95Alert).toBe(true);
-    expect(resolveDangerAlertSound(state, 'm1:2', 'danger90')).toBeNull();
-    expect(resolveDangerAlertSound(state, 'm1:2', 'danger95')).toBeNull();
+    // Direct jump from <50% to >=70% plays ONLY warn70 and marks both flags.
+    expect(
+      resolveRoundAlertStep(state, 'm1:2', {
+        myProgress: 35,
+        opponentProgress: 74,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toMatchObject({ audioCue: 'warn70', pillPulse: 'warn70' });
+    expect(state.played50Alert).toBe(true);
+    expect(state.played70Alert).toBe(true);
+    expect(
+      resolveRoundAlertStep(state, 'm1:2', {
+        myProgress: 35,
+        opponentProgress: 52,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }).audioCue,
+    ).toBeNull();
 
-    // Both 90+ Sudden Death plays both90Drop once and suppresses any separate 95% spike.
-    expect(resolveDangerAlertSound(state, 'm1:3', 'both90')).toBe('both90Drop');
-    expect(state.playedBoth90Alert).toBe(true);
-    expect(state.played90Alert).toBe(true);
-    expect(state.played95Alert).toBe(true);
-    expect(resolveDangerAlertSound(state, 'm1:3', 'both90')).toBeNull();
-    expect(resolveDangerAlertSound(state, 'm1:3', 'danger95')).toBeNull();
+    // Sudden Death latches once on entry, emits suddenDeathEntry once, and suppresses 50/70 alerts afterward.
+    const sdStep1 = resolveRoundAlertStep(state, 'm1:3', {
+      myProgress: 68,
+      opponentProgress: 73,
+      isLive: true,
+      dangerAlertEnabled: true,
+    });
+    expect(sdStep1.audioCue).toBe('suddenDeathEntry');
+    expect(sdStep1.pillPulse).toBeNull();
+    expect(sdStep1.evaluation.dangerLevel).toBe('sudden_death');
+    expect(state.suddenDeathLatched).toBe(true);
+    expect(state.played50Alert).toBe(true);
+    expect(state.played70Alert).toBe(true);
+
+    // Gap widens to 30% -> Sudden Death remains active without replaying entry cue.
+    const sdStep2 = resolveRoundAlertStep(state, 'm1:3', {
+      myProgress: 68,
+      opponentProgress: 98,
+      isLive: true,
+      dangerAlertEnabled: true,
+    });
+    expect(sdStep2.audioCue).toBeNull();
+    expect(sdStep2.evaluation.dangerLevel).toBe('sudden_death');
+    expect(sdStep2.evaluation.suddenDeath?.highTensionTick).toBe(true);
   });
 
   it('renders dual progress pills across Both/Opponent/Self modes, preserves core stats, and themes active match chrome', () => {
     const m = makeMatch({
       phase: 'ACTIVE',
-      revealedSafeCount: 50,
+      revealedSafeCount: 80,
       totalSafeCells: 100,
       opponent: {
         userId: 'u2',
         status: 'PLAYING',
         connected: true,
-        revealedSafeCount: 95,
+        revealedSafeCount: 85,
         totalSafeCells: 100,
-        percentCleared: 95,
+        percentCleared: 85,
         remainingMinesEstimate: 2,
         flagCount: 8,
         clicks: { left: 20, right: 8, chord: 5, wasted: 0 },
@@ -750,18 +761,17 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(bothHtml).toContain('id="match-clean-score"');
     expect(bothHtml).not.toMatch(/id="match-clean-self-pill"[^>]*hidden/);
     expect(bothHtml).not.toMatch(/id="btn-match-clean-details"[^>]*hidden/);
-    expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="match-danger-vignette"/);
-    expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="match-clean-header"/);
-    expect(bothHtml).toMatch(/class="[^"]*is-trailing[^"]*"[^>]*id="match-clean-self-pill"/);
-    expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="btn-match-clean-details"/);
-    expect(bothHtml).not.toMatch(/class="[^"]*is-leader[^"]*"[^>]*id="btn-match-clean-details"/);
+    expect(bothHtml).toMatch(/class="[^"]*is-sudden-death[^"]*"[^>]*id="match-danger-vignette"/);
+    expect(bothHtml).toMatch(/class="[^"]*is-sudden-death[^"]*"[^>]*id="match-clean-header"/);
+    expect(bothHtml).toMatch(/class="[^"]*is-trailing[^"]*is-sudden-death[^"]*"[^>]*id="match-clean-self-pill"/);
+    expect(bothHtml).toMatch(/class="[^"]*is-leader[^"]*is-sudden-death[^"]*"[^>]*id="btn-match-clean-details"/);
 
     const oppOnlyHtml = makeCtrl('opponent', false).render(makeSnap(m));
     expect(oppOnlyHtml).toContain('id="match-clean-score"');
     expect(oppOnlyHtml).toMatch(/id="match-clean-self-pill"[^>]*hidden/);
     expect(oppOnlyHtml).not.toMatch(/id="btn-match-clean-details"[^>]*hidden/);
     expect(oppOnlyHtml).toMatch(/class="[^"]*is-leader[^"]*"[^>]*id="btn-match-clean-details"/);
-    expect(oppOnlyHtml).not.toContain('is-danger-95');
+    expect(oppOnlyHtml).not.toContain('is-sudden-death');
 
     const selfOnlyHtml = makeCtrl('self', true).render(makeSnap(m));
     expect(selfOnlyHtml).toContain('id="match-clean-score"');
@@ -778,9 +788,11 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).toMatch(/\.clean-opp-fill\s*\{[^}]*background:\s*var\(--accent\);/);
     expect(css).toMatch(/\.match-danger-vignette\s*\{[^}]*pointer-events:\s*none;[^}]*transition:\s*opacity\s+500ms\s+ease;/);
     expect(css).toMatch(/\.clean-play-header\.is-match-header::after\s*\{/);
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.match-danger-vignette\.is-danger-95::after/);
-    expect(css).toMatch(/\.match-danger-vignette\.is-both-90::after\s*\{[^}]*var\(--sd-period/);
-    expect(css).toMatch(/\.clean-play-header\.is-match-header\.is-both-90::after\s*\{[^}]*var\(--sd-line-height/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.match-danger-vignette\.is-sudden-death::after/);
+    expect(css).toMatch(/\.match-danger-vignette\.is-sudden-death::after\s*\{[^}]*var\(--sd-period/);
+    expect(css).toMatch(/\.clean-play-header\.is-match-header\.is-sudden-death::after\s*\{[^}]*var\(--sd-line-height/);
     expect(css).toMatch(/\.clean-progress-pill\.is-sudden-death\s*\{[^}]*var\(--sd-period/);
+    expect(css).toMatch(/\.clean-progress-pill\.pill-warn-50\s*\{/);
+    expect(css).toMatch(/\.clean-progress-pill\.pill-warn-70\s*\{/);
   });
 });

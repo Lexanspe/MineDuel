@@ -678,10 +678,10 @@ export class SettingsViewController {
             <div class="settings-toggle-list settings-divider-top">
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">90% / 95% Danger Alert <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-danger-alert-scope">${scope.text}</span></div>
-                  <div class="muted settings-toggle-desc">Red warning pulse and alert sounds when trailing an opponent past 90% / 95%.</div>
+                  <div class="settings-toggle-title">50% / 70% Alerts &amp; Sudden Death <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-danger-alert-scope">${scope.text}</span></div>
+                  <div class="muted settings-toggle-desc">One-shot cues when trailing past 50% / 70%, plus Sudden Death tension when close above 70%.</div>
                 </div>
-                ${renderSwitchButton('btn-settings-danger-alert', dangerAlertOn, '90% / 95% Danger Alert')}
+                ${renderSwitchButton('btn-settings-danger-alert', dangerAlertOn, '50% / 70% Alerts & Sudden Death')}
               </div>
 
               <div class="settings-toggle-row">

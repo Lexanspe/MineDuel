@@ -26,7 +26,7 @@ import { isImeComposingKeyEvent, isTextEntryEventTarget } from './inputGuard';
 import {
   applySuddenDeathStyleVars,
   evaluateMatchProgressState,
-  resolveDangerAlertSound,
+  resolveRoundAlertStep,
   type DangerAlertAudioState,
   type MatchProgressEvaluation,
 } from './matchView';
@@ -41,7 +41,7 @@ import {
 const DEBUG_ENDGAME_MAX_MS = 2600;
 
 export class DebugLabViewController {
-  private scenarioId: DebugScenarioId = 'danger_90_95';
+  private scenarioId: DebugScenarioId = 'warn_50_70';
   private audioFocus: DebugAudioFocus = 'both';
   private offsetMs = 0;
   private playing = false;
@@ -55,11 +55,26 @@ export class DebugLabViewController {
   private prevRevealed: { A: number; B: number } = { A: 0, B: 0 };
   private prevMineHit: { A: boolean; B: boolean } = { A: false, B: false };
   private readonly dangerAudio: { A: DangerAlertAudioState; B: DangerAlertAudioState } = {
-    A: { roundKey: null, played90Alert: false, played95Alert: false, playedBoth90Alert: false },
-    B: { roundKey: null, played90Alert: false, played95Alert: false, playedBoth90Alert: false },
+    A: {
+      roundKey: null,
+      played50Alert: false,
+      played70Alert: false,
+      playedSuddenDeathEntry: false,
+      suddenDeathLatched: false,
+    },
+    B: {
+      roundKey: null,
+      played50Alert: false,
+      played70Alert: false,
+      playedSuddenDeathEntry: false,
+      suddenDeathLatched: false,
+    },
   };
-  private readonly heartbeat = new HeartbeatAudioController((gainScale) => {
-    this.sound?.play('heartbeat', { force: true, gainScale });
+  private readonly heartbeat = new HeartbeatAudioController((gainScale, highTensionTick) => {
+    this.sound?.play('suddenDeathPulse', { force: true, gainScale });
+    if (highTensionTick) {
+      this.sound?.play('suddenDeathTick', { force: true, gainScale });
+    }
   });
   private renderers: { A: BoardRenderer | null; B: BoardRenderer | null } = { A: null, B: null };
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -134,15 +149,17 @@ export class DebugLabViewController {
     this.roundToken++;
     this.dangerAudio.A = {
       roundKey: null,
-      played90Alert: false,
-      played95Alert: false,
-      playedBoth90Alert: false,
+      played50Alert: false,
+      played70Alert: false,
+      playedSuddenDeathEntry: false,
+      suddenDeathLatched: false,
     };
     this.dangerAudio.B = {
       roundKey: null,
-      played90Alert: false,
-      played95Alert: false,
-      playedBoth90Alert: false,
+      played50Alert: false,
+      played70Alert: false,
+      playedSuddenDeathEntry: false,
+      suddenDeathLatched: false,
     };
     const scenario = this.getActiveScenario();
     const frame = sampleDebugScenarioFrame(scenario, this.offsetMs);
@@ -238,6 +255,7 @@ export class DebugLabViewController {
     self: DebugPovFrame,
     opp: DebugPovFrame,
     isLive: boolean,
+    frameSuddenDeathLatched: boolean,
     winner: 'A' | 'B' | 'draw' | null,
     nowMs: number,
     allowAudio: boolean,
@@ -245,29 +263,38 @@ export class DebugLabViewController {
     const side = self.side;
     const dangerAlertEnabled = this.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED;
     const oppEliminated = opp.status === 'LOST_MINE' || opp.status === 'FORFEITED';
-    const evalState = evaluateMatchProgressState({
+    const roundKey = this.getRoundKey(scenario);
+    const evalParams = {
       myProgress: self.progressPct,
       opponentProgress: opp.progressPct,
       isLive,
       dangerAlertEnabled,
       opponentEliminated: oppEliminated,
-    });
-    const isDanger90 = evalState.dangerLevel === 'danger90';
-    const isDanger95 = evalState.dangerLevel === 'danger95';
-    const isBoth90 = evalState.dangerLevel === 'both90';
+    };
+    const step = allowAudio
+      ? resolveRoundAlertStep(this.dangerAudio[side], roundKey, evalParams)
+      : {
+          evaluation: evaluateMatchProgressState({
+            ...evalParams,
+            suddenDeathLatched:
+              (this.dangerAudio[side].roundKey === roundKey &&
+                this.dangerAudio[side].suddenDeathLatched) ||
+              frameSuddenDeathLatched,
+          }),
+          audioCue: null,
+          pillPulse: null,
+        };
+    const evalState = step.evaluation;
+    const isSuddenDeath = evalState.dangerLevel === 'sudden_death';
 
     const headerEl = root.querySelector(`#debug-pov-header-${side}`);
     if (headerEl) {
-      headerEl.classList.toggle('is-danger-90', isDanger90);
-      headerEl.classList.toggle('is-danger-95', isDanger95);
-      headerEl.classList.toggle('is-both-90', isBoth90);
+      headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
     }
     const vignetteEl = root.querySelector(`#debug-pov-vignette-${side}`);
     if (vignetteEl) {
-      vignetteEl.classList.toggle('is-danger-90', isDanger90);
-      vignetteEl.classList.toggle('is-danger-95', isDanger95);
-      vignetteEl.classList.toggle('is-both-90', isBoth90);
+      vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
     }
 
@@ -275,16 +302,14 @@ export class DebugLabViewController {
     if (selfPill) {
       selfPill.classList.toggle('is-leader', evalState.selfLeaderHighlight);
       selfPill.classList.toggle('is-trailing', evalState.selfTrailing);
-      selfPill.classList.toggle('is-sudden-death', isBoth90);
+      selfPill.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(selfPill, evalState.suddenDeath);
     }
     const oppPill = root.querySelector(`#debug-pov-opp-pill-${side}`);
     if (oppPill) {
       oppPill.classList.toggle('is-leader', evalState.oppLeaderHighlight);
       oppPill.classList.toggle('is-trailing', evalState.oppTrailing);
-      oppPill.classList.toggle('is-danger-90', isDanger90);
-      oppPill.classList.toggle('is-danger-95', isDanger95);
-      oppPill.classList.toggle('is-sudden-death', isBoth90);
+      oppPill.classList.toggle('is-sudden-death', isSuddenDeath);
       applySuddenDeathStyleVars(oppPill, evalState.suddenDeath);
     }
 
@@ -336,16 +361,21 @@ export class DebugLabViewController {
     }
 
     if (allowAudio) {
-      const roundKey = this.getRoundKey(scenario);
-      const alertCue = resolveDangerAlertSound(this.dangerAudio[side], roundKey, evalState.dangerLevel);
       const audioAllowed = shouldPlayDebugAudio(this.audioFocus, side);
 
-      if (alertCue && audioAllowed) {
-        this.sound?.play(alertCue, { force: true });
+      if (step.pillPulse && oppPill) {
+        triggerAnimClass(
+          oppPill,
+          step.pillPulse === 'warn70' ? 'pill-warn-70' : 'pill-warn-50',
+          this.isAnimationsEnabled(),
+        );
+      }
+      if (step.audioCue && audioAllowed) {
+        this.sound?.play(step.audioCue, { force: true });
       }
       if (!this.prevMineHit[side] && self.mineHitNow && audioAllowed) {
         this.sound?.play('mineHit', { fatal: scenario.mode === 'no_guess', force: true });
-      } else if (self.revealedCount > this.prevRevealed[side] && audioAllowed && !alertCue) {
+      } else if (self.revealedCount > this.prevRevealed[side] && audioAllowed && !step.audioCue) {
         const delta = self.revealedCount - this.prevRevealed[side];
         this.sound?.play(delta >= 3 ? 'cascade' : 'reveal');
       }
@@ -369,6 +399,7 @@ export class DebugLabViewController {
       frame.playerA,
       frame.playerB,
       frame.isLive,
+      frame.suddenDeathLatched,
       frame.winner,
       nowMs,
       allowAudio,
@@ -379,19 +410,21 @@ export class DebugLabViewController {
       frame.playerB,
       frame.playerA,
       frame.isLive,
+      frame.suddenDeathLatched,
       frame.winner,
       nowMs,
       allowAudio,
     );
 
-    const audibleBoth90 =
-      (evalA.dangerLevel === 'both90' && shouldPlayDebugAudio(this.audioFocus, 'A')) ||
-      (evalB.dangerLevel === 'both90' && shouldPlayDebugAudio(this.audioFocus, 'B'));
+    const audibleSd =
+      (evalA.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'A')) ||
+      (evalB.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'B'));
     const sd = evalA.suddenDeath ?? evalB.suddenDeath;
     this.heartbeat.update(
-      allowAudio && this.playing && audibleBoth90 && sd !== null,
-      sd?.periodMs ?? 833,
-      sd?.audioGainScale ?? 0.78,
+      allowAudio && this.playing && audibleSd && sd !== null,
+      sd?.periodMs ?? 732,
+      sd?.audioGainScale ?? 0.76,
+      sd?.highTensionTick ?? false,
     );
 
     this.syncControls(root);
