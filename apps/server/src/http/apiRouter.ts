@@ -108,8 +108,12 @@ const MIME_TYPES: Record<string, string> = {
   '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
   '.ico': 'image/x-icon',
 };
 
@@ -669,16 +673,32 @@ export function createApiHandler(deps: ApiDeps) {
           res.end('Forbidden');
           return;
         }
+        const reqHasExt = path.extname(pathname) !== '';
         try {
           const stat = await fs.stat(target);
           if (stat.isDirectory()) target = path.join(target, 'index.html');
         } catch {
+          if (reqHasExt) {
+            res.writeHead(404);
+            res.end('Not found');
+            return;
+          }
           target = path.join(resolvedRoot, 'index.html');
         }
         try {
           const content = await fs.readFile(target);
           const ext = path.extname(target).toLowerCase();
-          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+          const relFromRoot = path.relative(resolvedRoot, target).replace(/\\/g, '/');
+          const cacheControl =
+            relFromRoot === 'index.html' || relFromRoot === 'sw.js'
+              ? 'no-cache'
+              : relFromRoot.startsWith('assets/')
+                ? 'public, max-age=31536000, immutable'
+                : 'public, max-age=3600';
+          res.writeHead(200, {
+            'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+            'Cache-Control': cacheControl,
+          });
           res.end(method === 'HEAD' ? undefined : content);
           return;
         } catch {

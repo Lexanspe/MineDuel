@@ -48,6 +48,9 @@ export class LobbyViewController {
     private readonly onGoToPlay?: () => void,
     private readonly getSavedSoloRun?: () => SavedActiveSoloRun | null,
     private readonly onResumeSolo?: () => void,
+    private readonly isOffline?: () => boolean,
+    private readonly onNetworkFailure?: (err: unknown) => void,
+    private readonly onNetworkSuccess?: () => void,
   ) {}
 
   setActiveTab(tab: PrimaryTab): void {
@@ -64,6 +67,9 @@ export class LobbyViewController {
   }
 
   async refreshData(): Promise<void> {
+    if (this.isOffline?.()) {
+      return;
+    }
     const reqVersion = ++this.refreshVersion;
     const reqUserId = this.client.getSnapshot().user?.userId ?? null;
     try {
@@ -75,8 +81,9 @@ export class LobbyViewController {
       this.leaderboard = [...lb.entries];
       this.recentMatches = [...rec.matches];
       this.loadedForUserId = reqUserId;
-    } catch {
-      // ignore offline load failure
+      this.onNetworkSuccess?.();
+    } catch (err) {
+      this.onNetworkFailure?.(err);
     } finally {
       if (reqVersion === this.refreshVersion) {
         this.onRerender();
@@ -107,6 +114,7 @@ export class LobbyViewController {
       snap.queueMode ?? '',
       snap.queueRanked === null ? '' : snap.queueRanked ? '1' : '0',
       snap.connectionStatus,
+      this.isOffline?.() ? '1' : '0',
       this.lbMode,
       this.loadedForUserId ?? '',
       this.leaderboard.map((e) => `${e.userId}:${e.elo}`).join(','),
@@ -121,10 +129,11 @@ export class LobbyViewController {
     disabled: boolean;
     queuedExact: boolean;
   } {
-    const canQueueAny = Boolean(snap.user && snap.connectionStatus === 'CONNECTED');
+    const offline = Boolean(this.isOffline?.());
+    const canQueueAny = !offline && Boolean(snap.user && snap.connectionStatus === 'CONNECTED');
     const isGuest = Boolean(snap.user?.isGuest);
     const effectiveRanked = this.resolveEffectiveRanked(snap);
-    const isQueuedNow = snap.queueMode !== null;
+    const isQueuedNow = !offline && snap.queueMode !== null;
     const queuedRanked = snap.queueRanked !== false;
     const queuedExact = isQueuedNow && snap.queueMode === this.selectedMode && queuedRanked === effectiveRanked;
 
@@ -205,9 +214,10 @@ export class LobbyViewController {
     const indicator = root.querySelector('#play-online-indicator') as HTMLElement | null;
     if (!indicator) return;
     const countEl = root.querySelector('#play-online-count') as HTMLElement | null;
-    const pulseOn = snap.queueMode !== null && this.isAnimationsEnabled();
+    const offline = Boolean(this.isOffline?.());
+    const pulseOn = !offline && snap.queueMode !== null && this.isAnimationsEnabled();
     indicator.classList?.toggle('is-queued-pulse', pulseOn);
-    if (snap.onlineCount === null) {
+    if (offline || snap.onlineCount === null) {
       indicator.hidden = true;
       indicator.setAttribute('aria-label', '');
       if (countEl) countEl.textContent = '';
@@ -277,7 +287,8 @@ export class LobbyViewController {
   }
 
   private renderPlay(snap: ClientSnapshot): string {
-    const disabledAttr = !snap.user || snap.connectionStatus !== 'CONNECTED' ? 'disabled' : '';
+    const offline = Boolean(this.isOffline?.());
+    const disabledAttr = offline || !snap.user || snap.connectionStatus !== 'CONNECTED' ? 'disabled' : '';
     const isGuest = Boolean(snap.user?.isGuest);
     const effectiveRanked = this.resolveEffectiveRanked(snap);
     const showRegisteredElo = Boolean(snap.user && !snap.user.isGuest);
@@ -298,16 +309,16 @@ export class LobbyViewController {
     const savedSoloMeta = savedSolo
       ? `Paused: ${savedSolo.mode === 'no_guess' ? 'No-Guess' : 'Classic'} · ${savedSolo.boardConfig.width}×${savedSolo.boardConfig.height} · ${savedSoloClock}`
       : '';
-    const hasOnline = snap.onlineCount !== null;
+    const hasOnline = !offline && snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
 
     const welcomeBanner = !snap.user
       ? `
         <section class="play-welcome">
-          <div class="play-welcome-copy">Play live 1v1 matches or offline Solo Minesweeper.</div>
+          <div class="play-welcome-copy">${offline ? 'Offline — Solo Play is ready below. Connect to play online.' : 'Play live 1v1 matches or offline Solo Minesweeper.'}</div>
           <div class="play-welcome-actions">
-            <button type="button" class="btn btn-sm" id="btn-hero-guest">Play as Guest</button>
-            <button type="button" class="btn btn-sm" id="btn-hero-register">Create Account</button>
+            <button type="button" class="btn btn-sm" id="btn-hero-guest"${offline ? ' disabled' : ''}>Play as Guest</button>
+            <button type="button" class="btn btn-sm" id="btn-hero-register"${offline ? ' disabled' : ''}>Create Account</button>
           </div>
         </section>
       `
@@ -317,12 +328,12 @@ export class LobbyViewController {
       <div class="play-home stack">
         ${welcomeBanner}
 
-        <section class="play-card play-card-primary" aria-labelledby="play-quickmatch-title">
+        <section class="play-card play-card-primary${offline ? ' is-offline-card' : ''}" aria-labelledby="play-quickmatch-title">
           <div class="play-card-head">
             <h2 class="play-card-title" id="play-quickmatch-title">1v1 Quick Match</h2>
             <span class="play-card-meta-group">
               <span
-                class="play-online-indicator${snap.queueMode !== null && this.isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
+                class="play-online-indicator${!offline && snap.queueMode !== null && this.isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
                 id="play-online-indicator"
                 aria-label="${escapeHtml(onlineAria)}"
                 ${hasOnline ? '' : 'hidden'}
@@ -348,12 +359,14 @@ export class LobbyViewController {
           </div>
 
           ${
-            isGuest && effectiveRanked
-              ? `<div class="play-guest-note">
-                  <span>Ranked matchmaking requires a free account.</span>
-                  <button type="button" class="btn btn-sm" id="btn-upgrade-register">Create Account</button>
-                </div>`
-              : ''
+            offline
+              ? `<div class="play-offline-note">Offline — connect to play online</div>`
+              : isGuest && effectiveRanked
+                ? `<div class="play-guest-note">
+                    <span>Ranked matchmaking requires a free account.</span>
+                    <button type="button" class="btn btn-sm" id="btn-upgrade-register">Create Account</button>
+                  </div>`
+                : ''
           }
 
           <button type="button" class="${cta.cls}" id="btn-play-find-match"${cta.disabled ? ' disabled' : ''}>${cta.label}</button>
@@ -362,7 +375,7 @@ export class LobbyViewController {
         <section class="play-card solo-play-card" id="card-open-solo" aria-labelledby="play-solo-title">
           <div class="play-card-head">
             <h2 class="play-card-title" id="play-solo-title">Solo Play</h2>
-            ${soloBest ? `<span class="play-card-meta mono" id="solo-best-readout">${escapeHtml(soloBest)}</span>` : `<span class="play-card-meta">Offline</span>`}
+            ${soloBest ? `<span class="play-card-meta mono" id="solo-best-readout">${escapeHtml(soloBest)}</span>` : `<span class="play-card-meta">${offline ? 'Offline Ready' : 'Offline'}</span>`}
           </div>
           <div class="solo-play-row">
             <p class="play-card-desc">${savedSolo ? escapeHtml(savedSoloMeta) : 'No-Guess &amp; Classic practice with personal bests and seed replays.'}</p>
@@ -377,15 +390,15 @@ export class LobbyViewController {
           </div>
         </section>
 
-        <section class="play-card private-room-card" aria-labelledby="play-private-title">
+        <section class="play-card private-room-card${offline ? ' is-offline-card' : ''}" aria-labelledby="play-private-title">
           <div class="play-card-head">
             <h2 class="play-card-title" id="play-private-title">Private Room</h2>
-            <span class="play-card-meta">Unranked · Shareable link</span>
+            <span class="play-card-meta">${offline ? 'Offline — connect to play online' : 'Unranked · Shareable link'}</span>
           </div>
           <div class="private-room-bar">
             <button type="button" class="btn" id="btn-create-room" ${disabledAttr}>Create Room</button>
             <div class="private-room-join">
-              <input class="input mono" type="text" id="join-room-code" placeholder="Room code" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" />
+              <input class="input mono" type="text" id="join-room-code" placeholder="Room code" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" ${disabledAttr} />
               <button type="button" class="btn" id="btn-join-room" ${disabledAttr}>Join</button>
             </div>
           </div>
@@ -395,9 +408,13 @@ export class LobbyViewController {
   }
 
   private renderLeaderboard(): string {
+    const offline = Boolean(this.isOffline?.());
+    const emptyText = offline
+      ? 'Offline — connect to view the leaderboard.'
+      : 'No registered players ranked yet.';
     const lbRows =
       this.leaderboard.length === 0
-        ? `<tr><td colspan="4" class="muted tab-empty-cell">No registered players ranked yet.</td></tr>`
+        ? `<tr><td colspan="4" class="muted tab-empty-cell">${emptyText}</td></tr>`
         : this.leaderboard
             .slice(0, 50)
             .map(
@@ -421,9 +438,10 @@ export class LobbyViewController {
               <button type="button" class="seg-btn${this.lbMode === 'no_guess' ? ' is-active' : ''}" id="tab-lb-ng" aria-pressed="${this.lbMode === 'no_guess' ? 'true' : 'false'}">No-Guess</button>
               <button type="button" class="seg-btn${this.lbMode === 'classic' ? ' is-active' : ''}" id="tab-lb-classic" aria-pressed="${this.lbMode === 'classic' ? 'true' : 'false'}">Classic</button>
             </div>
-            <button type="button" class="btn btn-sm" id="btn-refresh-data" aria-label="Refresh leaderboard" title="Refresh">Refresh</button>
+            <button type="button" class="btn btn-sm" id="btn-refresh-data" aria-label="Refresh leaderboard" title="Refresh"${offline ? ' disabled' : ''}>Refresh</button>
           </div>
         </div>
+        ${offline && this.leaderboard.length > 0 ? `<div class="tab-offline-note">Offline — showing cached data</div>` : ''}
         <div class="play-card tab-table-card">
           <div class="table-scroll">
             <table class="table calm-table">
@@ -439,6 +457,7 @@ export class LobbyViewController {
   }
 
   private renderHistory(snap: ClientSnapshot): string {
+    const offline = Boolean(this.isOffline?.());
     if (!snap.user) {
       return `
         <div class="tab-page stack" id="history-tab-root">
@@ -446,10 +465,10 @@ export class LobbyViewController {
             <h1 class="tab-page-title">Match History</h1>
           </div>
           <div class="play-card tab-empty-card">
-            <p class="tab-empty-text">Sign in to view your match history and replays.</p>
+            <p class="tab-empty-text">${offline ? 'Offline — connect to view online match history.' : 'Sign in to view your match history and replays.'}</p>
             <div class="row">
-              <button type="button" class="btn btn-sm" id="btn-history-signin">Sign In</button>
-              <button type="button" class="btn btn-sm" id="btn-history-register">Create Account</button>
+              <button type="button" class="btn btn-sm" id="btn-history-signin"${offline ? ' disabled' : ''}>Sign In</button>
+              <button type="button" class="btn btn-sm" id="btn-history-register"${offline ? ' disabled' : ''}>Create Account</button>
             </div>
           </div>
         </div>
@@ -461,10 +480,10 @@ export class LobbyViewController {
         <div class="tab-page stack" id="history-tab-root">
           <div class="tab-page-head">
             <h1 class="tab-page-title">Match History</h1>
-            <button type="button" class="btn btn-sm" id="btn-refresh-data">Refresh</button>
+            <button type="button" class="btn btn-sm" id="btn-refresh-data"${offline ? ' disabled' : ''}>Refresh</button>
           </div>
           <div class="play-card tab-empty-card">
-            <p class="tab-empty-text">No matches played yet. Finish a 1v1 match to see your results and replays here.</p>
+            <p class="tab-empty-text">${offline ? 'Offline — connect to view online match history.' : 'No matches played yet. Finish a 1v1 match to see your results and replays here.'}</p>
             <div class="row">
               <button type="button" class="btn btn-sm" id="btn-history-go-play">Go to Play</button>
             </div>
@@ -503,8 +522,9 @@ export class LobbyViewController {
       <div class="tab-page stack" id="history-tab-root">
         <div class="tab-page-head">
           <h1 class="tab-page-title">Match History</h1>
-          <button type="button" class="btn btn-sm" id="btn-refresh-data">Refresh</button>
+          <button type="button" class="btn btn-sm" id="btn-refresh-data"${offline ? ' disabled' : ''}>Refresh</button>
         </div>
+        ${offline ? `<div class="tab-offline-note">Offline — showing cached data</div>` : ''}
         <div class="play-card tab-table-card">
           ${renderMatchHistoryList(rows, { showEloColumn: false })}
         </div>
@@ -525,7 +545,8 @@ export class LobbyViewController {
 
   bind(root: HTMLElement): void {
     root.querySelector('#btn-hero-guest')?.addEventListener('click', () => {
-      void this.client.loginAsGuest();
+      if (this.isOffline?.()) return;
+      void this.client.loginAsGuest().catch((err) => this.onNetworkFailure?.(err));
     });
     root.querySelector('#btn-hero-register')?.addEventListener('click', () => {
       this.onOpenAuth('register');

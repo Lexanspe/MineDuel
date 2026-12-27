@@ -1,12 +1,55 @@
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import { buildWebManifestJson, generateServiceWorkerScript } from './src/offline/swRules';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(dir, '../..');
 
+function mineduelServiceWorkerPlugin(): Plugin {
+  return {
+    name: 'mineduel-sw',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const manifestSource = buildWebManifestJson();
+      this.emitFile({
+        type: 'asset',
+        fileName: 'manifest.webmanifest',
+        source: manifestSource,
+      });
+
+      const hash = createHash('sha256');
+      hash.update(manifestSource);
+      const assetFiles: string[] = [];
+      for (const [fileName, item] of Object.entries(bundle).sort(([a], [b]) => a.localeCompare(b))) {
+        if (fileName === 'sw.js' || fileName.endsWith('.map')) continue;
+        assetFiles.push(`./${fileName}`);
+        hash.update(fileName);
+        if (item.type === 'chunk') {
+          hash.update(item.code);
+        } else {
+          hash.update(item.source);
+        }
+      }
+
+      const precacheUrls = Array.from(
+        new Set(['./', './index.html', './manifest.webmanifest', ...assetFiles]),
+      );
+      const cacheVersion = `mineduel-v1-${hash.digest('hex').slice(0, 8)}`;
+
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sw.js',
+        source: generateServiceWorkerScript({ cacheVersion, precacheUrls }),
+      });
+    },
+  };
+}
+
 export default defineConfig({
   root: dir,
+  plugins: [mineduelServiceWorkerPlugin()],
   resolve: {
     alias: {
       '@minesweeper/protocol': path.resolve(rootDir, 'packages/protocol/src/index.ts'),

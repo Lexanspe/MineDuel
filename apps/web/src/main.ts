@@ -5,6 +5,7 @@ import { SoundEngine } from './audio/soundEngine';
 import {
   applySiteColorPreset,
   BOARD_COLOR_PRESETS,
+  clearPendingSettingsSync,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   loadAnimationsEnabled,
@@ -15,6 +16,7 @@ import {
   loadLeftClickChord,
   loadMatchProgressDisplay,
   loadNumberColorMode,
+  loadPendingSettingsSync,
   loadSiteColorPreset,
   loadSoloOpeningCurve,
   loadSoloWinCurve,
@@ -33,6 +35,7 @@ import {
   saveLeftClickChord,
   saveMatchProgressDisplay,
   saveNumberColorMode,
+  savePendingSettingsSync,
   saveSiteColorPreset,
   saveSoloOpeningCurve,
   saveSoloWinCurve,
@@ -67,8 +70,15 @@ import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
 import { SoloRunStore } from './solo/soloStorage';
+import { isLikelyNetworkError, NetworkStatusTracker } from './offline/networkStatus';
+import { registerServiceWorker } from './offline/registerSw';
 import { attachGlobalBreadcrumbListeners, BreadcrumbTracker } from './telemetry/breadcrumbs';
 import { SoloViewController } from './views/soloView';
+
+registerServiceWorker();
+
+const networkStatus = new NetworkStatusTracker();
+networkStatus.attachWindowListeners();
 
 const root = document.getElementById('app');
 if (!root) throw new Error('Missing #app root element');
@@ -168,7 +178,7 @@ let soloOpeningCurve: SoloAnimationCurveConfig = loadSoloOpeningCurve();
 let hydratedSettingsUserId: string | null = null;
 let settingsHydrateReqId = 0;
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingSettingsPatch: Partial<UserSettings> = {};
+let pendingSettingsPatch: Partial<UserSettings> = loadPendingSettingsSync();
 document.documentElement.classList.toggle('no-animations', !enableAnimations);
 const applyUiThemeAttribute = (theme: UiTheme): void => {
   if (theme === 'clean') {
@@ -185,32 +195,63 @@ const soundEngine = new SoundEngine({
   volume: loadSoundVolume(),
 });
 
-const flushSettingsSync = (): void => {
+const hasStoredAuthToken = (): boolean => {
+  try {
+    return Boolean(window.localStorage.getItem('ms_comp_token'));
+  } catch {
+    return false;
+  }
+};
+
+const flushSettingsSync = async (): Promise<void> => {
   if (settingsSyncTimer) {
     clearTimeout(settingsSyncTimer);
     settingsSyncTimer = null;
   }
-  const patch = pendingSettingsPatch;
-  pendingSettingsPatch = {};
+  const patch = { ...pendingSettingsPatch };
   if (Object.keys(patch).length === 0) return;
   const snap = client.getSnapshot();
-  if (!snap.token || !snap.user || snap.user.isGuest) return;
-  void client.updateSettings(patch).catch(() => {
-    // Offline or transient sync failure: keep localStorage values cleanly.
-  });
+  if (!snap.token || !snap.user || snap.user.isGuest || networkStatus.isOffline()) return;
+  try {
+    await client.updateSettings(patch);
+    const remaining: Partial<UserSettings> = {};
+    for (const [k, v] of Object.entries(pendingSettingsPatch) as Array<[keyof UserSettings, UserSettings[keyof UserSettings]]>) {
+      if (patch[k] !== v) {
+        (remaining as Record<string, unknown>)[k] = v;
+      }
+    }
+    pendingSettingsPatch = remaining;
+    savePendingSettingsSync(pendingSettingsPatch);
+    networkStatus.reportNetworkSuccess();
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  } catch (err) {
+    pendingSettingsPatch = { ...patch, ...pendingSettingsPatch };
+    savePendingSettingsSync(pendingSettingsPatch);
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  }
 };
 
 const scheduleSettingsSync = (patch: Partial<UserSettings>, delayMs = 300): void => {
   const snap = client.getSnapshot();
-  if (!snap.token || !snap.user || snap.user.isGuest) return;
+  const isRegistered = Boolean(snap.user && !snap.user.isGuest);
+  const canQueueOffline = !snap.user && hasStoredAuthToken();
+  if (!isRegistered && !canQueueOffline) return;
   pendingSettingsPatch = { ...pendingSettingsPatch, ...patch };
+  savePendingSettingsSync(pendingSettingsPatch);
   if (settingsSyncTimer) clearTimeout(settingsSyncTimer);
+  if (!snap.token || !isRegistered || networkStatus.isOffline()) {
+    return;
+  }
   if (delayMs <= 0) {
-    flushSettingsSync();
+    void flushSettingsSync();
     return;
   }
   settingsSyncTimer = setTimeout(() => {
-    flushSettingsSync();
+    void flushSettingsSync();
   }, delayMs);
 };
 
@@ -254,25 +295,40 @@ const applyLocalDangerAlertEnabled = (enabled: boolean, syncRemote: boolean): vo
 };
 
 const hydrateServerSettings = async (userId: string): Promise<void> => {
+  if (networkStatus.isOffline()) return;
   const reqId = ++settingsHydrateReqId;
   try {
+    if (Object.keys(pendingSettingsPatch).length > 0) {
+      await flushSettingsSync();
+    }
     const { settings } = await client.fetchSettings();
+    networkStatus.reportNetworkSuccess();
     const cur = client.getSnapshot();
     if (reqId !== settingsHydrateReqId || !cur.user || cur.user.isGuest || cur.user.userId !== userId) {
       return;
     }
-    soundEngine.setPreset(settings.soundPreset);
-    saveSoundPreset(settings.soundPreset);
-    soundEngine.setVolume(settings.soundVolume);
-    saveSoundVolume(settings.soundVolume);
-
-    enableAnimations = settings.enableAnimations;
-    saveAnimationsEnabled(enableAnimations);
-    document.documentElement.classList.toggle('no-animations', !enableAnimations);
-
-    applyLocalLeftClickChord(settings.leftClickChord, false);
-    applyLocalMatchProgressDisplay(settings.matchProgressDisplay, false);
-    applyLocalDangerAlertEnabled(settings.dangerAlertEnabled, false);
+    if (pendingSettingsPatch.soundPreset === undefined) {
+      soundEngine.setPreset(settings.soundPreset);
+      saveSoundPreset(settings.soundPreset);
+    }
+    if (pendingSettingsPatch.soundVolume === undefined) {
+      soundEngine.setVolume(settings.soundVolume);
+      saveSoundVolume(settings.soundVolume);
+    }
+    if (pendingSettingsPatch.enableAnimations === undefined) {
+      enableAnimations = settings.enableAnimations;
+      saveAnimationsEnabled(enableAnimations);
+      document.documentElement.classList.toggle('no-animations', !enableAnimations);
+    }
+    if (pendingSettingsPatch.leftClickChord === undefined) {
+      applyLocalLeftClickChord(settings.leftClickChord, false);
+    }
+    if (pendingSettingsPatch.matchProgressDisplay === undefined) {
+      applyLocalMatchProgressDisplay(settings.matchProgressDisplay, false);
+    }
+    if (pendingSettingsPatch.dangerAlertEnabled === undefined) {
+      applyLocalDangerAlertEnabled(settings.dangerAlertEnabled, false);
+    }
 
     if (lastRenderedView === 'match') {
       matchView.setAnimationsEnabled(enableAnimations, mainSlot);
@@ -284,7 +340,10 @@ const hydrateServerSettings = async (userId: string): Promise<void> => {
       settingsView.patch(mainSlot, cur);
     }
     render();
-  } catch {
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
     // Offline or unavailable: keep latest local preferences silently.
   }
 };
@@ -447,18 +506,24 @@ const render = (): void => {
   }
 
   // 2. Update error banner only when error changes (smooth exit when cleared).
-  const errorKey = snap.lastError ? `${snap.lastError.code}:${snap.lastError.atMs}` : '';
+  const suppressOfflineToast =
+    networkStatus.isOffline() &&
+    snap.lastError !== null &&
+    snap.lastError.code !== 'SESSION_REPLACED' &&
+    snap.lastError.code !== 'ROOM_KICKED';
+  const visibleError = suppressOfflineToast ? null : snap.lastError;
+  const errorKey = visibleError ? `${visibleError.code}:${visibleError.atMs}` : '';
   if (errorKey !== lastErrorKey) {
     lastErrorKey = errorKey;
     if (errorExitTimer) {
       clearTimeout(errorExitTimer);
       errorExitTimer = null;
     }
-    if (snap.lastError) {
+    if (visibleError) {
       const errText =
-        snap.lastError.code === 'ROOM_KICKED'
-          ? escapeHtml(snap.lastError.message)
-          : `<strong>${escapeHtml(snap.lastError.code)}:</strong> ${escapeHtml(snap.lastError.message)}`;
+        visibleError.code === 'ROOM_KICKED'
+          ? escapeHtml(visibleError.message)
+          : `<strong>${escapeHtml(visibleError.code)}:</strong> ${escapeHtml(visibleError.message)}`;
       errorSlot.innerHTML = `
         <div class="toast-error">
           <span>${errText}</span>
@@ -1190,6 +1255,7 @@ const handleLogout = (): void => {
     settingsSyncTimer = null;
   }
   pendingSettingsPatch = {};
+  clearPendingSettingsSync();
   settingsHydrateReqId++;
   hydratedSettingsUserId = null;
   closeAllOverlaysSilently();
@@ -1217,6 +1283,7 @@ const feedbackModal = new FeedbackModalController({
     return 'lobby';
   },
   isAnimationsEnabled: () => enableAnimations,
+  isOffline: () => networkStatus.isOffline(),
   getBreadcrumbs: () => breadcrumbs.getAll(),
   onOpen: () => {
     breadcrumbs.record('modal', 'open', 'feedback');
@@ -1264,6 +1331,7 @@ const authBar = new AuthBarController(
   () => debugModeEnabled,
   () => viewingDebugLab,
   () => openDebugLab(),
+  () => networkStatus.isOffline(),
 );
 const openDebugLab = (pushUrl = true): void => {
   if (!debugModeEnabled) return;
@@ -1300,6 +1368,8 @@ const settingsView = new SettingsViewController({
   getNumberColorMode: () => numberColorMode,
   isTouchHoverEnabled: () => touchHoverEnabled,
   isDebugModeEnabled: () => debugModeEnabled,
+  isOffline: () => networkStatus.isOffline(),
+  hasPendingSettingsSync: () => Object.keys(pendingSettingsPatch).length > 0,
   getSoloWinCurve: () => soloWinCurve,
   getSoloOpeningCurve: () => soloOpeningCurve,
   onChangeSoundPreset: (preset) => {
@@ -1483,6 +1553,13 @@ const lobbyView = new LobbyViewController(
   () => selectTab('play'),
   () => soloView.getSavedActiveRun(),
   () => resumeSolo(),
+  () => networkStatus.isOffline(),
+  (err) => {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  },
+  () => networkStatus.reportNetworkSuccess(),
 );
 const roomView = new RoomViewController(
   client,
@@ -1765,6 +1842,8 @@ client.subscribe((snap) => {
     hydratedSettingsUserId = null;
   }
   if (snap.connectionStatus === 'CONNECTED' && prevConnectionStatus !== 'CONNECTED') {
+    networkStatus.reportNetworkSuccess();
+    void flushSettingsSync();
     void soloView.syncCloud();
   }
   prevConnectionStatus = snap.connectionStatus;
@@ -1772,26 +1851,65 @@ client.subscribe((snap) => {
   render();
 });
 
-window.addEventListener('online', () => {
+networkStatus.subscribe((offline) => {
+  if (offline) {
+    render();
+    return;
+  }
+  const snap = client.getSnapshot();
+  if (!snap.user) {
+    void client
+      .restoreSession()
+      .then((restored) => {
+        if (!restored && !client.getSnapshot().token) {
+          client.connectPresence();
+        }
+        void flushSettingsSync();
+        void soloView.syncCloud();
+        if (lastRenderedView === 'lobby' && (activeTab === 'leaderboard' || activeTab === 'history')) {
+          void lobbyView.refreshData();
+        }
+        render();
+      })
+      .catch(() => {
+        render();
+      });
+    return;
+  }
+  if (snap.connectionStatus === 'DISCONNECTED') {
+    client.connectSocket();
+  }
+  void flushSettingsSync();
   void soloView.syncCloud();
+  if (lastRenderedView === 'lobby' && (activeTab === 'leaderboard' || activeTab === 'history')) {
+    void lobbyView.refreshData();
+  }
+  render();
 });
 
 async function bootstrap(): Promise<void> {
-  const restored = await client.restoreSession();
-  // Deep-link support: if opening /?room=CODE while signed out, jump straight in as Guest!
-  if (!restored && pendingRoomCode) {
-    try {
-      await client.loginAsGuest();
-    } catch {
-      // Leave on landing screen if guest creation fails
+  if (!networkStatus.isOffline()) {
+    const restored = await client.restoreSession();
+    // Deep-link support: if opening /?room=CODE while signed out, jump straight in as Guest!
+    if (!restored && pendingRoomCode) {
+      try {
+        await client.loginAsGuest();
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          networkStatus.reportNetworkFailure();
+        }
+        // Leave on landing screen if guest creation fails
+      }
     }
-  }
-  if (!client.getSnapshot().token) {
-    client.connectPresence();
+    if (!client.getSnapshot().token && !networkStatus.isOffline()) {
+      client.connectPresence();
+    }
   }
   if (initialRoute.view === 'lobby' && initialRoute.tab !== 'play') {
     lobbyView.setActiveTab(initialRoute.tab);
-    void lobbyView.refreshData();
+    if (!networkStatus.isOffline()) {
+      void lobbyView.refreshData();
+    }
   } else if (viewingSolo) {
     if (initialRoute.view === 'solo' && initialRoute.subView === 'play') {
       if (!soloView.resumeSavedRun(false)) {
@@ -1834,7 +1952,9 @@ async function bootstrap(): Promise<void> {
     lobbyView.setActiveTab('play');
     router.replace({ view: 'lobby', tab: 'play' });
   }
-  void soloView.syncCloud();
+  if (!networkStatus.isOffline()) {
+    void soloView.syncCloud();
+  }
   render();
 }
 

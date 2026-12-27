@@ -57,6 +57,7 @@ export class AuthBarController {
     private readonly isDebugModeEnabled?: () => boolean,
     private readonly isViewingDebugLab?: () => boolean,
     private readonly onOpenDebugLab?: () => void,
+    private readonly isOffline?: () => boolean,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
@@ -94,6 +95,7 @@ export class AuthBarController {
       this.isViewingOwnProfile?.() ? '1' : '0',
       this.isDebugModeEnabled?.() ? '1' : '0',
       this.isViewingDebugLab?.() ? '1' : '0',
+      this.isOffline?.() ? '1' : '0',
       this.getActiveTab?.() ?? '',
       this.modalMode ?? '',
       this.modalError,
@@ -111,8 +113,12 @@ export class AuthBarController {
     const indicator = root.querySelector('#online-players-indicator') as HTMLElement | null;
     if (!indicator) return;
     const countEl = root.querySelector('#online-players-count') as HTMLElement | null;
-    indicator.classList?.toggle('is-queued-pulse', snap.queueMode !== null && this._isAnimationsEnabled());
-    if (snap.onlineCount === null) {
+    const offline = Boolean(this.isOffline?.());
+    indicator.classList?.toggle(
+      'is-queued-pulse',
+      !offline && snap.queueMode !== null && this._isAnimationsEnabled(),
+    );
+    if (offline || snap.onlineCount === null) {
       indicator.hidden = true;
       indicator.setAttribute('aria-label', '');
       indicator.setAttribute('title', '');
@@ -160,19 +166,21 @@ export class AuthBarController {
   }
 
   render(snap: ClientSnapshot): string {
-    const showConnWarning = Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
+    const offline = Boolean(this.isOffline?.());
+    const showConnWarning = offline || Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
     const connClass =
-      snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING'
+      !offline && (snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING')
         ? 'reconnecting'
         : 'offline';
-    const connLabel =
-      snap.connectionStatus === 'RECONNECTING'
+    const connLabel = offline
+      ? 'Offline'
+      : snap.connectionStatus === 'RECONNECTING'
         ? 'Reconnecting'
         : snap.connectionStatus === 'CONNECTING'
           ? 'Connecting'
           : 'Offline';
 
-    const hasOnline = snap.onlineCount !== null;
+    const hasOnline = !offline && snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
     const activeTab = this.getActiveTab?.() ?? null;
     const profileActive = Boolean(this.isViewingOwnProfile?.());
@@ -228,7 +236,7 @@ export class AuthBarController {
       ? snap.user.isGuest
         ? `<button type="button" class="topbar-icon-btn topbar-profile-btn is-guest${profileActive ? ' is-active' : ''}" id="btn-open-profile" aria-label="Guest profile" title="${escapeHtml(snap.user.username)} (Guest)">${TOPBAR_ICON_USER}<span class="topbar-profile-name">Guest</span></button>`
         : `<button type="button" class="topbar-icon-btn topbar-profile-btn${profileActive ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${TOPBAR_ICON_USER}<span class="topbar-profile-name">${escapeHtml(snap.user.username)}</span></button>`
-      : `<button type="button" class="btn btn-sm topbar-signin-btn" id="btn-open-login">Sign In</button>`;
+      : `<button type="button" class="btn btn-sm topbar-signin-btn" id="btn-open-login"${offline ? ' disabled title="Offline — connect to play online"' : ''}>Sign In</button>`;
 
     const modalHtml = this.modalMode
       ? `
@@ -282,7 +290,7 @@ export class AuthBarController {
           </div>
           ${feedbackBtnHtml}
           <div class="topbar-right">
-            ${snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
+            ${!offline && snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
             ${settingsBtnHtml}
             ${profileHtml}
           </div>

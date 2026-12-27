@@ -6590,6 +6590,27 @@ select {
   color: var(--text-muted);
 }
 
+.play-offline-note,
+.settings-offline-note,
+.tab-offline-note {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--warn);
+  border-radius: 3px;
+  background: var(--warn-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.settings-offline-note {
+  margin-top: 8px;
+}
+
+.play-card.is-offline-card .play-card-head .play-card-meta {
+  color: var(--warn);
+}
+
 .play-cta-btn {
   width: 100%;
   height: 42px;

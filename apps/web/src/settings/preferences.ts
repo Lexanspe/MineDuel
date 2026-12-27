@@ -1,4 +1,4 @@
-import type { MatchProgressDisplay } from '@minesweeper/protocol';
+import type { MatchProgressDisplay, UserSettings } from '@minesweeper/protocol';
 import { isSoundPresetId } from '../audio/presets';
 import { DEFAULT_SOUND_PRESET, DEFAULT_SOUND_VOLUME } from '../audio/soundEngine';
 import type { SoundPresetId } from '../audio/types';
@@ -22,6 +22,7 @@ const DANGER_ALERT_STORAGE_KEY = 'ms_comp_danger_alert';
 const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
 const SOLO_WIN_CURVE_STORAGE_KEY = 'ms_comp_solo_win_curve';
 const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
+export const PENDING_SETTINGS_SYNC_KEY = 'ms_comp_pending_settings_sync';
 
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
@@ -664,6 +665,73 @@ export function saveSoloOpeningCurve(curve: SoloAnimationCurveConfig): void {
   const normalized = normalizeSoloOpeningCurve(curve);
   try {
     window.localStorage.setItem(SOLO_OPENING_CURVE_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+const VALID_MATCH_PROGRESS_DISPLAYS = new Set<MatchProgressDisplay>([
+  'both',
+  'opponent',
+  'self',
+]);
+
+function normalizePendingSettingsPatch(raw: unknown): Partial<UserSettings> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const src = raw as Record<string, unknown>;
+  const out: { -readonly [K in keyof UserSettings]?: UserSettings[K] } = {};
+  if (typeof src.soundPreset === 'string' && isSoundPresetId(src.soundPreset)) {
+    out.soundPreset = src.soundPreset;
+  }
+  if (typeof src.soundVolume === 'number' && Number.isFinite(src.soundVolume)) {
+    out.soundVolume = Math.max(0, Math.min(1, src.soundVolume));
+  }
+  if (typeof src.enableAnimations === 'boolean') {
+    out.enableAnimations = src.enableAnimations;
+  }
+  if (typeof src.leftClickChord === 'boolean') {
+    out.leftClickChord = src.leftClickChord;
+  }
+  if (
+    typeof src.matchProgressDisplay === 'string' &&
+    VALID_MATCH_PROGRESS_DISPLAYS.has(src.matchProgressDisplay as MatchProgressDisplay)
+  ) {
+    out.matchProgressDisplay = src.matchProgressDisplay as MatchProgressDisplay;
+  }
+  if (typeof src.dangerAlertEnabled === 'boolean') {
+    out.dangerAlertEnabled = src.dangerAlertEnabled;
+  }
+  return out;
+}
+
+export function loadPendingSettingsSync(): Partial<UserSettings> {
+  try {
+    const raw = window.localStorage.getItem(PENDING_SETTINGS_SYNC_KEY);
+    if (!raw) return {};
+    return normalizePendingSettingsPatch(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function savePendingSettingsSync(patch: Partial<UserSettings>): void {
+  const normalized = normalizePendingSettingsPatch(patch);
+  try {
+    if (Object.keys(normalized).length === 0) {
+      window.localStorage.removeItem(PENDING_SETTINGS_SYNC_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_SETTINGS_SYNC_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function clearPendingSettingsSync(): void {
+  try {
+    window.localStorage.removeItem(PENDING_SETTINGS_SYNC_KEY);
   } catch {
     // ignore storage access errors
   }

@@ -217,6 +217,8 @@ export interface SettingsViewOptions {
   readonly getMatchProgressDisplay?: () => MatchProgressDisplay;
   readonly isDangerAlertEnabled?: () => boolean;
   readonly isDebugModeEnabled?: () => boolean;
+  readonly isOffline?: () => boolean;
+  readonly hasPendingSettingsSync?: () => boolean;
   readonly getSoloWinCurve?: () => SoloWinCurveConfig;
   readonly getSoloOpeningCurve?: () => SoloAnimationCurveConfig;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
@@ -368,6 +370,7 @@ export class SettingsViewController {
   }
 
   private renderVisibilityControl(snap: ClientSnapshot): string {
+    const offline = Boolean(this.opts.isOffline?.());
     if (snap.user && !snap.user.isGuest) {
       const isPublic = snap.user.isProfilePublic !== false;
       const errHtml = this.visibilityError
@@ -380,7 +383,8 @@ export class SettingsViewController {
             class="btn btn-sm profile-vis-btn${isPublic ? '' : ' is-private'}"
             id="btn-settings-visibility"
             aria-pressed="${isPublic ? 'true' : 'false'}"
-            ${this.visibilityBusy ? 'disabled' : ''}
+            ${this.visibilityBusy || offline ? 'disabled' : ''}
+            ${offline ? 'title="Offline — connect to update visibility"' : ''}
           >${this.visibilityBusy ? 'Saving...' : isPublic ? 'Public' : 'Private'}</button>
           ${errHtml}
         </div>
@@ -390,6 +394,11 @@ export class SettingsViewController {
   }
 
   private renderAccountSection(snap: ClientSnapshot): string {
+    const offline = Boolean(this.opts.isOffline?.());
+    const pendingSync = Boolean(this.opts.hasPendingSettingsSync?.());
+    const offlineNote = offline
+      ? `<div class="settings-offline-note">${pendingSync ? 'Offline — local changes pending sync.' : 'Offline — settings are saved locally and will sync when online.'}</div>`
+      : '';
     if (snap.user) {
       const acctType = snap.user.isGuest ? 'Guest session' : 'Registered account';
       return `
@@ -400,9 +409,10 @@ export class SettingsViewController {
           </div>
           <button type="button" class="btn btn-danger btn-sm settings-logout-btn" id="btn-settings-logout">Logout</button>
         </div>
+        ${offlineNote}
       `;
     }
-    return `<div class="muted settings-toggle-desc">Not signed in — settings are saved locally on this device.</div>`;
+    return `<div class="muted settings-toggle-desc">Not signed in — settings are saved locally on this device.</div>${offlineNote}`;
   }
 
   private getThemeDescription(theme: UiTheme): string {
@@ -953,7 +963,7 @@ export class SettingsViewController {
                 <div class="settings-toggle-title">Feedback</div>
                 <div class="muted settings-toggle-desc">Spot a bug or have an idea? Send a quick note.</div>
               </div>
-              <button type="button" class="btn btn-sm settings-feedback-btn" id="btn-settings-feedback">${FEEDBACK_ICON_SVG}<span>Send Feedback</span></button>
+              <button type="button" class="btn btn-sm settings-feedback-btn" id="btn-settings-feedback"${this.opts.isOffline?.() ? ' disabled title="Offline — connect to send feedback"' : ''}>${FEEDBACK_ICON_SVG}<span>Send Feedback</span></button>
             </div>
           </div>
         </section>
@@ -1172,6 +1182,17 @@ export class SettingsViewController {
       visSlot.querySelector('#btn-settings-visibility')?.addEventListener('click', () => {
         this.opts.onToggleProfileVisibility();
       });
+    }
+
+    const feedbackBtn = root.querySelector('#btn-settings-feedback') as HTMLButtonElement | null;
+    if (feedbackBtn) {
+      const offline = Boolean(this.opts.isOffline?.());
+      feedbackBtn.disabled = offline;
+      if (offline) {
+        feedbackBtn.setAttribute('title', 'Offline — connect to send feedback');
+      } else {
+        feedbackBtn.removeAttribute('title');
+      }
     }
 
     const acctSlot = root.querySelector('#settings-account-slot');

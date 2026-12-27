@@ -38,6 +38,7 @@ export interface FeedbackModalOptions {
   readonly getUiTheme: () => UiTheme;
   readonly getMode: () => string;
   readonly isAnimationsEnabled: () => boolean;
+  readonly isOffline?: () => boolean;
   readonly getBreadcrumbs?: () => readonly FeedbackBreadcrumb[];
   readonly onOpen?: () => void;
   readonly onClose?: (fromHistory: boolean) => void;
@@ -229,6 +230,13 @@ export class FeedbackModalController {
     }
     if (message.length > MAX_FEEDBACK_LENGTH) {
       this.statusText = `Message must be ${MAX_FEEDBACK_LENGTH} characters or fewer.`;
+      this.statusTone = 'error';
+      this.patchStatus(root);
+      return;
+    }
+
+    if (this.opts.isOffline?.()) {
+      this.statusText = 'Offline — connect to send feedback.';
       this.statusTone = 'error';
       this.patchStatus(root);
       return;
