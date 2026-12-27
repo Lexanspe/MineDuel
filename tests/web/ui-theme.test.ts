@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PublicCellState } from '@minesweeper/protocol';
@@ -552,15 +554,13 @@ describe('Clean UI & board theme', () => {
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     // Single-color flat flag icon (zero red #ca3431 in Clean mode).
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
-    // Exactly 1 subtle interior divider tick between the 2 adjacent revealed cells (zero ticks on outer/flagged edges).
-    const dividerStrokes = pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER);
-    expect(dividerStrokes).toHaveLength(1);
-    expect(dividerStrokes[0]?.lineCap).toBe('round');
-    expect(dividerStrokes[0]?.moveCount).toBe(1);
+    // Divider ticks between revealed cells wait until both cells finish their reveal wave (no early edge patches).
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // still zero hidden grid lines
 
     // After animations settle, digits render crisp, centered, and at reduced font size (0.48 * cellSize).
     texts.length = 0;
+    pathStrokes.length = 0;
     renderer.render({
       boardKey: 'clean-island-test',
       width: 3,
@@ -574,6 +574,11 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1400)).toBe(false);
     expect(texts.map((t) => t.text)).toEqual(['1', '2']);
     expect(texts[0]?.font).toContain(`${expectedFontPx}px`);
+    // Exactly 1 subtle interior divider tick between the 2 adjacent settled revealed cells (zero ticks on outer/flagged edges).
+    const dividerStrokes = pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER);
+    expect(dividerStrokes).toHaveLength(1);
+    expect(dividerStrokes[0]?.lineCap).toBe('round');
+    expect(dividerStrokes[0]?.moveCount).toBe(1);
 
     // Flagged cells get their distinct background color and continuous revealed-bg dividing border against hidden cells, with zero revealed dividers.
     pathFills.length = 0;
@@ -1395,5 +1400,101 @@ describe('Clean UI & board theme', () => {
       // Original cells array is never mutated.
       expect(baseCells[1]).toBe('hidden');
     }
+  });
+
+  it('keeps Clean unrevealed contour corners and dividers deferred until reveal wave cells settle', () => {
+    const { canvas, pathFills, pathStrokes } = createMockCanvas();
+    const renderer = new BoardRenderer(canvas, {
+      interactive: false,
+      callbacks: {
+        isAnimationsEnabled: () => true,
+        getUiTheme: () => 'clean',
+      },
+    });
+
+    const hiddenBoard: PublicCellState[] = Array.from({ length: 16 }, () => 'hidden');
+    const values = new Int8Array(16).fill(1);
+
+    // Baseline all-hidden board at t = 1000.
+    renderer.render({
+      boardKey: 'clean-wave-contour-sync',
+      width: 4,
+      height: 4,
+      cells: hiddenBoard,
+      values,
+      nowMs: 1000,
+    });
+
+    // Reveal a 3x3 top-left pocket at t = 1050 (wave cells are waiting/animating).
+    const pocketBoard: PublicCellState[] = [
+      'revealed', 'revealed', 'revealed', 'hidden',
+      'revealed', 'revealed', 'revealed', 'hidden',
+      'revealed', 'revealed', 'revealed', 'hidden',
+      'hidden', 'hidden', 'hidden', 'hidden',
+    ];
+    pathFills.length = 0;
+    pathStrokes.length = 0;
+    renderer.render({
+      boardKey: 'clean-wave-contour-sync',
+      width: 4,
+      height: 4,
+      cells: pocketBoard,
+      values,
+      nowMs: 1050,
+    });
+
+    expect(renderer.hasActiveAnimations(1050)).toBe(true);
+    const pendingHiddenFill = pathFills.find(
+      (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
+    );
+    expect(pendingHiddenFill?.arcTos).toHaveLength(4);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
+
+    // After reveal wave finishes at t = 2000, unrevealed contour carves the L-shape (>4 corners) and dividers render.
+    pathFills.length = 0;
+    pathStrokes.length = 0;
+    renderer.render({
+      boardKey: 'clean-wave-contour-sync',
+      width: 4,
+      height: 4,
+      cells: pocketBoard,
+      values,
+      nowMs: 2000,
+    });
+
+    expect(renderer.hasActiveAnimations(2000)).toBe(false);
+    const settledHiddenFill = pathFills.find(
+      (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
+    );
+    expect((settledHiddenFill?.arcTos.length ?? 0)).toBeGreaterThan(4);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(1);
+  });
+
+  it('keeps solo-board-expand and solo-board-exit keyframes free of clip-path and border-radius', () => {
+    const cssPath = resolve(process.cwd(), 'apps/web/src/styles.css');
+    const css = readFileSync(cssPath, 'utf8');
+    const extractBlock = (name: string): string => {
+      const start = css.indexOf(`@keyframes ${name}`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      let depth = 0;
+      let started = false;
+      for (let i = start; i < css.length; i++) {
+        if (css[i] === '{') {
+          depth++;
+          started = true;
+        } else if (css[i] === '}') {
+          depth--;
+          if (started && depth === 0) {
+            return css.slice(start, i + 1);
+          }
+        }
+      }
+      return '';
+    };
+
+    const expandBlock = extractBlock('solo-board-expand');
+    const exitBlock = extractBlock('solo-board-exit');
+    expect(expandBlock).not.toMatch(/clip-path|border-radius/i);
+    expect(exitBlock).not.toMatch(/clip-path|border-radius/i);
   });
 });

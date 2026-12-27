@@ -2155,21 +2155,40 @@ export class BoardRenderer {
     ctx.fillStyle = palette.cleanRevealedBg;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Subtle, short, low-contrast centered tick marks strictly between adjacent revealed cells.
+    // Revealed cells still waiting/animating in a reveal wave keep contributing to the unrevealed
+    // contour, so its rounded corners, concave fillets, and edge patches only change once each
+    // adjacent cell finishes its own reveal (never popping in ahead of the wave).
+    // 0 = settled, 1 = waiting, 2 = animating.
+    const revealPending = this.anim.hasCellAnims() ? new Uint8Array(data.cells.length) : null;
+    let anyRevealPending = false;
+    if (revealPending) {
+      for (let i = 0; i < data.cells.length; i++) {
+        if (data.cells[i] !== 'revealed') continue;
+        const ca = this.anim.getCellAnim(i, nowMs);
+        if (ca && ca.type === 'reveal') {
+          revealPending[i] = ca.waiting ? 1 : 2;
+          anyRevealPending = true;
+        }
+      }
+    }
+    const isRevealSettled = (idx: number): boolean =>
+      (data.cells[idx] ?? 'hidden') === 'revealed' && (!revealPending || revealPending[idx] === 0);
+
+    // Subtle, short, low-contrast centered tick marks strictly between adjacent settled revealed cells.
     const tickInset = s * 0.36;
     ctx.beginPath();
     let hasDividers = false;
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
-        if ((data.cells[y * data.width + x] ?? 'hidden') !== 'revealed') continue;
+        if (!isRevealSettled(y * data.width + x)) continue;
         const px = x * s;
         const py = y * s;
-        if (x + 1 < data.width && (data.cells[y * data.width + (x + 1)] ?? 'hidden') === 'revealed') {
+        if (x + 1 < data.width && isRevealSettled(y * data.width + (x + 1))) {
           ctx.moveTo(px + s, py + tickInset);
           ctx.lineTo(px + s, py + s - tickInset);
           hasDividers = true;
         }
-        if (y + 1 < data.height && (data.cells[(y + 1) * data.width + x] ?? 'hidden') === 'revealed') {
+        if (y + 1 < data.height && isRevealSettled((y + 1) * data.width + x)) {
           ctx.moveTo(px + tickInset, py + s);
           ctx.lineTo(px + s - tickInset, py + s);
           hasDividers = true;
@@ -2184,62 +2203,66 @@ export class BoardRenderer {
     }
 
     // Reveal pop-in transitions and crisp centered digits.
+    const drawRevealedCell = (x: number, y: number, idx: number): void => {
+      const px = x * s;
+      const py = y * s;
+      const cellAnim = this.anim.getCellAnim(idx, nowMs);
+
+      if (cellAnim && cellAnim.type === 'reveal') {
+        // Waiting cells are covered by the unrevealed contour itself (exact rounded geometry).
+        if (cellAnim.waiting) return;
+        const fillP = cellAnim.progress;
+        // Composites to the same color as fading the hidden backdrop out, but drawn over the
+        // unrevealed contour that still includes this cell until its reveal completes.
+        if (fillP > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, fillP);
+          ctx.fillStyle = palette.cleanRevealedBg;
+          ctx.fillRect(px, py, s, s);
+          ctx.restore();
+        }
+
+        const coreScale = 0.34 + 0.66 * fillP;
+        const coreSize = s * coreScale;
+        const coreX = px + (s - coreSize) / 2;
+        const coreY = py + (s - coreSize) / 2;
+        ctx.fillStyle = palette.cleanRevealedBg;
+        this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, rInnerConvex * coreScale);
+        ctx.fill();
+
+        const accentAlpha = 0.16 * (1 - cellAnim.progress);
+        if (accentAlpha > 0.005) {
+          ctx.fillStyle = `rgba(129, 182, 76, ${accentAlpha.toFixed(3)})`;
+          ctx.fill();
+        }
+      }
+
+      const v = data.values[idx] ?? 0;
+      if (v > 0) {
+        ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
+        if (cellAnim && cellAnim.type === 'reveal') {
+          if (cellAnim.raw <= 0.18) return;
+          const numT = cellAnim.progress;
+          const scale = 0.66 + 0.34 * numT + 0.04 * Math.sin(numT * Math.PI);
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, numT * 1.25);
+          ctx.translate(px + s / 2, py + s / 2 + 0.5);
+          ctx.scale(scale, scale);
+          ctx.fillText(String(v), 0, 0);
+          ctx.restore();
+        } else {
+          ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
+        }
+      }
+    };
+
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
         if ((data.cells[idx] ?? 'hidden') !== 'revealed') continue;
-        const px = x * s;
-        const py = y * s;
-        const cellAnim = this.anim.getCellAnim(idx, nowMs);
-
-        if (cellAnim && cellAnim.type === 'reveal') {
-          if (cellAnim.waiting) {
-            ctx.fillStyle = palette.cleanHiddenBg;
-            ctx.fillRect(px, py, s, s);
-            continue;
-          }
-          const fillP = cellAnim.progress;
-          const backdropAlpha = 1 - fillP;
-          if (backdropAlpha > 0.01) {
-            ctx.save();
-            ctx.globalAlpha = backdropAlpha;
-            ctx.fillStyle = palette.cleanHiddenBg;
-            ctx.fillRect(px, py, s, s);
-            ctx.restore();
-          }
-
-          const coreScale = 0.34 + 0.66 * fillP;
-          const coreSize = s * coreScale;
-          const coreX = px + (s - coreSize) / 2;
-          const coreY = py + (s - coreSize) / 2;
-          ctx.fillStyle = palette.cleanRevealedBg;
-          this.drawRoundedRectPath(ctx, coreX, coreY, coreSize, coreSize, rInnerConvex * coreScale);
-          ctx.fill();
-
-          const accentAlpha = 0.16 * (1 - cellAnim.progress);
-          if (accentAlpha > 0.005) {
-            ctx.fillStyle = `rgba(129, 182, 76, ${accentAlpha.toFixed(3)})`;
-            ctx.fill();
-          }
-        }
-
-        const v = data.values[idx] ?? 0;
-        if (v > 0) {
-          ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
-          if (cellAnim && cellAnim.type === 'reveal') {
-            if (cellAnim.raw <= 0.18) continue;
-            const numT = cellAnim.progress;
-            const scale = 0.66 + 0.34 * numT + 0.04 * Math.sin(numT * Math.PI);
-            ctx.save();
-            ctx.globalAlpha = Math.min(1, numT * 1.25);
-            ctx.translate(px + s / 2, py + s / 2 + 0.5);
-            ctx.scale(scale, scale);
-            ctx.fillText(String(v), 0, 0);
-            ctx.restore();
-          } else {
-            ctx.fillText(String(v), px + s / 2, py + s / 2 + 0.5);
-          }
-        }
+        // Pending reveal cells are drawn after the unrevealed contour (which still covers them).
+        if (revealPending && revealPending[idx] !== 0) continue;
+        drawRevealedCell(x, y, idx);
       }
     }
 
@@ -2257,7 +2280,16 @@ export class BoardRenderer {
     }
 
     // Layer 2: Unrevealed (`hidden`) regions only (flagged cells are outside so borders stay straight under flags).
-    const unrevLoops = tracePaddedUnrevealedLoops(visualCells, data.width, data.height, 'split');
+    // Pending reveal-wave cells stay inside the traced contour until their own reveal completes.
+    let contourCells: readonly PublicCellState[] = visualCells;
+    if (revealPending && anyRevealPending) {
+      const next = visualCells.slice();
+      for (let i = 0; i < next.length; i++) {
+        if (revealPending[i] !== 0) next[i] = 'hidden';
+      }
+      contourCells = next;
+    }
+    const unrevLoops = tracePaddedUnrevealedLoops(contourCells, data.width, data.height, 'split');
     if (unrevLoops.length > 0) {
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
       this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
@@ -2320,6 +2352,17 @@ export class BoardRenderer {
       }
 
       ctx.restore();
+    }
+
+    // Layer 2a: Animating reveal-wave cells drawn on top of the contour that still includes them.
+    if (revealPending && anyRevealPending) {
+      for (let y = visMinY; y <= visMaxY; y++) {
+        for (let x = visMinX; x <= visMaxX; x++) {
+          const idx = y * data.width + x;
+          if (revealPending[idx] !== 2) continue;
+          drawRevealedCell(x, y, idx);
+        }
+      }
     }
 
     // Layer 2b: Flagged tiles rendered independently with distinct bg and clipped revealed-bg border.

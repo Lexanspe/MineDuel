@@ -893,6 +893,11 @@ export class BoardAnimationController {
     };
   }
 
+  /** Cheap check so renderers can skip per-cell animation scans when nothing is queued. */
+  hasCellAnims(): boolean {
+    return this.enabled && this.cellAnims.size > 0;
+  }
+
   hasActive(nowMs: number): boolean {
     if (!this.enabled) return false;
     this.prune(nowMs);
