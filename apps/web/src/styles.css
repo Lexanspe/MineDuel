@@ -5960,7 +5960,7 @@ select {
   gap: 10px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
   justify-self: start;
 }
 
@@ -7887,7 +7887,7 @@ select {
   gap: 10px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
   justify-self: start;
 }
 
@@ -8035,6 +8035,10 @@ select {
 }
 
 @media (max-width: 639px) {
+  .topbar-left {
+    overflow: hidden;
+  }
+
   .topbar-left .online-indicator {
     display: none;
   }
