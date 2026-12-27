@@ -1076,7 +1076,9 @@ const applyRoute = (route: AppRoute): void => {
       activeTab = route.tab;
       lobbyView.setActiveTab(route.tab);
       clearRoomQueryParam();
-      if (route.tab === 'leaderboard' || route.tab === 'history') {
+      if (snap.match && snap.match.matchEnded === null) {
+        router.replace({ view: 'match', matchId: snap.match.matchId });
+      } else if (route.tab === 'leaderboard' || route.tab === 'history') {
         void lobbyView.refreshData();
       }
       render();
@@ -1188,6 +1190,10 @@ const openReplay = (
   seriesReplayIds?: readonly string[],
   perspectiveUserId?: string,
 ): void => {
+  const cur = client.getSnapshot();
+  if (cur.match && cur.match.matchEnded === null) {
+    return;
+  }
   cancelSettingsExit();
   viewingSettings = false;
   viewingDebugLab = false;
@@ -2097,6 +2103,10 @@ client.subscribe((snap) => {
   }
   if (nextMatchId !== null && nextMatchId !== prevSubMatchId) {
     closeAllOverlaysSilently();
+    viewingReplay = false;
+    viewingDebugLab = false;
+    viewingProfile = false;
+    viewingSolo = false;
     viewingSettings = false;
     if (router.getCurrentRoute().view === 'match') {
       router.replace({ view: 'match', matchId: nextMatchId });

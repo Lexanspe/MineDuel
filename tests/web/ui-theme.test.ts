@@ -548,10 +548,18 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1060)).toBe(true);
     expect(CLEAN_REVEALED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
     expect(CLEAN_FLAGGED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
-    // Unified unrevealed base + distinct flagged region bordered in revealed cell bg color (zero dark outer outline on revealed cells).
+    // Unified unrevealed base + distinct inset flagged region over solid revealed bg (zero clip+stroke hairlines).
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(1);
+    const updatedFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
+    expect(updatedFlagFills).toHaveLength(1);
+    const cellSize = canvas.width / 3;
+    const expectedFrameW = Math.max(1.5, Math.min(2.6, cellSize * 0.085));
+    expect(
+      updatedFlagFills[0]?.arcTos.some(
+        (pt) => Math.abs(pt.x1 - (2 * cellSize + expectedFrameW)) < 0.01 && Math.abs(pt.y1 - (cellSize - expectedFrameW)) < 0.01,
+      ),
+    ).toBe(true);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     // Single-color flat flag icon (zero red #ca3431 in Clean mode).
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
@@ -599,8 +607,14 @@ describe('Clean UI & board theme', () => {
     });
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(1);
+    const diagFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
+    expect(diagFlagFills).toHaveLength(1);
+    expect(
+      diagFlagFills[0]?.arcTos.some(
+        (pt) => Math.abs(pt.x1 - (cellSize - expectedFrameW)) < 0.01 && Math.abs(pt.y1 - (cellSize - expectedFrameW)) < 0.01,
+      ),
+    ).toBe(true);
+    expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
 

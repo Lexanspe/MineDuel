@@ -2455,7 +2455,8 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2c: Flagged tiles rendered independently with distinct bg and clipped revealed-bg border.
+    // Layer 2c: Flagged tiles rendered independently with distinct bg inset by frameW over solid revealed bg.
+    // Using a single inset fill instead of clip+stroke prevents Firefox anti-aliasing hairlines along outer edges.
     const flagLoops = tracePaddedPredicateLoops(
       visualCells,
       data.width,
@@ -2464,20 +2465,16 @@ export class BoardRenderer {
       'split',
     );
     if (flagLoops.length > 0) {
-      const flagPixelLoops = flagLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
-      this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
-      ctx.fillStyle = palette.cleanFlaggedBg;
-      ctx.fill('evenodd');
-
-      // Clipped inward stroke keeps the revealed-bg border strictly inside flagged tiles without dipping into unrevealed edges.
-      ctx.save();
-      this.traceRoundedPolygonPath(ctx, flagPixelLoops, rOuter, rConcaveOuter);
-      ctx.clip('evenodd');
-      ctx.strokeStyle = palette.cleanRevealedBg;
-      ctx.lineWidth = frameW * 2;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-      ctx.restore();
+      const insetFlagPixelLoops = flagLoops
+        .map((loop) => insetIslandLoop(loop, s, frameW))
+        .filter((loop) => loop.length >= 4);
+      if (insetFlagPixelLoops.length > 0) {
+        const rFlagConvex = Math.max(1.4, rOuter - frameW);
+        const rFlagConcave = Math.max(1.4, rConcaveOuter + frameW);
+        this.traceRoundedPolygonPath(ctx, insetFlagPixelLoops, rFlagConvex, rFlagConcave);
+        ctx.fillStyle = palette.cleanFlaggedBg;
+        ctx.fill('evenodd');
+      }
     }
 
     for (let y = visMinY; y <= visMaxY; y++) {

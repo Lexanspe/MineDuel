@@ -17,6 +17,7 @@ interface StackFrame {
 class FakeHistoryHarness {
   readonly stack: StackFrame[] = [];
   cursor = 0;
+  backCalls = 0;
   readonly router: HistoryRouter;
   private readonly pendingAsyncBacks: Array<() => void> = [];
 
@@ -45,6 +46,7 @@ class FakeHistoryHarness {
         this.stack[this.cursor] = { state: structuredClone(state), url };
       },
       back: () => {
+        this.backCalls += 1;
         if (this.cursor > 0) {
           this.cursor -= 1;
           this.pendingAsyncBacks.push(() => this.firePopState());
@@ -281,5 +283,19 @@ describe('HistoryRouter', () => {
       },
       closedOverlay: null,
     });
+  });
+
+  it('transitions directly from replay inspect overlay into a live match without calling history.back()', () => {
+    const h = new FakeHistoryHarness('/');
+    h.router.push({ view: 'replay', replayId: 'rep_live_q' });
+    h.router.pushOverlay('replay_inspect');
+    expect(h.router.getCurrentOverlay()).toBe('replay_inspect');
+
+    h.backCalls = 0;
+    h.router.push({ view: 'match', matchId: 'm_live' });
+    expect(h.backCalls).toBe(0);
+    expect(h.router.getCurrentRoute()).toEqual({ view: 'match', matchId: 'm_live' });
+    expect(h.router.getCurrentOverlay()).toBeNull();
+    expect(h.currentUrl()).toBe('/match');
   });
 });
