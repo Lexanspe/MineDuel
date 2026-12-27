@@ -412,6 +412,90 @@ describe('WebSocket lifecycle & reconnect protection', () => {
     expect(opponent.getSnapshot().match?.opponent?.connected).toBe(true);
   });
 
+  it('allows leaving matchmaking queue by userId from either the owning socket or a second device', async () => {
+    server = await createGameServer({ port: 0, storage: new InMemoryStorage() });
+
+    const sharedStorage = createMemoryStorage();
+    const tabA = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: sharedStorage,
+    });
+    const tabB = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: sharedStorage,
+    });
+    activeClients.push(tabA, tabB);
+
+    const user = await tabA.loginAsGuest('UnqueueUser');
+    await waitForStatus(tabA, 'CONNECTED');
+    await tabB.restoreSession();
+    await waitForStatus(tabB, 'CONNECTED');
+
+    const waitForQueueMode = (client: GameClient, expected: string | null, label: string) =>
+      new Promise<void>((resolve, reject) => {
+        if (client.getSnapshot().queueMode === expected) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          unsub();
+          reject(
+            new Error(
+              `Timed out waiting for ${label} (current: ${String(client.getSnapshot().queueMode)})`,
+            ),
+          );
+        }, 3000);
+        const unsub = client.subscribe((snap) => {
+          if (snap.queueMode === expected) {
+            clearTimeout(timer);
+            unsub();
+            resolve();
+          }
+        });
+      });
+
+    // 1. Queue and cleanly unqueue on the same socket A.
+    tabA.joinQueue('no_guess', false);
+    await waitForQueueMode(tabA, 'no_guess', 'tabA joined no_guess');
+    expect(server.managers.queueManager.getQueueState(user.userId)).toEqual({
+      mode: 'no_guess',
+      isRanked: false,
+    });
+
+    tabA.leaveQueue();
+    await waitForQueueMode(tabA, null, 'tabA left no_guess');
+    expect(server.managers.queueManager.getQueueState(user.userId)).toBeNull();
+
+    // 2. Re-queue on socket A, then cancel from socket B -> both receive IDLE and can re-queue cleanly.
+    tabA.joinQueue('classic', false);
+    await waitForQueueMode(tabA, 'classic', 'tabA re-queued classic');
+    expect(server.managers.queueManager.getQueueState(user.userId)).toEqual({
+      mode: 'classic',
+      isRanked: false,
+    });
+
+    tabB.leaveQueue();
+    await Promise.all([
+      waitForQueueMode(tabA, null, 'tabA cleared by tabB cancel'),
+      waitForQueueMode(tabB, null, 'tabB cleared by own cancel'),
+    ]);
+    expect(server.managers.queueManager.getQueueState(user.userId)).toBeNull();
+
+    // Socket B can now immediately queue cleanly without stale lock or error.
+    tabB.clearError();
+    tabB.joinQueue('no_guess', false);
+    await waitForQueueMode(tabB, 'no_guess', 'tabB queued after cross-device cancel');
+    expect(tabB.getSnapshot().lastError).toBeNull();
+    expect(server.managers.queueManager.getQueueState(user.userId)).toEqual({
+      mode: 'no_guess',
+      isRanked: false,
+    });
+  });
+
   it('grows reconnect backoff exponentially on rapid open/close and resets only after staying stable', async () => {
     vi.useFakeTimers();
     const created: MockSocketEntry[] = [];

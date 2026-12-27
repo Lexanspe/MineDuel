@@ -4,6 +4,7 @@ import {
   ERROR_CODES,
   parseRawWSMessage,
   PROTOCOL_VERSION,
+  RANKED_BOARD_CONFIG,
   S2C_EVENTS,
   validateC2SPayload,
   type C2SEventName,
@@ -72,6 +73,11 @@ export class WsHub {
   };
 
   sendToQueueUser = <E extends S2CEventName>(userId: string, event: E, payload: S2CPayloadMap[E]): void => {
+    // Broadcast IDLE queue transitions to every open socket for this account so all tabs/devices stay in sync.
+    if (event === S2C_EVENTS.QUEUE_STATUS && (payload as { status?: string }).status === 'IDLE') {
+      this.sendToUser(userId, event, payload);
+      return;
+    }
     const st = this.queueSockets.get(userId);
     if (!st || st.ws.readyState !== WebSocket.OPEN) return;
     st.ws.send(JSON.stringify({ event, payload }));
@@ -384,12 +390,21 @@ export class WsHub {
       }
 
       case C2S_EVENTS.QUEUE_LEAVE: {
-        const existingQueueSock = this.queueSockets.get(userId);
-        if (this.isOtherOpenSocket(existingQueueSock, state)) {
-          return;
+        // Allow cancelling matchmaking by userId from any open socket for the account,
+        // and always broadcast IDLE back to every open socket so no tab/device stays stuck.
+        if (queueManager.getQueueState(userId)) {
+          queueManager.dequeue(userId, false);
         }
         this.queueSockets.delete(userId);
-        queueManager.dequeue(userId, true);
+        this.sendToUser(userId, S2C_EVENTS.QUEUE_STATUS, {
+          status: 'IDLE',
+          mode: null,
+          isRanked: null,
+          joinedAtMs: null,
+          queueSize: 0,
+          estimatedWaitMs: null,
+          boardConfig: RANKED_BOARD_CONFIG,
+        });
         return;
       }
 

@@ -579,12 +579,23 @@ const render = (): void => {
       const errText = friendlyCodes.has(visibleError.code)
         ? escapeHtml(visibleError.message)
         : `<strong>${escapeHtml(visibleError.code)}:</strong> ${escapeHtml(visibleError.message)}`;
+      const cancelQueueBtn =
+        visibleError.code === 'ALREADY_IN_QUEUE'
+          ? '<button class="btn btn-sm" id="btn-error-cancel-queue">Cancel Queue</button>'
+          : '';
       errorSlot.innerHTML = `
         <div class="toast-error">
           <span>${errText}</span>
-          <button class="btn btn-sm" id="btn-dismiss-error">Dismiss</button>
+          <div class="row" style="gap:6px;flex-shrink:0">
+            ${cancelQueueBtn}
+            <button class="btn btn-sm" id="btn-dismiss-error">Dismiss</button>
+          </div>
         </div>
       `;
+      errorSlot.querySelector('#btn-error-cancel-queue')?.addEventListener('click', () => {
+        client.leaveQueue();
+        client.clearError();
+      });
       errorSlot.querySelector('#btn-dismiss-error')?.addEventListener('click', () => client.clearError());
     } else {
       const existingToast = errorSlot.querySelector('.toast-error');
