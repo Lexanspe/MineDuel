@@ -24,6 +24,7 @@ function simulateScenarioAlerts(scenario: DebugScenarioDefinition, roundKey: str
     played50Alert: false,
     played70Alert: false,
     playedSuddenDeathEntry: false,
+    played90LeadGapAlert: false,
     suddenDeathLatched: false,
   };
   const stateB: DangerAlertAudioState = {
@@ -31,10 +32,13 @@ function simulateScenarioAlerts(scenario: DebugScenarioDefinition, roundKey: str
     played50Alert: false,
     played70Alert: false,
     playedSuddenDeathEntry: false,
+    played90LeadGapAlert: false,
     suddenDeathLatched: false,
   };
   const playedA: string[] = [];
   const playedB: string[] = [];
+  const bannersA: Array<string | null> = [];
+  const bannersB: Array<string | null> = [];
 
   for (const step of scenario.steps) {
     const frame = sampleDebugScenarioFrame(scenario, step.atMs);
@@ -54,8 +58,10 @@ function simulateScenarioAlerts(scenario: DebugScenarioDefinition, roundKey: str
     });
     if (stepA.audioCue) playedA.push(stepA.audioCue);
     if (stepB.audioCue) playedB.push(stepB.audioCue);
+    bannersA.push(stepA.bannerText);
+    bannersB.push(stepB.bannerText);
   }
-  return { playedA, playedB };
+  return { playedA, playedB, bannersA, bannersB };
 }
 
 function makeFakeElement(tagName = 'DIV') {
@@ -134,44 +140,58 @@ describe('Debug Scenario Sandbox', () => {
     }
   });
 
-  it('produces exact expected 50%/70% alert and latched Sudden Death behavior across all 6 scenarios', () => {
+  it('produces exact expected 50%/70% alert, latched Sudden Death, and 90% (>5% gap) behavior across all 6 scenarios', () => {
     // 1. 50% / 70% Warning Cues: both one-shot cues fire on B, never on A, with no Sudden Death.
-    expect(simulateScenarioAlerts(getDebugScenario('warn_50_70'), 's1:1')).toEqual({
+    const s1 = simulateScenarioAlerts(getDebugScenario('warn_50_70'), 's1:1');
+    expect({ playedA: s1.playedA, playedB: s1.playedB }).toEqual({
       playedA: [],
       playedB: ['warn50', 'warn70'],
     });
     expect(sampleDebugScenarioFrame(getDebugScenario('warn_50_70'), 5800).suddenDeathLatched).toBe(false);
 
     // 2. Direct Jump (45% -> 74%): ONLY warn70 plays on B (warn50 skipped).
-    expect(simulateScenarioAlerts(getDebugScenario('direct_jump_45_74'), 's2:1')).toEqual({
+    const s2 = simulateScenarioAlerts(getDebugScenario('direct_jump_45_74'), 's2:1');
+    expect({ playedA: s2.playedA, playedB: s2.playedB }).toEqual({
       playedA: [],
       playedB: ['warn70'],
     });
 
     // 3. Sudden Death Trigger (70%+, <=10% gap): B hears warn50 at 66/60, then single suddenDeathEntry on both POVs across lead swaps.
-    expect(simulateScenarioAlerts(getDebugScenario('sudden_death_trigger'), 's3:1')).toEqual({
+    const s3 = simulateScenarioAlerts(getDebugScenario('sudden_death_trigger'), 's3:1');
+    expect({ playedA: s3.playedA, playedB: s3.playedB }).toEqual({
       playedA: ['suddenDeathEntry'],
       playedB: ['warn50', 'suddenDeathEntry'],
     });
+    expect(s3.bannersA[1]).toBe("YOU'RE HEAD TO HEAD!");
+    expect(s3.bannersB[1]).toBe("YOU'RE HEAD TO HEAD!");
+    expect(s3.bannersA).not.toContain('OPPONENT IS ALMOST DONE!');
+    expect(s3.bannersB).not.toContain('OPPONENT IS ALMOST DONE!');
 
-    // 4. Sudden Death Latch: B hears warn50 at 68/64, SD latches at 73/68 (gap 5%) and stays latched ON even at 98/68 (gap 30%).
+    // 4. Sudden Death Latch: B hears warn50, SD latches at 73/68, and at 90/68 (>5% gap) ONLY B triggers warn90LeadGap + ALMOST DONE.
     const latch = getDebugScenario('sudden_death_latch');
     expect(sampleDebugScenarioFrame(latch, 0).suddenDeathLatched).toBe(false);
     expect(sampleDebugScenarioFrame(latch, 1200).suddenDeathLatched).toBe(true);
     expect(sampleDebugScenarioFrame(latch, 6000).suddenDeathLatched).toBe(true);
     expect(sampleDebugScenarioFrame(latch, latch.finishAtMs).suddenDeathLatched).toBe(false);
-    expect(simulateScenarioAlerts(latch, 's4:1')).toEqual({
+    const s4 = simulateScenarioAlerts(latch, 's4:1');
+    expect({ playedA: s4.playedA, playedB: s4.playedB }).toEqual({
       playedA: ['suddenDeathEntry'],
-      playedB: ['warn50', 'suddenDeathEntry'],
+      playedB: ['warn50', 'suddenDeathEntry', 'warn90LeadGap'],
     });
+    expect(s4.bannersA[3]).toBe("YOU'RE HEAD TO HEAD!");
+    expect(s4.bannersB[3]).toBe('OPPONENT IS ALMOST DONE!');
+    expect(s4.bannersB[4]).toBe('OPPONENT IS ALMOST DONE!');
 
-    // 5. Comeback / Late Mine: Classic mode, latches at 78/69, A hits penalty mine, B overtakes to 100%.
+    // 5. Comeback / Late Mine: Classic mode, latches at 78/69, A hits penalty mine, B overtakes to 91% (>5% lead) -> warn90LeadGap on A.
     const comeback = getDebugScenario('comeback_late_mine');
     expect(comeback.mode).toBe('classic');
     const mineStep = sampleDebugScenarioFrame(comeback, 2800);
     expect(mineStep.suddenDeathLatched).toBe(true);
     expect(mineStep.playerA.mineHitNow).toBe(true);
     expect(mineStep.playerA.cells.includes('mine_hit')).toBe(true);
+    const s5 = simulateScenarioAlerts(comeback, 's5:1');
+    expect(s5.playedA).toEqual(['suddenDeathEntry', 'warn90LeadGap']);
+    expect(s5.bannersA[4]).toBe('OPPONENT IS ALMOST DONE!');
     const finalComeback = sampleDebugScenarioFrame(comeback, comeback.finishAtMs);
     expect(finalComeback.isLive).toBe(false);
     expect(finalComeback.suddenDeathLatched).toBe(false);
@@ -217,6 +237,10 @@ describe('Debug Scenario Sandbox', () => {
     expect(html).toContain('id="debug-pov-vignette-B"');
     expect(html).toContain('id="debug-pov-header-A"');
     expect(html).toContain('id="debug-pov-header-B"');
+    expect(html).toContain('id="debug-pov-sd-fx-A"');
+    expect(html).toContain('id="debug-pov-sd-fx-B"');
+    expect(html).toContain('id="debug-pov-sd-banner-A"');
+    expect(html).toContain('id="debug-pov-sd-banner-B"');
     expect(html).toContain('id="debug-speed-slider"');
     expect(html).toContain('data-debug-audio="A"');
     expect(html).toContain('data-debug-audio="both"');
@@ -258,35 +282,20 @@ describe('Debug Scenario Sandbox', () => {
       expect(panelA.classList.contains('is-audio-dimmed')).toBe(false);
       expect(panelB.classList.contains('is-audio-dimmed')).toBe(true);
 
-      // Simulate alert flags set, then scrub backward -> all 4 alert/latch flags reset cleanly and groove stops silently.
+      // Simulate alert flags set, then scrub backward -> all 5 alert/latch flags reset cleanly.
       const internal = ctrl as unknown as {
         dangerAudio: { A: DangerAlertAudioState; B: DangerAlertAudioState };
-        groove: {
-          isActive: () => boolean;
-          update: (
-            a: boolean,
-            p: { stepMs: number; gainScale: number; filterScale: number; tickGainScale: number; highTensionTick: boolean },
-          ) => void;
-        };
         roundToken: number;
         offsetMs: number;
         paintFrame: (root: HTMLElement, allowAudio: boolean) => void;
         triggerEndgame: (root: HTMLElement, nowMs: number) => void;
         endgameTriggered: boolean;
       };
-      const grooveParams = {
-        stepMs: 220,
-        gainScale: 0.9,
-        filterScale: 1.0,
-        tickGainScale: 0.8,
-        highTensionTick: false,
-      };
       internal.dangerAudio.B.played50Alert = true;
       internal.dangerAudio.B.played70Alert = true;
       internal.dangerAudio.B.playedSuddenDeathEntry = true;
+      internal.dangerAudio.B.played90LeadGapAlert = true;
       internal.dangerAudio.B.suddenDeathLatched = true;
-      internal.groove.update(true, grooveParams);
-      expect(internal.groove.isActive()).toBe(true);
       const prevToken = internal.roundToken;
       scrubber.value = '0';
       scrubber.dispatch('input', { target: scrubber });
@@ -294,35 +303,27 @@ describe('Debug Scenario Sandbox', () => {
       expect(internal.dangerAudio.B.played50Alert).toBe(false);
       expect(internal.dangerAudio.B.played70Alert).toBe(false);
       expect(internal.dangerAudio.B.playedSuddenDeathEntry).toBe(false);
+      expect(internal.dangerAudio.B.played90LeadGapAlert).toBe(false);
       expect(internal.dangerAudio.B.suddenDeathLatched).toBe(false);
-      expect(internal.groove.isActive()).toBe(false);
-      expect(soundPlay).not.toHaveBeenCalledWith('suddenDeathFinish', expect.anything());
 
-      // Restart resets flags and stops groove silently too.
+      // Restart resets flags cleanly too.
       internal.dangerAudio.B.played50Alert = true;
+      internal.dangerAudio.B.played90LeadGapAlert = true;
       internal.dangerAudio.B.suddenDeathLatched = true;
-      internal.groove.update(true, { ...grooveParams, highTensionTick: true });
       restartBtn.dispatch('click', {});
       expect(internal.dangerAudio.B.played50Alert).toBe(false);
+      expect(internal.dangerAudio.B.played90LeadGapAlert).toBe(false);
       expect(internal.dangerAudio.B.suddenDeathLatched).toBe(false);
-      expect(internal.groove.isActive()).toBe(false);
       expect(internal.offsetMs).toBe(0);
-      expect(soundPlay).not.toHaveBeenCalledWith('suddenDeathFinish', expect.anything());
 
       // Switching scenarios resets flags and selects direct_jump_45_74.
       internal.dangerAudio.B.played70Alert = true;
+      internal.dangerAudio.B.played90LeadGapAlert = true;
       internal.dangerAudio.B.suddenDeathLatched = true;
       scenarioBtn2.dispatch('click', {});
       expect(internal.dangerAudio.B.played70Alert).toBe(false);
+      expect(internal.dangerAudio.B.played90LeadGapAlert).toBe(false);
       expect(internal.dangerAudio.B.suddenDeathLatched).toBe(false);
-
-      // Confirm triggerEndgame stops an active groove cleanly and plays finish chime once.
-      soundPlay.mockClear();
-      internal.groove.update(true, grooveParams);
-      internal.endgameTriggered = false;
-      internal.triggerEndgame(fakeRoot, 100);
-      expect(internal.groove.isActive()).toBe(false);
-      expect(soundPlay).toHaveBeenCalledWith('suddenDeathFinish', { force: true });
 
       // Confirm audioFocus=A suppresses warn70 audio from POV B while allowing POV A.
       soundPlay.mockClear();
@@ -377,5 +378,7 @@ describe('Debug Scenario Sandbox', () => {
     expect(css).toMatch(/\.debug-pov-vignette\.is-sudden-death::after\s*\{[^}]*linear\s+infinite/);
     expect(css).toMatch(/\.debug-pov-header::after\s*\{/);
     expect(css).toMatch(/\.debug-pov-header\.is-sudden-death::after\s*\{[^}]*linear\s+infinite/);
+    expect(css).toMatch(/\.debug-pov-header\.is-almost-done::after\s*\{/);
+    expect(css).toMatch(/\.debug-pov-vignette\.is-almost-done\s*\{/);
   });
 });

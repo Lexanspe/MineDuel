@@ -1,9 +1,4 @@
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
-import {
-  playSuddenDeathGrooveStep,
-  playSuddenDeathHighTick,
-  SuddenDeathGrooveController,
-} from '../audio/suddenDeathGroove';
 import type { SoundEngine } from '../audio/soundEngine';
 import type { EloDelta, GameMode, MatchPhase, PlayerRoundStatus, RoundEndedPayload } from '@minesweeper/protocol';
 import {
@@ -273,61 +268,35 @@ export interface SuddenDeathMetrics {
   readonly leaderProgress: number;
   /** Normalized progress in [0, 1] from 70% to 99%. */
   readonly intensity: number;
-  /** Smoothly scaled groove BPM (114 at 70%, ~151 at 85%, ~164 at 90%, 186 at 99%). */
+  /** Smoothly scaled visual tempo BPM (114 at 70%, ~151 at 85%, ~164 at 90%, 186 at 99%). */
   readonly bpm: number;
   /** Quarter-note beat period in milliseconds matching BPM. */
   readonly periodMs: number;
-  /** Eighth-note groove step interval in milliseconds. */
-  readonly stepMs: number;
-  /** Two-beat half-bar visual pulse period in ms so the vignette breathes cleanly without strobing. */
+  /** Two-beat half-bar visual pulse period in ms for steady linear edge pulsing. */
   readonly visualPeriodMs: number;
-  /** Smooth audio gain multiplier tucked under SFX levels. */
-  readonly audioGainScale: number;
-  /** Filter brightness multiplier scaling smoothly past 85%. */
-  readonly filterScale: number;
-  /** Dry tick/hat presence multiplier scaling smoothly past 85%. */
-  readonly tickGainScale: number;
-  /** Enables the crisp upper clock/hi-hat layer & syncopated bass accent once leaderProgress >= 90%. */
-  readonly highTensionTick: boolean;
-  /** Smooth entry gain multiplier for the 90%+ upper percussion layer (0 below 90%, 0.85..1.20 from 90%..99%). */
-  readonly highLayerGainScale: number;
-  /** Edge vignette peak opacity factor in [0.46, 1.0]. */
+  /** Edge vignette peak opacity factor in [0.62, 1.0]. */
   readonly vignetteMaxOpacity: number;
-  /** Bottom alarm line height in px [2.0, 3.5]. */
+  /** Bottom alarm line height in px [2.5, 4.0]. */
   readonly lineHeightPx: number;
-  /** Pill ring alpha [0.16, 0.48]. */
+  /** Pill ring alpha [0.22, 0.56]. */
   readonly pillRingAlpha: number;
 }
 
 export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMetrics {
   const p = Math.max(70, Math.min(99, leaderProgress));
   const intensity = Number(((p - 70) / 29).toFixed(4));
-  const highPresence = Math.max(0, (p - 85) / 14);
   const bpm = Math.round(114 + intensity * 72);
   const periodMs = Math.round(60000 / bpm);
-  const stepMs = Math.round(periodMs / 2);
   const visualPeriodMs = periodMs * 2;
-  const audioGainScale = Number((0.78 + intensity * 0.34).toFixed(3));
-  const filterScale = Number((0.92 + intensity * 0.2 + highPresence * 0.33).toFixed(3));
-  const tickGainScale = Number((0.68 + intensity * 0.22 + highPresence * 0.35).toFixed(3));
-  const highTensionTick = p >= 90;
-  const highLayerGainScale =
-    p >= 90 ? Number((0.85 + ((p - 90) / 9) * 0.35).toFixed(3)) : 0;
-  const vignetteMaxOpacity = Number((0.46 + intensity * 0.54).toFixed(3));
-  const lineHeightPx = Number((2 + intensity * 1.5).toFixed(2));
-  const pillRingAlpha = Number((0.16 + intensity * 0.32).toFixed(3));
+  const vignetteMaxOpacity = Number((0.62 + intensity * 0.38).toFixed(3));
+  const lineHeightPx = Number((2.5 + intensity * 1.5).toFixed(2));
+  const pillRingAlpha = Number((0.22 + intensity * 0.34).toFixed(3));
   return {
     leaderProgress: p,
     intensity,
     bpm,
     periodMs,
-    stepMs,
     visualPeriodMs,
-    audioGainScale,
-    filterScale,
-    tickGainScale,
-    highTensionTick,
-    highLayerGainScale,
     vignetteMaxOpacity,
     lineHeightPx,
     pillRingAlpha,
@@ -362,6 +331,8 @@ export function applySuddenDeathStyleVars(
   style.setProperty('--sd-pill-ring', String(sd.pillRingAlpha));
 }
 
+export type SuddenDeathBannerText = "YOU'RE HEAD TO HEAD!" | 'OPPONENT IS ALMOST DONE!';
+
 export interface MatchProgressEvaluation {
   readonly leader: 'self' | 'opponent' | 'none';
   readonly selfLeaderHighlight: boolean;
@@ -369,7 +340,28 @@ export interface MatchProgressEvaluation {
   readonly selfTrailing: boolean;
   readonly oppTrailing: boolean;
   readonly dangerLevel: MatchDangerLevel;
+  readonly opponentAlmostDone: boolean;
   readonly suddenDeath: SuddenDeathMetrics | null;
+}
+
+export function resolveSuddenDeathBannerText(
+  evalState: MatchProgressEvaluation,
+): SuddenDeathBannerText | null {
+  if (evalState.dangerLevel !== 'sudden_death') return null;
+  return evalState.opponentAlmostDone ? 'OPPONENT IS ALMOST DONE!' : "YOU'RE HEAD TO HEAD!";
+}
+
+export function renderSuddenDeathStageFxHtml(opts: {
+  readonly fxId: string;
+  readonly bannerId: string;
+  readonly isSuddenDeath: boolean;
+  readonly isAlmostDone: boolean;
+  readonly bannerText: SuddenDeathBannerText | null;
+  readonly sdStyleAttr?: string;
+}): string {
+  const cls = `sd-stage-fx${opts.isSuddenDeath ? ' is-sudden-death' : ''}${opts.isAlmostDone ? ' is-almost-done' : ''}`;
+  const label = opts.bannerText ?? "YOU'RE HEAD TO HEAD!";
+  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-rings"><span class="sd-ring r1"></span><span class="sd-ring r2"></span><span class="sd-ring r3"></span></div><div class="sd-banner mono" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div>`;
 }
 
 export function evaluateMatchProgressState(params: {
@@ -398,6 +390,11 @@ export function evaluateMatchProgressState(params: {
     }
   }
 
+  const opponentAlmostDone =
+    dangerLevel === 'sudden_death' &&
+    params.opponentProgress >= 90 &&
+    params.opponentProgress - params.myProgress > 5;
+
   return {
     leader,
     selfLeaderHighlight: leader === 'self',
@@ -405,6 +402,7 @@ export function evaluateMatchProgressState(params: {
     selfTrailing: leader === 'opponent',
     oppTrailing: leader === 'self',
     dangerLevel,
+    opponentAlmostDone,
     suddenDeath,
   };
 }
@@ -414,13 +412,15 @@ export interface DangerAlertAudioState {
   played50Alert: boolean;
   played70Alert: boolean;
   playedSuddenDeathEntry: boolean;
+  played90LeadGapAlert: boolean;
   suddenDeathLatched: boolean;
 }
 
 export interface RoundAlertStepResult {
   readonly evaluation: MatchProgressEvaluation;
-  readonly audioCue: 'warn50' | 'warn70' | 'suddenDeathEntry' | null;
+  readonly audioCue: 'warn50' | 'warn70' | 'suddenDeathEntry' | 'warn90LeadGap' | null;
   readonly pillPulse: 'warn50' | 'warn70' | null;
+  readonly bannerText: SuddenDeathBannerText | null;
 }
 
 export function resolveRoundAlertStep(
@@ -439,6 +439,7 @@ export function resolveRoundAlertStep(
     state.played50Alert = false;
     state.played70Alert = false;
     state.playedSuddenDeathEntry = false;
+    state.played90LeadGapAlert = false;
     state.suddenDeathLatched = false;
   }
 
@@ -455,17 +456,24 @@ export function resolveRoundAlertStep(
     ...params,
     suddenDeathLatched: state.suddenDeathLatched,
   });
+  const bannerText = resolveSuddenDeathBannerText(evaluation);
 
   if (!canTrigger) {
-    return { evaluation, audioCue: null, pillPulse: null };
+    return { evaluation, audioCue: null, pillPulse: null, bannerText };
   }
 
-  let audioCue: 'warn50' | 'warn70' | 'suddenDeathEntry' | null = null;
+  let audioCue: 'warn50' | 'warn70' | 'suddenDeathEntry' | 'warn90LeadGap' | null = null;
   let pillPulse: 'warn50' | 'warn70' | null = null;
   const trailing = params.myProgress < params.opponentProgress;
 
   if (evaluation.dangerLevel === 'sudden_death') {
-    if (!state.playedSuddenDeathEntry) {
+    if (evaluation.opponentAlmostDone && !state.played90LeadGapAlert) {
+      state.played90LeadGapAlert = true;
+      state.playedSuddenDeathEntry = true;
+      state.played50Alert = true;
+      state.played70Alert = true;
+      audioCue = 'warn90LeadGap';
+    } else if (!state.playedSuddenDeathEntry) {
       state.playedSuddenDeathEntry = true;
       if (params.opponentProgress >= 70) {
         state.played50Alert = true;
@@ -475,7 +483,7 @@ export function resolveRoundAlertStep(
       }
       audioCue = 'suddenDeathEntry';
     }
-    return { evaluation, audioCue, pillPulse };
+    return { evaluation, audioCue, pillPulse, bannerText };
   }
 
   if (trailing && params.opponentProgress >= 70) {
@@ -493,7 +501,7 @@ export function resolveRoundAlertStep(
     }
   }
 
-  return { evaluation, audioCue, pillPulse };
+  return { evaluation, audioCue, pillPulse, bannerText };
 }
 
 function resolveSelfDotTone(
@@ -560,21 +568,9 @@ export class MatchViewController {
     played50Alert: false,
     played70Alert: false,
     playedSuddenDeathEntry: false,
+    played90LeadGapAlert: false,
     suddenDeathLatched: false,
   };
-  private readonly groove = new SuddenDeathGrooveController(
-    (stepIndex, params) => {
-      playSuddenDeathGrooveStep(this.sound, stepIndex, params);
-    },
-    {
-      onFinishChime: () => {
-        this.sound?.play('suddenDeathFinish', { force: true });
-      },
-      onHighTick: (tickIndex, params) => {
-        playSuddenDeathHighTick(this.sound, tickIndex, params);
-      },
-    },
-  );
 
   constructor(
     private readonly client: GameClient,
@@ -784,7 +780,6 @@ export class MatchViewController {
 
   destroy(): void {
     this.stopLoop();
-    this.groove.stop();
     this.clearChaseExitTimer();
     this.clearPenaltyToastTimer();
     this.clearResultRevealTimer();
@@ -834,6 +829,7 @@ export class MatchViewController {
     this.dangerAudioState.played50Alert = false;
     this.dangerAudioState.played70Alert = false;
     this.dangerAudioState.playedSuddenDeathEntry = false;
+    this.dangerAudioState.played90LeadGapAlert = false;
     this.dangerAudioState.suddenDeathLatched = false;
   }
 
@@ -1308,11 +1304,11 @@ export class MatchViewController {
       this.outcomeDismissedKey = null;
       this.resultStatsOpen = false;
       this.endgameMinesRevealedRoundKey = null;
-      this.groove.stop();
       this.dangerAudioState.roundKey = roundKey;
       this.dangerAudioState.played50Alert = false;
       this.dangerAudioState.played70Alert = false;
       this.dangerAudioState.playedSuddenDeathEntry = false;
+      this.dangerAudioState.played90LeadGapAlert = false;
       this.dangerAudioState.suddenDeathLatched = false;
       this.prevRoundNumber = m.roundNumber;
     }
@@ -1672,7 +1668,9 @@ export class MatchViewController {
         this.dangerAudioState.roundKey === renderRoundKey && this.dangerAudioState.suddenDeathLatched,
     });
     const isSuddenDeath = evalState.dangerLevel === 'sudden_death';
-    const sdCls = isSuddenDeath ? ' is-sudden-death' : '';
+    const isAlmostDone = evalState.opponentAlmostDone;
+    const bannerText = resolveSuddenDeathBannerText(evalState);
+    const sdCls = isSuddenDeath ? ` is-sudden-death${isAlmostDone ? ' is-almost-done' : ''}` : '';
     const sdStyle = formatSuddenDeathStyle(evalState.suddenDeath);
     const sdAttr = sdStyle ? ` style="${sdStyle}"` : '';
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
@@ -1695,7 +1693,7 @@ export class MatchViewController {
             <span class="clean-score-pill mono" id="match-clean-score" aria-label="Series score">${myScore}:${oppScore}</span>
           </div>
           <div class="clean-progress-pills" id="match-clean-progress-pills">
-            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}${evalState.selfTrailing ? ' is-trailing' : ''}${sdCls}" id="match-clean-self-pill"${sdAttr} data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
+            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}${evalState.selfTrailing ? ' is-trailing' : ''}${isSuddenDeath ? ' is-sudden-death' : ''}" id="match-clean-self-pill"${sdAttr} data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
               <span class="clean-opp-dot is-self tone-${selfTone}" id="match-clean-self-dot" aria-hidden="true"></span>
               <span class="clean-opp-name">You</span>
               <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill is-self${selfLost ? ' lost' : ''}" id="match-clean-self-fill" style="width:${panelPair.self.percentCleared}%"></span></span>
@@ -1769,6 +1767,14 @@ export class MatchViewController {
             <div class="board-viewport${m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE' ? ' is-live' : ''}" id="match-board-viewport">
               <canvas id="match-board-canvas"></canvas>
             </div>
+            ${renderSuddenDeathStageFxHtml({
+              fxId: 'match-sd-stage-fx',
+              bannerId: 'match-sd-banner',
+              isSuddenDeath,
+              isAlmostDone,
+              bannerText,
+              sdStyleAttr: sdAttr,
+            })}
             <div class="confetti-layer" id="match-confetti-layer" aria-hidden="true"></div>
             <div class="board-outcome-banner${showInitialBanner ? ` is-visible tone-${initialBanner.tone}` : ' is-hidden'}" id="board-outcome-banner" aria-live="polite">${showInitialBanner ? renderOutcomeBannerInner(initialBanner) : ''}</div>
             <div class="match-intro-overlay is-hidden" id="match-intro-slot"></div>
@@ -1988,6 +1994,8 @@ export class MatchViewController {
         };
     const evalState = step.evaluation;
     const isSuddenDeath = evalState.dangerLevel === 'sudden_death';
+    const isAlmostDone = evalState.opponentAlmostDone;
+    const bannerText = resolveSuddenDeathBannerText(evalState);
 
     if (selfPillEl) {
       selfPillEl.classList.toggle('is-leader', evalState.selfLeaderHighlight);
@@ -1999,17 +2007,30 @@ export class MatchViewController {
       oppPillEl.classList.toggle('is-leader', evalState.oppLeaderHighlight);
       oppPillEl.classList.toggle('is-trailing', evalState.oppTrailing);
       oppPillEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      oppPillEl.classList.toggle('is-almost-done', isAlmostDone);
       applySuddenDeathStyleVars(oppPillEl, evalState.suddenDeath);
     }
     const headerEl = root.querySelector('#match-clean-header');
     if (headerEl) {
       headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      headerEl.classList.toggle('is-almost-done', isAlmostDone);
       applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
     }
     const vignetteEl = root.querySelector('#match-danger-vignette');
     if (vignetteEl) {
       vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      vignetteEl.classList.toggle('is-almost-done', isAlmostDone);
       applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
+    }
+    const fxEl = root.querySelector('#match-sd-stage-fx');
+    if (fxEl) {
+      fxEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      fxEl.classList.toggle('is-almost-done', isAlmostDone);
+      applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
+    }
+    const bannerEl = root.querySelector('#match-sd-banner');
+    if (bannerEl && bannerText) {
+      bannerEl.textContent = bannerText;
     }
 
     if (triggerAudio) {
@@ -2023,22 +2044,6 @@ export class MatchViewController {
       if (step.audioCue) {
         this.sound?.play(step.audioCue, { force: true });
       }
-      if (isSuddenDeath && evalState.suddenDeath !== null) {
-        this.groove.update(true, {
-          stepMs: evalState.suddenDeath.stepMs,
-          gainScale: evalState.suddenDeath.audioGainScale,
-          filterScale: evalState.suddenDeath.filterScale,
-          tickGainScale: evalState.suddenDeath.tickGainScale,
-          highTensionTick: evalState.suddenDeath.highTensionTick,
-          highLayerGainScale: evalState.suddenDeath.highLayerGainScale,
-        });
-      } else if (!isRoundLive && (m.lastRoundEnded !== null || m.matchEnded !== null)) {
-        this.groove.stop({ playFinishChime: true });
-      } else {
-        this.groove.stop();
-      }
-    } else if (!isSuddenDeath) {
-      this.groove.stop();
     }
   }
 
@@ -2105,11 +2110,11 @@ export class MatchViewController {
     this.eloAnim = null;
     const bindRoundKey = `${m.matchId}:${m.roundNumber}`;
     if (this.dangerAudioState.roundKey !== bindRoundKey) {
-      this.groove.stop();
       this.dangerAudioState.roundKey = bindRoundKey;
       this.dangerAudioState.played50Alert = false;
       this.dangerAudioState.played70Alert = false;
       this.dangerAudioState.playedSuddenDeathEntry = false;
+      this.dangerAudioState.played90LeadGapAlert = false;
       this.dangerAudioState.suddenDeathLatched = false;
     }
     this.resetAudioBaseline(m);

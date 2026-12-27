@@ -12,11 +12,7 @@ export type GameplaySoundEvent =
   | 'warn50'
   | 'warn70'
   | 'suddenDeathEntry'
-  | 'suddenDeathBass'
-  | 'suddenDeathTick'
-  | 'suddenDeathHighTick'
-  | 'suddenDeathAccent'
-  | 'suddenDeathFinish';
+  | 'warn90LeadGap';
 
 export type SoundRecipeKey =
   | 'reveal'
@@ -30,11 +26,7 @@ export type SoundRecipeKey =
   | 'warn50'
   | 'warn70'
   | 'suddenDeathEntry'
-  | 'suddenDeathBass'
-  | 'suddenDeathTick'
-  | 'suddenDeathHighTick'
-  | 'suddenDeathAccent'
-  | 'suddenDeathFinish';
+  | 'warn90LeadGap';
 
 export interface SoundToneVoice {
   readonly type: 'tone';

@@ -1,12 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import {
-  HIGH_TENSION_TICK_INTERVAL_MS,
-  playSuddenDeathGrooveStep,
-  playSuddenDeathHighTick,
-  SUDDEN_DEATH_GROOVE_STEPS,
-  SuddenDeathGrooveController,
-  type SuddenDeathGrooveParams,
-} from '../../apps/web/src/audio/suddenDeathGroove';
 import { SOUND_PRESETS } from '../../apps/web/src/audio/presets';
 import {
   EVENT_COOLDOWN_MS,
@@ -384,14 +376,15 @@ describe('SoloGameSession sound event classification', () => {
     expect(hitNg.fatalMineHit).toBe(true);
   });
 
-  it('plays layered marimba warn50, warn70, and rising suddenDeathEntry via shared glue + tight room bus', () => {
+  it('plays layered one-shot warn50, warn70, suddenDeathEntry, and warn90LeadGap via shared warm bus', () => {
     const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
     for (const id of presetIds) {
       const preset = SOUND_PRESETS[id];
       expect(preset.events.warn50.voices.length).toBe(4);
       expect(preset.events.warn70.voices.length).toBe(9);
       expect(preset.events.suddenDeathEntry.voices.length).toBe(9);
-      for (const key of ['warn50', 'warn70', 'suddenDeathEntry'] as const) {
+      expect(preset.events.warn90LeadGap.voices.length).toBe(8);
+      for (const key of ['warn50', 'warn70', 'suddenDeathEntry', 'warn90LeadGap'] as const) {
         const recipe = preset.events[key];
         expect(recipe.voices.some((v) => v.type === 'noise')).toBe(true);
         for (const v of recipe.voices) {
@@ -428,6 +421,18 @@ describe('SoloGameSession sound event classification', () => {
       expect(entryPlucks[0]!).toBeLessThan(entryPlucks[1]!);
       expect(entryPlucks[1]!).toBeLessThan(entryPlucks[2]!);
 
+      // warn90LeadGap is a warm descending two-note pulse (E4 -> B3), strictly <= 2400 Hz.
+      const leadGapBodies = preset.events.warn90LeadGap.voices
+        .filter((v) => v.type === 'tone' && v.waveform === 'triangle')
+        .map((v) => (v.type === 'tone' ? v.startHz : 0));
+      expect(leadGapBodies.length).toBe(2);
+      expect(leadGapBodies[0]!).toBeGreaterThan(leadGapBodies[1]!);
+      for (const v of preset.events.warn90LeadGap.voices) {
+        if (v.type === 'tone') {
+          expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2400);
+        }
+      }
+
       const mock = createMockAudioContext();
       const engine = new SoundEngine({
         preset: id,
@@ -453,11 +458,24 @@ describe('SoloGameSession sound event classification', () => {
 
       expect(engine.play('warn70', { force: true })).toBe(true);
       expect(engine.play('suddenDeathEntry', { force: true })).toBe(true);
+      expect(engine.play('warn90LeadGap', { force: true })).toBe(true);
       // Bus is reused across alert events (never recreated per hit).
       expect(mock.compressors).toHaveLength(2);
       expect(mock.convolvers).toHaveLength(1);
-      expect(mock.oscCount).toBe(17);
-      expect(mock.noiseCount).toBe(5);
+      expect(mock.oscCount).toBe(23);
+      expect(mock.noiseCount).toBe(7);
+
+      // Verify modulation still respects warm alert bus cap.
+      const baseMock = createMockAudioContext();
+      const baseEng = new SoundEngine({ preset: id, volume: 0.6, contextFactory: () => baseMock.ctx });
+      baseEng.play('warn90LeadGap', { force: true, pitchScale: 1.0, filterScale: 1.0 });
+      const modMock = createMockAudioContext();
+      const modEng = new SoundEngine({ preset: id, volume: 0.6, contextFactory: () => modMock.ctx });
+      modEng.play('warn90LeadGap', { force: true, pitchScale: 1.25, filterScale: 1.2 });
+      expect(modMock.startedOscFreqs[0]!).toBeGreaterThan(baseMock.startedOscFreqs[0]! * 1.2);
+      for (const hz of modMock.filterFreqs) {
+        expect(hz).toBeLessThanOrEqual(2800);
+      }
     }
 
     const mutedMock = createMockAudioContext();
@@ -469,6 +487,7 @@ describe('SoloGameSession sound event classification', () => {
     expect(muted.play('warn50', { force: true })).toBe(false);
     expect(muted.play('warn70', { force: true })).toBe(false);
     expect(muted.play('suddenDeathEntry', { force: true })).toBe(false);
+    expect(muted.play('warn90LeadGap', { force: true })).toBe(false);
     expect(mutedMock.oscCount).toBe(0);
 
     const zeroVol = new SoundEngine({
@@ -478,310 +497,6 @@ describe('SoloGameSession sound event classification', () => {
     });
     expect(zeroVol.play('warn50', { force: true })).toBe(false);
     expect(zeroVol.play('warn70', { force: true })).toBe(false);
-  });
-
-  it('provides layered groove voices, velocity/micro-variation, and phase-continuous 8-step SuddenDeathGrooveController', () => {
-    const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
-    for (const id of presetIds) {
-      const preset = SOUND_PRESETS[id];
-      const revealTone = preset.events.reveal.voices.find((v) => v.type === 'tone');
-      const revealGain = revealTone && revealTone.type === 'tone' ? revealTone.gain : 0.3;
-
-      for (const key of ['suddenDeathBass', 'suddenDeathTick', 'suddenDeathAccent'] as const) {
-        const recipe = preset.events[key];
-        expect(recipe.voices.length).toBeGreaterThanOrEqual(3);
-        expect(recipe.voices.some((v) => v.type === 'noise')).toBe(true);
-        for (const v of recipe.voices) {
-          expect(v.gain).toBeLessThan(revealGain * 0.5);
-          if (v.type === 'tone') {
-            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2800);
-          } else {
-            expect(v.filterType).toBe('bandpass');
-            expect(v.freqHz).toBeGreaterThanOrEqual(900);
-            expect(v.freqHz).toBeLessThanOrEqual(1800);
-            expect(v.decayMs).toBeGreaterThanOrEqual(6);
-            expect(v.decayMs).toBeLessThanOrEqual(10);
-          }
-        }
-      }
-
-      // 90%+ independent pulse is a warm woodblock/rimshot/sonar in 750–1300 Hz, strictly < 2 kHz.
-      const highTick = preset.events.suddenDeathHighTick;
-      expect(highTick.voices).toHaveLength(3);
-      for (const v of highTick.voices) {
-        expect(v.gain).toBeLessThan(revealGain * 0.5);
-        if (v.type === 'tone') {
-          expect(v.startHz).toBeGreaterThanOrEqual(750);
-          expect(v.startHz).toBeLessThanOrEqual(1300);
-          expect(v.lowpassHz ?? 0).toBeLessThan(2000);
-        } else {
-          expect(v.filterType).toBe('bandpass');
-          expect(v.freqHz).toBeGreaterThanOrEqual(750);
-          expect(v.freqHz).toBeLessThan(2000);
-        }
-      }
-
-      // Bass triangle knock cuts through around 800–1500 Hz.
-      const bassKnock = preset.events.suddenDeathBass.voices[1]!;
-      expect(bassKnock.type === 'tone' && bassKnock.lowpassHz).toBeGreaterThanOrEqual(800);
-      expect(bassKnock.type === 'tone' && bassKnock.lowpassHz).toBeLessThanOrEqual(1500);
-
-      // Woodblock/tick pairs warm resonant tone with short mid bandpass noise click.
-      const tickTone = preset.events.suddenDeathTick.voices.find((v) => v.type === 'tone');
-      const tickNoise = preset.events.suddenDeathTick.voices.find((v) => v.type === 'noise');
-      expect(tickTone && tickTone.type === 'tone' && (tickTone.q ?? 0)).toBeGreaterThanOrEqual(2.5);
-      expect(tickNoise && tickNoise.type === 'noise' && tickNoise.filterType).toBe('bandpass');
-
-      const finish = preset.events.suddenDeathFinish;
-      expect(finish.voices).toHaveLength(3);
-      for (const v of finish.voices) {
-        expect(v.type).toBe('tone');
-        expect(v.gain).toBeLessThan(revealGain * 0.6);
-      }
-
-      // pitchScale and filterScale modulate oscillators & voice lowpass on warm alert bus (<= 2800 Hz).
-      const baseMock = createMockAudioContext();
-      const baseEng = new SoundEngine({ preset: id, volume: 0.6, contextFactory: () => baseMock.ctx });
-      baseEng.play('suddenDeathBass', { force: true, pitchScale: 1.0, filterScale: 1.0 });
-
-      const modMock = createMockAudioContext();
-      const modEng = new SoundEngine({ preset: id, volume: 0.6, contextFactory: () => modMock.ctx });
-      modEng.play('suddenDeathBass', { force: true, pitchScale: 1.498, filterScale: 1.35 });
-
-      expect(modMock.startedOscFreqs[0]!).toBeGreaterThan(baseMock.startedOscFreqs[0]! * 1.4);
-      expect(Math.max(...modMock.filterFreqs)).toBeGreaterThan(Math.max(...baseMock.filterFreqs));
-      for (const hz of modMock.filterFreqs) {
-        expect(hz).toBeLessThanOrEqual(2800);
-      }
-
-      const grooveMock = createMockAudioContext();
-      const grooveEng = new SoundEngine({ preset: id, volume: 0.6, contextFactory: () => grooveMock.ctx });
-      playSuddenDeathGrooveStep(grooveEng, 0, {
-        stepMs: 220,
-        gainScale: 0.9,
-        filterScale: 1.0,
-        tickGainScale: 0.8,
-        highTensionTick: false,
-      });
-      expect(grooveMock.oscCount).toBe(6);
-      expect(grooveMock.noiseCount).toBe(3);
-      expect(grooveMock.filterTypes).not.toContain('highpass');
-    }
-
-    // Beat 1 accent is stronger than off-beats, and rng introduces gentle micro-variation.
-    expect(SUDDEN_DEATH_GROOVE_STEPS[0]!.bass!.gain).toBeGreaterThan(
-      SUDDEN_DEATH_GROOVE_STEPS[2]!.bass!.gain,
-    );
-    expect(SUDDEN_DEATH_GROOVE_STEPS[0]!.accent!.gain).toBeGreaterThan(
-      SUDDEN_DEATH_GROOVE_STEPS[3]!.accent!.gain,
-    );
-    const stepCallsLow: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
-    const stepCallsHigh: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
-    const mockSoundLow = {
-      play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
-        stepCallsLow.push({ event, opts });
-        return true;
-      },
-    } as unknown as SoundEngine;
-    const mockSoundHigh = {
-      play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
-        stepCallsHigh.push({ event, opts });
-        return true;
-      },
-    } as unknown as SoundEngine;
-    const baseParams: SuddenDeathGrooveParams = {
-      stepMs: 220,
-      gainScale: 0.9,
-      filterScale: 1.0,
-      tickGainScale: 0.8,
-      highTensionTick: false,
-    };
-    playSuddenDeathGrooveStep(mockSoundLow, 1, baseParams, () => 0.05);
-    playSuddenDeathGrooveStep(mockSoundHigh, 1, baseParams, () => 0.95);
-    expect(stepCallsHigh[0]!.opts!.gainScale!).toBeGreaterThan(stepCallsLow[0]!.opts!.gainScale!);
-    expect(stepCallsHigh[0]!.opts!.pitchScale!).toBeGreaterThan(stepCallsLow[0]!.opts!.pitchScale!);
-    // Main groove NEVER emits suddenDeathHighTick directly (decoupled independent timer).
-    expect(stepCallsLow.some((c) => c.event === 'suddenDeathHighTick')).toBe(false);
-
-    // Independent playSuddenDeathHighTick scales by highLayerGainScale and skips when <= 0.
-    const highCalls85: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
-    const highCalls120: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
-    playSuddenDeathHighTick(
-      {
-        play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
-          highCalls85.push({ event, opts });
-          return true;
-        },
-      } as unknown as SoundEngine,
-      0,
-      { ...baseParams, highTensionTick: true, highLayerGainScale: 0.85 },
-      () => 0.5,
-    );
-    playSuddenDeathHighTick(
-      {
-        play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
-          highCalls120.push({ event, opts });
-          return true;
-        },
-      } as unknown as SoundEngine,
-      0,
-      { ...baseParams, highTensionTick: true, highLayerGainScale: 1.2 },
-      () => 0.5,
-    );
-    expect(highCalls85).toHaveLength(1);
-    expect(highCalls120).toHaveLength(1);
-    expect(highCalls120[0]!.opts!.gainScale!).toBeGreaterThan(highCalls85[0]!.opts!.gainScale!);
-
-    // 8-step scheduler updates params mid-cycle without resetting timer, stops silently or with finish chime.
-    const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
-    const played: Array<{ step: number; params: SuddenDeathGrooveParams }> = [];
-    let finishChimes = 0;
-    const groove = new SuddenDeathGrooveController(
-      (step, params) => {
-        played.push({ step, params });
-      },
-      {
-        setTimer: (fn, ms) => {
-          const entry = { fn, ms, cleared: false };
-          scheduled.push(entry);
-          return entry as unknown as ReturnType<typeof setTimeout>;
-        },
-        clearTimer: (handle) => {
-          (handle as unknown as { cleared: boolean }).cleared = true;
-        },
-        onFinishChime: () => {
-          finishChimes++;
-        },
-      },
-    );
-
-    // Stopping while inactive never emits finish chime.
-    groove.stop({ playFinishChime: true });
-    expect(finishChimes).toBe(0);
-
-    groove.update(true, {
-      stepMs: 238,
-      gainScale: 0.78,
-      filterScale: 0.92,
-      tickGainScale: 0.68,
-      highTensionTick: false,
-    });
-    expect(groove.isActive()).toBe(true);
-    expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]!.ms).toBe(Math.round(238 * 1.15));
-
-    // Smooth tempo/brightness update mid-cycle does NOT cancel or re-schedule the in-flight timer.
-    groove.update(true, {
-      stepMs: 185,
-      gainScale: 1.12,
-      filterScale: 1.45,
-      tickGainScale: 1.25,
-      highTensionTick: true,
-    });
-    expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]!.cleared).toBe(false);
-
-    // Step through full 8-step bar and verify wrap-around.
-    for (let i = 0; i < SUDDEN_DEATH_GROOVE_STEPS.length + 1; i++) {
-      scheduled[i]!.fn();
-    }
-    expect(played.map((p) => p.step)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 0]);
-    expect(played[0]!.params.stepMs).toBe(185);
-    expect(played[0]!.params.highTensionTick).toBe(true);
-    expect(scheduled[1]!.ms).toBe(185);
-
-    // Natural finish emits chime once.
-    groove.stop({ playFinishChime: true });
-    expect(groove.isActive()).toBe(false);
-    expect(groove.getStepIndex()).toBe(0);
-    expect(finishChimes).toBe(1);
-    expect(scheduled[scheduled.length - 1]!.cleared).toBe(true);
-
-    // Manual stop (pause/scrub/destroy) never emits chime.
-    groove.update(true, {
-      stepMs: 200,
-      gainScale: 0.9,
-      filterScale: 1.0,
-      tickGainScale: 0.8,
-      highTensionTick: false,
-    });
-    groove.stop();
-    expect(finishChimes).toBe(1);
-
-    // Independent 90%+ timer runs at fixed 390ms, survives stepMs changes, and stops cleanly on rewind or stop().
-    expect(HIGH_TENSION_TICK_INTERVAL_MS).toBeGreaterThanOrEqual(350);
-    expect(HIGH_TENSION_TICK_INTERVAL_MS).toBeLessThanOrEqual(450);
-    const indTimers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
-    const indHighTicks: number[] = [];
-    const indGroove = new SuddenDeathGrooveController(() => {}, {
-      setTimer: (fn, ms) => {
-        const entry = { fn, ms, cleared: false };
-        indTimers.push(entry);
-        return entry as unknown as ReturnType<typeof setTimeout>;
-      },
-      clearTimer: (handle) => {
-        (handle as unknown as { cleared: boolean }).cleared = true;
-      },
-      onHighTick: (tickIndex) => {
-        indHighTicks.push(tickIndex);
-      },
-    });
-    indGroove.update(true, {
-      stepMs: 263,
-      gainScale: 0.8,
-      filterScale: 0.95,
-      tickGainScale: 0.7,
-      highTensionTick: false,
-      highLayerGainScale: 0,
-    });
-    expect(indGroove.isActive()).toBe(true);
-    expect(indGroove.isHighTickActive()).toBe(false);
-    expect(indTimers).toHaveLength(1);
-
-    indGroove.update(true, {
-      stepMs: 162,
-      gainScale: 1.1,
-      filterScale: 1.4,
-      tickGainScale: 1.2,
-      highTensionTick: true,
-      highLayerGainScale: 1.2,
-    });
-    expect(indGroove.isHighTickActive()).toBe(true);
-    expect(indGroove.getHighTickIntervalMs()).toBe(HIGH_TENSION_TICK_INTERVAL_MS);
-    expect(indTimers).toHaveLength(2);
-    expect(indTimers[1]!.ms).toBe(HIGH_TENSION_TICK_INTERVAL_MS);
-
-    // Firing independent high-tick keeps scheduling at fixed 390ms regardless of stepMs=162.
-    indTimers[1]!.fn();
-    expect(indHighTicks).toEqual([0]);
-    expect(indTimers[2]!.ms).toBe(HIGH_TENSION_TICK_INTERVAL_MS);
-
-    // Dropping below 90% stops ONLY the independent high-tick timer while main groove stays active.
-    indGroove.update(true, {
-      stepMs: 210,
-      gainScale: 0.9,
-      filterScale: 1.0,
-      tickGainScale: 0.8,
-      highTensionTick: false,
-      highLayerGainScale: 0,
-    });
-    expect(indGroove.isHighTickActive()).toBe(false);
-    expect(indGroove.isActive()).toBe(true);
-    expect(indTimers[2]!.cleared).toBe(true);
-
-    // Re-enable and verify stop() clears both timers immediately.
-    indGroove.update(true, {
-      stepMs: 170,
-      gainScale: 1.0,
-      filterScale: 1.3,
-      tickGainScale: 1.1,
-      highTensionTick: true,
-      highLayerGainScale: 0.9,
-    });
-    expect(indGroove.isHighTickActive()).toBe(true);
-    indGroove.stop();
-    expect(indGroove.isActive()).toBe(false);
-    expect(indGroove.isHighTickActive()).toBe(false);
-    expect(indTimers[indTimers.length - 1]!.cleared).toBe(true);
+    expect(zeroVol.play('warn90LeadGap', { force: true })).toBe(false);
   });
 });

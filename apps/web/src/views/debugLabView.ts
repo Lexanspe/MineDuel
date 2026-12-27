@@ -1,8 +1,3 @@
-import {
-  playSuddenDeathGrooveStep,
-  playSuddenDeathHighTick,
-  SuddenDeathGrooveController,
-} from '../audio/suddenDeathGroove';
 import type { SoundEngine } from '../audio/soundEngine';
 import { BoardAnimationController, type BoardFinishOutcome } from '../canvas/boardAnimations';
 import { BoardRenderer } from '../canvas/boardRenderer';
@@ -30,7 +25,9 @@ import { isImeComposingKeyEvent, isTextEntryEventTarget } from './inputGuard';
 import {
   applySuddenDeathStyleVars,
   evaluateMatchProgressState,
+  renderSuddenDeathStageFxHtml,
   resolveRoundAlertStep,
+  resolveSuddenDeathBannerText,
   type DangerAlertAudioState,
   type MatchProgressEvaluation,
 } from './matchView';
@@ -64,6 +61,7 @@ export class DebugLabViewController {
       played50Alert: false,
       played70Alert: false,
       playedSuddenDeathEntry: false,
+      played90LeadGapAlert: false,
       suddenDeathLatched: false,
     },
     B: {
@@ -71,22 +69,10 @@ export class DebugLabViewController {
       played50Alert: false,
       played70Alert: false,
       playedSuddenDeathEntry: false,
+      played90LeadGapAlert: false,
       suddenDeathLatched: false,
     },
   };
-  private readonly groove = new SuddenDeathGrooveController(
-    (stepIndex, params) => {
-      playSuddenDeathGrooveStep(this.sound, stepIndex, params);
-    },
-    {
-      onFinishChime: () => {
-        this.sound?.play('suddenDeathFinish', { force: true });
-      },
-      onHighTick: (tickIndex, params) => {
-        playSuddenDeathHighTick(this.sound, tickIndex, params);
-      },
-    },
-  );
   private renderers: { A: BoardRenderer | null; B: BoardRenderer | null } = { A: null, B: null };
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
@@ -142,7 +128,6 @@ export class DebugLabViewController {
 
   private stopPlaybackRaf(): void {
     this.playing = false;
-    this.groove.stop();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -150,7 +135,6 @@ export class DebugLabViewController {
   }
 
   private resetAlertAndEndgameState(resetRenderers = true): void {
-    this.groove.stop();
     if (this.endgameRafId !== null) {
       cancelAnimationFrame(this.endgameRafId);
       this.endgameRafId = null;
@@ -163,6 +147,7 @@ export class DebugLabViewController {
       played50Alert: false,
       played70Alert: false,
       playedSuddenDeathEntry: false,
+      played90LeadGapAlert: false,
       suddenDeathLatched: false,
     };
     this.dangerAudio.B = {
@@ -170,6 +155,7 @@ export class DebugLabViewController {
       played50Alert: false,
       played70Alert: false,
       playedSuddenDeathEntry: false,
+      played90LeadGapAlert: false,
       suddenDeathLatched: false,
     };
     const scenario = this.getActiveScenario();
@@ -297,16 +283,30 @@ export class DebugLabViewController {
         };
     const evalState = step.evaluation;
     const isSuddenDeath = evalState.dangerLevel === 'sudden_death';
+    const isAlmostDone = evalState.opponentAlmostDone;
+    const bannerText = resolveSuddenDeathBannerText(evalState);
 
     const headerEl = root.querySelector(`#debug-pov-header-${side}`);
     if (headerEl) {
       headerEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      headerEl.classList.toggle('is-almost-done', isAlmostDone);
       applySuddenDeathStyleVars(headerEl, evalState.suddenDeath);
     }
     const vignetteEl = root.querySelector(`#debug-pov-vignette-${side}`);
     if (vignetteEl) {
       vignetteEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      vignetteEl.classList.toggle('is-almost-done', isAlmostDone);
       applySuddenDeathStyleVars(vignetteEl, evalState.suddenDeath);
+    }
+    const fxEl = root.querySelector(`#debug-pov-sd-fx-${side}`);
+    if (fxEl) {
+      fxEl.classList.toggle('is-sudden-death', isSuddenDeath);
+      fxEl.classList.toggle('is-almost-done', isAlmostDone);
+      applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
+    }
+    const bannerEl = root.querySelector(`#debug-pov-sd-banner-${side}`);
+    if (bannerEl && bannerText) {
+      bannerEl.textContent = bannerText;
     }
 
     const selfPill = root.querySelector(`#debug-pov-self-pill-${side}`);
@@ -321,6 +321,7 @@ export class DebugLabViewController {
       oppPill.classList.toggle('is-leader', evalState.oppLeaderHighlight);
       oppPill.classList.toggle('is-trailing', evalState.oppTrailing);
       oppPill.classList.toggle('is-sudden-death', isSuddenDeath);
+      oppPill.classList.toggle('is-almost-done', isAlmostDone);
       applySuddenDeathStyleVars(oppPill, evalState.suddenDeath);
     }
 
@@ -404,7 +405,7 @@ export class DebugLabViewController {
     const captionEl = root.querySelector('#debug-event-caption');
     if (captionEl) captionEl.textContent = frame.note;
 
-    const evalA = this.paintPov(
+    this.paintPov(
       root,
       scenario,
       frame.playerA,
@@ -415,7 +416,7 @@ export class DebugLabViewController {
       nowMs,
       allowAudio,
     );
-    const evalB = this.paintPov(
+    this.paintPov(
       root,
       scenario,
       frame.playerB,
@@ -426,19 +427,6 @@ export class DebugLabViewController {
       nowMs,
       allowAudio,
     );
-
-    const audibleSd =
-      (evalA.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'A')) ||
-      (evalB.dangerLevel === 'sudden_death' && shouldPlayDebugAudio(this.audioFocus, 'B'));
-    const sd = evalA.suddenDeath ?? evalB.suddenDeath;
-    this.groove.update(allowAudio && this.playing && audibleSd && sd !== null, {
-      stepMs: sd?.stepMs ?? 263,
-      gainScale: sd?.audioGainScale ?? 0.78,
-      filterScale: sd?.filterScale ?? 0.92,
-      tickGainScale: sd?.tickGainScale ?? 0.68,
-      highTensionTick: sd?.highTensionTick ?? false,
-      highLayerGainScale: sd?.highLayerGainScale ?? 0,
-    });
 
     this.syncControls(root);
   }
@@ -471,9 +459,6 @@ export class DebugLabViewController {
   private triggerEndgame(root: HTMLElement, nowMs: number): void {
     if (this.endgameTriggered) return;
     this.endgameTriggered = true;
-    const audibleEnd =
-      shouldPlayDebugAudio(this.audioFocus, 'A') || shouldPlayDebugAudio(this.audioFocus, 'B');
-    this.groove.stop({ playFinishChime: audibleEnd });
     const scenario = this.getActiveScenario();
     const frame = sampleDebugScenarioFrame(scenario, this.offsetMs);
 
@@ -580,8 +565,15 @@ export class DebugLabViewController {
         <div class="debug-pov-stage">
           <div class="board-stage-frame debug-pov-frame">
             <canvas id="debug-pov-canvas-${side}"></canvas>
-            <div class="debug-pov-outcome" id="debug-pov-outcome-${side}" hidden></div>
           </div>
+          ${renderSuddenDeathStageFxHtml({
+            fxId: `debug-pov-sd-fx-${side}`,
+            bannerId: `debug-pov-sd-banner-${side}`,
+            isSuddenDeath: false,
+            isAlmostDone: false,
+            bannerText: null,
+          })}
+          <div class="debug-pov-outcome" id="debug-pov-outcome-${side}" hidden></div>
         </div>
       </section>
     `;

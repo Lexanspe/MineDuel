@@ -4520,9 +4520,16 @@ select {
   opacity: 1;
   height: var(--sd-line-height, 2.5px);
   background: #dc2626;
-  box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
-    rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
+  box-shadow: 0 2px calc(8px + var(--sd-intensity, 0.5) * 10px)
+    rgba(220, 38, 38, calc(0.42 + var(--sd-intensity, 0.5) * 0.42));
   animation: match-alarm-line-sd var(--sd-period, 1052ms) linear infinite;
+}
+
+.clean-play-header.is-match-header.is-almost-done::after {
+  height: calc(var(--sd-line-height, 2.5px) + 1px);
+  background: #ef4444;
+  box-shadow: 0 2px calc(12px + var(--sd-intensity, 0.5) * 12px)
+    rgba(239, 68, 68, 0.78);
 }
 
 .match-danger-vignette {
@@ -4531,32 +4538,71 @@ select {
   pointer-events: none;
   z-index: 16;
   opacity: 0;
-  transition: opacity 500ms ease;
+  transition: opacity 420ms ease;
 }
 
+.match-danger-vignette::before,
 .match-danger-vignette::after {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
+  transition: opacity 420ms ease;
+}
+
+.match-danger-vignette::before {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(220, 38, 38, 0.34) 0%, rgba(220, 38, 38, 0) 34%),
+    radial-gradient(circle at 100% 0%, rgba(220, 38, 38, 0.34) 0%, rgba(220, 38, 38, 0) 34%),
+    radial-gradient(circle at 0% 100%, rgba(202, 52, 49, 0.24) 0%, rgba(202, 52, 49, 0) 30%),
+    radial-gradient(circle at 100% 100%, rgba(202, 52, 49, 0.24) 0%, rgba(202, 52, 49, 0) 30%);
+}
+
+.match-danger-vignette::after {
   background: radial-gradient(
     ellipse at center,
-    rgba(202, 52, 49, 0) 50%,
-    rgba(202, 52, 49, 0.1) 80%,
-    rgba(220, 38, 38, 0.24) 100%
+    rgba(202, 52, 49, 0) 46%,
+    rgba(202, 52, 49, 0.16) 76%,
+    rgba(220, 38, 38, 0.4) 100%
   );
-  box-shadow: inset 0 0 88px rgba(202, 52, 49, 0.24);
-  transition: opacity 500ms ease;
+  box-shadow: inset 0 0 112px rgba(220, 38, 38, 0.38);
 }
 
 .match-danger-vignette.is-sudden-death {
-  opacity: var(--sd-vignette-max, 0.65);
+  opacity: var(--sd-vignette-max, 0.68);
+}
+
+.match-danger-vignette.is-sudden-death::before {
+  opacity: 1;
+  animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
 }
 
 .match-danger-vignette.is-sudden-death::after {
   opacity: 1;
   animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
+}
+
+.match-danger-vignette.is-almost-done {
+  opacity: 1;
+}
+
+.match-danger-vignette.is-almost-done::before {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(239, 68, 68, 0.56) 0%, rgba(239, 68, 68, 0) 40%),
+    radial-gradient(circle at 100% 0%, rgba(239, 68, 68, 0.56) 0%, rgba(239, 68, 68, 0) 40%),
+    radial-gradient(circle at 0% 100%, rgba(202, 52, 49, 0.32) 0%, rgba(202, 52, 49, 0) 32%),
+    radial-gradient(circle at 100% 100%, rgba(202, 52, 49, 0.32) 0%, rgba(202, 52, 49, 0) 32%);
+}
+
+.match-danger-vignette.is-almost-done::after {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(202, 52, 49, 0) 42%,
+    rgba(220, 38, 38, 0.22) 74%,
+    rgba(239, 68, 68, 0.52) 100%
+  );
+  box-shadow: inset 0 0 132px rgba(239, 68, 68, 0.48);
 }
 
 @keyframes match-vignette-sudden-death {
@@ -4575,7 +4621,19 @@ select {
     box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.06);
   }
   50% {
-    box-shadow: 0 0 0 2px rgba(220, 38, 38, var(--sd-pill-ring, 0.28));
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, var(--sd-pill-ring, 0.3));
+  }
+}
+
+@keyframes match-pill-almost-done {
+  0%,
+  100% {
+    border-color: #ca3431;
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.24);
+  }
+  50% {
+    border-color: #ef4444;
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.56);
   }
 }
 
@@ -4587,6 +4645,171 @@ select {
   50% {
     opacity: 1;
   }
+}
+
+@keyframes sd-banner-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+    border-color: rgba(220, 38, 38, 0.52);
+  }
+  50% {
+    opacity: 1;
+    border-color: rgba(239, 68, 68, 0.92);
+  }
+}
+
+@keyframes sd-ring-drift {
+  0% {
+    transform: translate(-50%, -18px) scale(0.72);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.62;
+  }
+  70% {
+    opacity: 0.22;
+  }
+  100% {
+    transform: translate(-50%, 96px) scale(1.18);
+    opacity: 0;
+  }
+}
+
+.sd-stage-fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 380ms ease, visibility 380ms ease;
+}
+
+.sd-stage-fx.is-sudden-death {
+  opacity: 1;
+  visibility: visible;
+}
+
+.sd-top-wash {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 34%;
+  max-height: 180px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(220, 38, 38, 0.34) 0%,
+    rgba(202, 52, 49, 0.14) 52%,
+    rgba(202, 52, 49, 0) 100%
+  );
+  opacity: 0;
+}
+
+.sd-stage-fx.is-sudden-death .sd-top-wash {
+  opacity: 1;
+  animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
+}
+
+.sd-stage-fx.is-almost-done .sd-top-wash {
+  background: linear-gradient(
+    to bottom,
+    rgba(239, 68, 68, 0.48) 0%,
+    rgba(220, 38, 38, 0.22) 55%,
+    rgba(202, 52, 49, 0) 100%
+  );
+}
+
+.sd-rings {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32%;
+  max-height: 165px;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.sd-ring {
+  position: absolute;
+  top: 0;
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(239, 68, 68, 0.46);
+  background: radial-gradient(circle, rgba(220, 38, 38, 0.14) 0%, rgba(220, 38, 38, 0) 70%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sd-ring.r1 {
+  left: 18%;
+}
+
+.sd-ring.r2 {
+  left: 50%;
+  width: 84px;
+  height: 84px;
+}
+
+.sd-ring.r3 {
+  left: 82%;
+}
+
+.sd-stage-fx.is-sudden-death .sd-ring.r1 {
+  animation: sd-ring-drift calc(var(--sd-period, 1052ms) * 2.2) linear infinite;
+  animation-delay: -0.2s;
+}
+
+.sd-stage-fx.is-sudden-death .sd-ring.r2 {
+  animation: sd-ring-drift calc(var(--sd-period, 1052ms) * 2.6) linear infinite;
+  animation-delay: -1.1s;
+}
+
+.sd-stage-fx.is-sudden-death .sd-ring.r3 {
+  animation: sd-ring-drift calc(var(--sd-period, 1052ms) * 2.4) linear infinite;
+  animation-delay: -0.7s;
+}
+
+.sd-stage-fx.is-almost-done .sd-ring {
+  border-color: rgba(239, 68, 68, 0.68);
+  background: radial-gradient(circle, rgba(239, 68, 68, 0.22) 0%, rgba(220, 38, 38, 0) 72%);
+}
+
+.sd-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(220, 38, 38, 0.65);
+  background: rgba(28, 12, 12, 0.78);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  white-space: nowrap;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.sd-stage-fx.is-sudden-death .sd-banner {
+  animation: sd-banner-pulse var(--sd-period, 1052ms) linear infinite;
+}
+
+.sd-stage-fx.is-almost-done .sd-banner {
+  background: rgba(56, 12, 12, 0.88);
+  border-color: #ef4444;
+  color: #fff1f2;
+  box-shadow: 0 2px 12px rgba(239, 68, 68, 0.42);
 }
 
 .clean-header-left,
@@ -4783,6 +5006,21 @@ select {
   border-color: rgba(202, 52, 49, calc(0.32 + var(--sd-intensity, 0.5) * 0.42));
 }
 
+.clean-progress-pill.is-almost-done {
+  border-color: #ef4444;
+  background: rgba(202, 52, 49, 0.24);
+  animation: match-pill-almost-done var(--sd-period, 1052ms) linear infinite;
+}
+
+.clean-progress-pill.is-almost-done .clean-opp-dot,
+.clean-progress-pill.is-almost-done .clean-opp-fill {
+  background: #ef4444;
+}
+
+.clean-progress-pill.is-almost-done .clean-opp-pct {
+  color: #fecaca;
+}
+
 .clean-progress-pill.is-trailing .clean-opp-dot,
 .clean-progress-pill.is-trailing .clean-opp-fill {
   background: var(--text-dim);
@@ -4842,28 +5080,48 @@ select {
 }
 
 .no-animations .clean-play-header.is-match-header.is-sudden-death::after,
+.no-animations .match-danger-vignette.is-sudden-death::before,
 .no-animations .match-danger-vignette.is-sudden-death::after,
 .no-animations .clean-progress-pill.is-sudden-death,
+.no-animations .clean-progress-pill.is-almost-done,
 .no-animations .clean-progress-pill.pill-warn-50,
-.no-animations .clean-progress-pill.pill-warn-70 {
+.no-animations .clean-progress-pill.pill-warn-70,
+.no-animations .sd-stage-fx.is-sudden-death .sd-top-wash,
+.no-animations .sd-stage-fx.is-sudden-death .sd-banner,
+.no-animations .sd-stage-fx.is-sudden-death .sd-ring {
   animation: none;
 }
 
 .no-animations .clean-play-header.is-match-header.is-sudden-death::after,
-.no-animations .match-danger-vignette.is-sudden-death::after {
-  opacity: 0.85;
+.no-animations .match-danger-vignette.is-sudden-death::before,
+.no-animations .match-danger-vignette.is-sudden-death::after,
+.no-animations .sd-stage-fx.is-sudden-death .sd-top-wash,
+.no-animations .sd-stage-fx.is-sudden-death .sd-banner {
+  opacity: 0.9;
+}
+
+.no-animations .sd-stage-fx .sd-ring {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .clean-progress-pill.is-sudden-death,
+  .clean-progress-pill.is-almost-done,
   .clean-progress-pill.pill-warn-50,
   .clean-progress-pill.pill-warn-70 {
     animation: none !important;
   }
   .clean-play-header.is-match-header.is-sudden-death::after,
-  .match-danger-vignette.is-sudden-death::after {
+  .match-danger-vignette.is-sudden-death::before,
+  .match-danger-vignette.is-sudden-death::after,
+  .sd-stage-fx.is-sudden-death .sd-top-wash,
+  .sd-stage-fx.is-sudden-death .sd-banner {
     animation: none !important;
-    opacity: 0.85;
+    opacity: 0.9;
+  }
+  .sd-stage-fx .sd-ring {
+    display: none !important;
+    animation: none !important;
   }
 }
 
@@ -8393,32 +8651,71 @@ body.replay-inspect-open {
   pointer-events: none;
   z-index: 5;
   opacity: 0;
-  transition: opacity 500ms ease;
+  transition: opacity 420ms ease;
 }
 
+.debug-pov-vignette::before,
 .debug-pov-vignette::after {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
+  transition: opacity 420ms ease;
+}
+
+.debug-pov-vignette::before {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(220, 38, 38, 0.36) 0%, rgba(220, 38, 38, 0) 36%),
+    radial-gradient(circle at 100% 0%, rgba(220, 38, 38, 0.36) 0%, rgba(220, 38, 38, 0) 36%),
+    radial-gradient(circle at 0% 100%, rgba(202, 52, 49, 0.24) 0%, rgba(202, 52, 49, 0) 30%),
+    radial-gradient(circle at 100% 100%, rgba(202, 52, 49, 0.24) 0%, rgba(202, 52, 49, 0) 30%);
+}
+
+.debug-pov-vignette::after {
   background: radial-gradient(
     ellipse at center,
     rgba(202, 52, 49, 0) 44%,
-    rgba(202, 52, 49, 0.14) 76%,
-    rgba(220, 38, 38, 0.3) 100%
+    rgba(202, 52, 49, 0.16) 76%,
+    rgba(220, 38, 38, 0.42) 100%
   );
-  box-shadow: inset 0 0 68px rgba(202, 52, 49, 0.32);
-  transition: opacity 500ms ease;
+  box-shadow: inset 0 0 84px rgba(220, 38, 38, 0.4);
 }
 
 .debug-pov-vignette.is-sudden-death {
-  opacity: var(--sd-vignette-max, 0.65);
+  opacity: var(--sd-vignette-max, 0.68);
+}
+
+.debug-pov-vignette.is-sudden-death::before {
+  opacity: 1;
+  animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
 }
 
 .debug-pov-vignette.is-sudden-death::after {
   opacity: 1;
   animation: match-vignette-sudden-death var(--sd-period, 1052ms) linear infinite;
+}
+
+.debug-pov-vignette.is-almost-done {
+  opacity: 1;
+}
+
+.debug-pov-vignette.is-almost-done::before {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(239, 68, 68, 0.56) 0%, rgba(239, 68, 68, 0) 42%),
+    radial-gradient(circle at 100% 0%, rgba(239, 68, 68, 0.56) 0%, rgba(239, 68, 68, 0) 42%),
+    radial-gradient(circle at 0% 100%, rgba(202, 52, 49, 0.32) 0%, rgba(202, 52, 49, 0) 32%),
+    radial-gradient(circle at 100% 100%, rgba(202, 52, 49, 0.32) 0%, rgba(202, 52, 49, 0) 32%);
+}
+
+.debug-pov-vignette.is-almost-done::after {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(202, 52, 49, 0) 40%,
+    rgba(220, 38, 38, 0.24) 72%,
+    rgba(239, 68, 68, 0.54) 100%
+  );
+  box-shadow: inset 0 0 104px rgba(239, 68, 68, 0.5);
 }
 
 .debug-pov-header {
@@ -8442,16 +8739,23 @@ body.replay-inspect-open {
   background: #ca3431;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 480ms ease, height 240ms ease, background 240ms ease;
+  transition: opacity 420ms ease, height 240ms ease, background 240ms ease;
 }
 
 .debug-pov-header.is-sudden-death::after {
   opacity: 1;
   height: var(--sd-line-height, 2.5px);
   background: #dc2626;
-  box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
-    rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
+  box-shadow: 0 2px calc(8px + var(--sd-intensity, 0.5) * 10px)
+    rgba(220, 38, 38, calc(0.42 + var(--sd-intensity, 0.5) * 0.42));
   animation: match-alarm-line-sd var(--sd-period, 1052ms) linear infinite;
+}
+
+.debug-pov-header.is-almost-done::after {
+  height: calc(var(--sd-line-height, 2.5px) + 1px);
+  background: #ef4444;
+  box-shadow: 0 2px calc(12px + var(--sd-intensity, 0.5) * 12px)
+    rgba(239, 68, 68, 0.78);
 }
 
 .debug-pov-toprow {
@@ -8553,17 +8857,19 @@ body.replay-inspect-open {
   color: var(--text-muted);
 }
 
+.no-animations .debug-pov-vignette.is-sudden-death::before,
 .no-animations .debug-pov-vignette.is-sudden-death::after,
 .no-animations .debug-pov-header.is-sudden-death::after {
   animation: none;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .debug-pov-vignette.is-sudden-death::before,
   .debug-pov-vignette.is-sudden-death::after,
   .debug-pov-header.is-sudden-death::after {
     animation: none !important;
-    opacity: 0.85;
+    opacity: 0.9;
   }
 }
 
