@@ -17,12 +17,16 @@ import {
 import {
   BOARD_COLOR_PRESETS,
   DEFAULT_COLORS_SYNCED,
+  DEFAULT_DANGER_ALERT_ENABLED,
+  DEFAULT_MATCH_PROGRESS_DISPLAY,
   DEFAULT_SITE_COLOR_PRESET,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   applySiteColorPreset,
   loadColorsSynced,
+  loadDangerAlertEnabled,
   loadDebugMode,
+  loadMatchProgressDisplay,
   loadSiteColorPreset,
   loadSoloOpeningCurve,
   loadSoloWinCurve,
@@ -30,7 +34,9 @@ import {
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   saveColorsSynced,
+  saveDangerAlertEnabled,
   saveDebugMode,
+  saveMatchProgressDisplay,
   saveSiteColorPreset,
   saveSoloOpeningCurve,
   saveSoloWinCurve,
@@ -621,6 +627,86 @@ describe('SettingsViewController', () => {
     expect(splitHtml).toContain('settings-split-colors-wrap is-open');
     expect(splitHtml).toMatch(/data-site-color-preset="midnight" aria-pressed="true"/);
     expect(splitHtml).toMatch(/data-board-color-preset="forest" aria-pressed="true"/);
+  });
+
+  it('persists Progress Bar display mode and 90%/95% Danger Alert toggle under Gameplay (not Debug)', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+    });
+
+    expect(loadMatchProgressDisplay()).toBe(DEFAULT_MATCH_PROGRESS_DISPLAY);
+    expect(loadDangerAlertEnabled()).toBe(DEFAULT_DANGER_ALERT_ENABLED);
+
+    saveMatchProgressDisplay('opponent');
+    saveDangerAlertEnabled(false);
+    expect(loadMatchProgressDisplay()).toBe('opponent');
+    expect(loadDangerAlertEnabled()).toBe(false);
+
+    saveMatchProgressDisplay('self');
+    saveDangerAlertEnabled(true);
+    expect(loadMatchProgressDisplay()).toBe('self');
+    expect(loadDangerAlertEnabled()).toBe(true);
+
+    let progressMode: 'both' | 'opponent' | 'self' = 'both';
+    let dangerOn = true;
+    const ctrl = new SettingsViewController({
+      sound: new SoundEngine(),
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      getMatchProgressDisplay: () => progressMode,
+      isDangerAlertEnabled: () => dangerOn,
+      onChangeMatchProgressDisplay: (m) => {
+        progressMode = m;
+      },
+      onToggleDangerAlert: () => {
+        dangerOn = !dangerOn;
+      },
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    });
+
+    const html = ctrl.render(makeSnapshot());
+    const idxGameplay = html.indexOf('data-settings-section="gameplay"');
+    const idxDebug = html.indexOf('data-settings-section="debug"');
+    const gameplayHtml = html.slice(idxGameplay, idxDebug);
+    const debugHtml = html.slice(idxDebug);
+
+    expect(gameplayHtml).toContain('data-settings-progress-display="both"');
+    expect(gameplayHtml).toContain('data-settings-progress-display="opponent"');
+    expect(gameplayHtml).toContain('data-settings-progress-display="self"');
+    expect(gameplayHtml).toContain('id="btn-settings-danger-alert"');
+    expect(gameplayHtml).toContain('90% / 95% Danger Alert');
+    expect(debugHtml).not.toContain('btn-settings-danger-alert');
+    expect(debugHtml).not.toContain('data-settings-progress-display');
+
+    // Verify bind wires callbacks cleanly.
+    const listeners = new Map<string, () => void>();
+    const makeBtn = (key: string, dataset: Record<string, string> = {}) => ({
+      dataset,
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'click') listeners.set(key, fn);
+      },
+    });
+    const oppBtn = makeBtn('opp', { settingsProgressDisplay: 'opponent' });
+    const alertBtn = makeBtn('alert');
+    const fakeRoot = {
+      querySelector: (sel: string) => (sel === '#btn-settings-danger-alert' ? alertBtn : null),
+      querySelectorAll: (sel: string) =>
+        sel === '[data-settings-progress-display]' ? [oppBtn] : [],
+    } as unknown as HTMLElement;
+    ctrl.bind(fakeRoot);
+    listeners.get('opp')?.();
+    listeners.get('alert')?.();
+    expect(progressMode).toBe('opponent');
+    expect(dangerOn).toBe(false);
   });
 
   afterEach(() => {

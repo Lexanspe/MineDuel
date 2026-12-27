@@ -329,4 +329,37 @@ describe('SoloGameSession sound event classification', () => {
     expect(hitNg.event).toBe('mineHit');
     expect(hitNg.fatalMineHit).toBe(true);
   });
+
+  it('plays danger90 and danger95 cues across active presets and respects mute/volume', () => {
+    const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
+    for (const id of presetIds) {
+      const mock = createMockAudioContext();
+      const engine = new SoundEngine({
+        preset: id,
+        volume: 0.6,
+        contextFactory: () => mock.ctx,
+      });
+      expect(engine.play('danger90', { force: true })).toBe(true);
+      expect(engine.play('danger95', { force: true })).toBe(true);
+      expect(mock.oscCount).toBeGreaterThanOrEqual(5);
+    }
+
+    const mutedMock = createMockAudioContext();
+    const muted = new SoundEngine({
+      preset: 'off',
+      volume: 0.8,
+      contextFactory: () => mutedMock.ctx,
+    });
+    expect(muted.play('danger90', { force: true })).toBe(false);
+    expect(muted.play('danger95', { force: true })).toBe(false);
+    expect(mutedMock.oscCount).toBe(0);
+
+    const zeroVol = new SoundEngine({
+      preset: 'mat_tok',
+      volume: 0,
+      contextFactory: () => mutedMock.ctx,
+    });
+    expect(zeroVol.play('danger90', { force: true })).toBe(false);
+    expect(zeroVol.play('danger95', { force: true })).toBe(false);
+  });
 });

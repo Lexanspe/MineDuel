@@ -12,12 +12,15 @@ import {
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
+  DEFAULT_DANGER_ALERT_ENABLED,
+  DEFAULT_MATCH_PROGRESS_DISPLAY,
   DEFAULT_NUMBER_COLOR_MODE,
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   loadInputMode,
   loadLeftClickChord,
   saveInputMode,
   type BoardInputMode,
+  type MatchProgressDisplay,
   type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
@@ -259,6 +262,90 @@ function renderIntroCardHtml(m: ActiveMatchView, myId: string): string {
   `;
 }
 
+export type MatchDangerLevel = 'none' | 'danger90' | 'danger95';
+
+export interface MatchProgressEvaluation {
+  readonly leader: 'self' | 'opponent' | 'none';
+  readonly selfLeaderHighlight: boolean;
+  readonly oppLeaderHighlight: boolean;
+  readonly dangerLevel: MatchDangerLevel;
+}
+
+export function evaluateMatchProgressState(params: {
+  readonly myProgress: number;
+  readonly opponentProgress: number;
+  readonly isLive: boolean;
+  readonly dangerAlertEnabled: boolean;
+  readonly opponentEliminated?: boolean;
+}): MatchProgressEvaluation {
+  const leader: 'self' | 'opponent' | 'none' =
+    params.myProgress > params.opponentProgress
+      ? 'self'
+      : params.opponentProgress > params.myProgress
+        ? 'opponent'
+        : 'none';
+
+  let dangerLevel: MatchDangerLevel = 'none';
+  if (
+    params.isLive &&
+    params.dangerAlertEnabled &&
+    !params.opponentEliminated &&
+    params.myProgress < params.opponentProgress
+  ) {
+    if (params.opponentProgress >= 95) {
+      dangerLevel = 'danger95';
+    } else if (params.opponentProgress >= 90) {
+      dangerLevel = 'danger90';
+    }
+  }
+
+  return {
+    leader,
+    selfLeaderHighlight: leader === 'self',
+    oppLeaderHighlight: leader === 'opponent' && dangerLevel === 'none',
+    dangerLevel,
+  };
+}
+
+export interface DangerAlertAudioState {
+  roundKey: string | null;
+  played90Alert: boolean;
+  played95Alert: boolean;
+}
+
+export function resolveDangerAlertSound(
+  state: DangerAlertAudioState,
+  roundKey: string,
+  dangerLevel: MatchDangerLevel,
+): 'danger90' | 'danger95' | null {
+  if (state.roundKey !== roundKey) {
+    state.roundKey = roundKey;
+    state.played90Alert = false;
+    state.played95Alert = false;
+  }
+  if (dangerLevel === 'danger95') {
+    if (state.played95Alert) return null;
+    state.played90Alert = true;
+    state.played95Alert = true;
+    return 'danger95';
+  }
+  if (dangerLevel === 'danger90') {
+    if (state.played90Alert) return null;
+    state.played90Alert = true;
+    return 'danger90';
+  }
+  return null;
+}
+
+function resolveSelfDotTone(
+  self: ReturnType<typeof buildProgressPanelPair>['self'],
+): 'live' | 'win' | 'loss' | 'idle' {
+  if (self.status === 'FINISHED' || self.status === 'WON') return 'win';
+  if (self.status === 'LOST_MINE' || self.status === 'FORFEITED') return 'loss';
+  if (self.status === 'PLAYING' && self.phase === 'ACTIVE') return 'live';
+  return 'idle';
+}
+
 export class MatchViewController {
   private readonly boardAnim = new BoardAnimationController();
   private renderer: BoardRenderer | null = null;
@@ -309,6 +396,11 @@ export class MatchViewController {
   private prevAudioMistakes = 0;
   private prevAudioStatus: PlayerRoundStatus | null = null;
   private winSoundRoundKey: string | null = null;
+  private readonly dangerAudioState: DangerAlertAudioState = {
+    roundKey: null,
+    played90Alert: false,
+    played95Alert: false,
+  };
 
   constructor(
     private readonly client: GameClient,
@@ -328,6 +420,8 @@ export class MatchViewController {
     private readonly onRequestExit?: () => void,
     private readonly getNumberColorMode?: () => NumberColorMode,
     private readonly isTouchHoverEnabled?: () => boolean,
+    private readonly getMatchProgressDisplay?: () => MatchProgressDisplay,
+    private readonly isDangerAlertEnabled?: () => boolean,
   ) {}
 
   private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
@@ -363,6 +457,15 @@ export class MatchViewController {
 
   setLeftClickChord(enabled: boolean): void {
     this.leftClickChord = enabled;
+  }
+
+  syncProgressPreferences(root: HTMLElement): void {
+    const snap = this.client.getSnapshot();
+    const m = snap.match;
+    if (!m) return;
+    const myId = snap.user?.userId ?? '';
+    const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
+    this.patchHeaderProgress(root, pair, m, myId, false);
   }
 
   private isMatchActive(m: ActiveMatchView): boolean {
@@ -1084,7 +1187,7 @@ export class MatchViewController {
     const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
     patchProgressCard(root, pair.self, anim);
     patchProgressCard(root, pair.opponent, anim);
-    this.patchMobileOppStrip(root, pair.opponent, m, myId);
+    this.patchHeaderProgress(root, pair, m, myId, true);
 
     const vpEl = root.querySelector('#match-board-viewport');
     vpEl?.classList.toggle('is-live', m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE');
@@ -1365,11 +1468,30 @@ export class MatchViewController {
     const myScore = m.scores[myId] ?? 0;
     const oppScore = oppId ? (m.scores[oppId] ?? 0) : 0;
     const isClassicPenalty = m.mode === 'classic' && m.penaltyMs > 0;
+    const selfLost = panelPair.self.status === 'LOST_MINE' || panelPair.self.status === 'FORFEITED';
     const oppLost = panelPair.opponent.status === 'LOST_MINE' || panelPair.opponent.status === 'FORFEITED';
+    const selfTone = resolveSelfDotTone(panelPair.self);
+    const displayMode = this.getMatchProgressDisplay?.() ?? DEFAULT_MATCH_PROGRESS_DISPLAY;
+    const showSelfPill = displayMode === 'both' || displayMode === 'self';
+    const showOppPill = displayMode === 'both' || displayMode === 'opponent';
+    const isRoundLive = m.phase === 'ACTIVE' && m.lastRoundEnded === null && m.matchEnded === null;
+    const evalState = evaluateMatchProgressState({
+      myProgress: panelPair.self.percentCleared,
+      opponentProgress: panelPair.opponent.percentCleared,
+      isLive: isRoundLive,
+      dangerAlertEnabled: this.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED,
+      opponentEliminated: oppLost,
+    });
+    const dangerCls =
+      evalState.dangerLevel === 'danger95'
+        ? ' is-danger-95'
+        : evalState.dangerLevel === 'danger90'
+          ? ' is-danger-90'
+          : '';
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
 
     return `
-      <div class="clean-play-header" id="match-clean-header">
+      <div class="clean-play-header is-match-header" id="match-clean-header">
         <div class="clean-header-left">
           ${
             showForfeit
@@ -1378,16 +1500,26 @@ export class MatchViewController {
           }
         </div>
         <div class="clean-header-center">
-          <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells) ? 0 : m.remainingMinesEstimate}</span></span>
-          <span class="clean-stat mono clean-timer${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="match-clean-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
-          <span class="clean-penalty mono" id="match-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(m.penaltyMs / 1000).toFixed(0)}s</span>
-          <button type="button" class="clean-opp-btn" id="btn-match-clean-details" aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details">
-            <span class="clean-opp-dot tone-${oppBadge.tone}" id="match-clean-opp-dot" aria-hidden="true"></span>
-            <span class="clean-opp-name">${escapeHtml(oppName)}</span>
-            <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill${oppLost ? ' lost' : ''}" id="match-clean-opp-fill" style="width:${panelPair.opponent.percentCleared}%"></span></span>
-            <span class="clean-opp-pct mono" id="match-clean-opp-pct">${panelPair.opponent.percentCleared.toFixed(0)}%</span>
-            <span class="clean-score mono" id="match-clean-score">${myScore}:${oppScore}</span>
-          </button>
+          <div class="clean-core-stats">
+            <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells) ? 0 : m.remainingMinesEstimate}</span></span>
+            <span class="clean-stat mono clean-timer${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="match-clean-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
+            <span class="clean-penalty mono" id="match-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(m.penaltyMs / 1000).toFixed(0)}s</span>
+            <span class="clean-score-pill mono" id="match-clean-score" aria-label="Series score">${myScore}:${oppScore}</span>
+          </div>
+          <div class="clean-progress-pills" id="match-clean-progress-pills">
+            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}" id="match-clean-self-pill" data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
+              <span class="clean-opp-dot is-self tone-${selfTone}" id="match-clean-self-dot" aria-hidden="true"></span>
+              <span class="clean-opp-name">You</span>
+              <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill is-self${selfLost ? ' lost' : ''}" id="match-clean-self-fill" style="width:${panelPair.self.percentCleared}%"></span></span>
+              <span class="clean-opp-pct mono" id="match-clean-self-pct">${panelPair.self.percentCleared.toFixed(0)}%</span>
+            </button>
+            <button type="button" class="clean-progress-pill clean-opp-btn is-opponent${evalState.oppLeaderHighlight ? ' is-leader' : ''}${dangerCls}" id="btn-match-clean-details" data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showOppPill ? '' : ' hidden'}>
+              <span class="clean-opp-dot tone-${oppBadge.tone}" id="match-clean-opp-dot" aria-hidden="true"></span>
+              <span class="clean-opp-name">${escapeHtml(oppName)}</span>
+              <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill${oppLost ? ' lost' : ''}" id="match-clean-opp-fill" style="width:${panelPair.opponent.percentCleared}%"></span></span>
+              <span class="clean-opp-pct mono" id="match-clean-opp-pct">${panelPair.opponent.percentCleared.toFixed(0)}%</span>
+            </button>
+          </div>
         </div>
         <div class="clean-header-right">
           <button type="button" class="clean-icon-btn${isCleanTheme ? ' is-active' : ''}" id="btn-match-clean-theme" aria-pressed="${isCleanTheme ? 'true' : 'false'}" aria-label="${isCleanTheme ? 'Board style: Clean (switch to Classic)' : 'Board style: Classic (switch to Clean)'}" title="${isCleanTheme ? 'Board style: Clean (click for Classic)' : 'Board style: Classic (click for Clean)'}">${CLEAN_ICON_THEME}</button>
@@ -1583,28 +1715,46 @@ export class MatchViewController {
     }
   }
 
-  private patchMobileOppStrip(
+  private patchHeaderProgress(
     root: HTMLElement,
-    opp: ReturnType<typeof buildProgressPanelPair>['opponent'],
+    pair: ReturnType<typeof buildProgressPanelPair>,
     m: ActiveMatchView,
     myId: string,
+    triggerAudio = false,
   ): void {
-    const isLost = opp.status === 'LOST_MINE' || opp.status === 'FORFEITED';
-    const pctText = `${opp.percentCleared.toFixed(0)}%`;
+    const opp = pair.opponent;
+    const self = pair.self;
+    const oppLost = opp.status === 'LOST_MINE' || opp.status === 'FORFEITED';
+    const selfLost = self.status === 'LOST_MINE' || self.status === 'FORFEITED';
+
+    const oppPctText = `${opp.percentCleared.toFixed(0)}%`;
     const pctEl = root.querySelector('#mobile-opp-pct');
-    if (pctEl) pctEl.textContent = pctText;
+    if (pctEl) pctEl.textContent = oppPctText;
     const cleanPctEl = root.querySelector('#match-clean-opp-pct');
-    if (cleanPctEl) cleanPctEl.textContent = pctText;
+    if (cleanPctEl) cleanPctEl.textContent = oppPctText;
     const fillEl = root.querySelector('#mobile-opp-fill') as HTMLElement | null;
     if (fillEl) {
       fillEl.style.width = `${opp.percentCleared}%`;
-      fillEl.classList.toggle('lost', isLost);
+      fillEl.classList.toggle('lost', oppLost);
     }
     const cleanFillEl = root.querySelector('#match-clean-opp-fill') as HTMLElement | null;
     if (cleanFillEl) {
       cleanFillEl.style.width = `${opp.percentCleared}%`;
-      cleanFillEl.classList.toggle('lost', isLost);
+      cleanFillEl.classList.toggle('lost', oppLost);
     }
+
+    const selfPctEl = root.querySelector('#match-clean-self-pct');
+    if (selfPctEl) selfPctEl.textContent = `${self.percentCleared.toFixed(0)}%`;
+    const selfFillEl = root.querySelector('#match-clean-self-fill') as HTMLElement | null;
+    if (selfFillEl) {
+      selfFillEl.style.width = `${self.percentCleared}%`;
+      selfFillEl.classList.toggle('lost', selfLost);
+    }
+    const selfDotEl = root.querySelector('#match-clean-self-dot');
+    if (selfDotEl) {
+      selfDotEl.className = `clean-opp-dot is-self tone-${resolveSelfDotTone(self)}`;
+    }
+
     const badge = resolveOppStripStatus(opp, m, myId);
     const cleanDotEl = root.querySelector('#match-clean-opp-dot');
     if (cleanDotEl) {
@@ -1617,6 +1767,40 @@ export class MatchViewController {
       statusEl.className = `mobile-opp-status opp-status-badge mono tone-${badge.tone}`;
       if (prevText !== '' && prevText !== badge.label && this.isAnimationsEnabled()) {
         triggerAnimClass(statusEl, 'badge-snap', true);
+      }
+    }
+
+    const displayMode = this.getMatchProgressDisplay?.() ?? DEFAULT_MATCH_PROGRESS_DISPLAY;
+    const showSelfPill = displayMode === 'both' || displayMode === 'self';
+    const showOppPill = displayMode === 'both' || displayMode === 'opponent';
+    const selfPillEl = root.querySelector('#match-clean-self-pill') as HTMLElement | null;
+    if (selfPillEl) selfPillEl.hidden = !showSelfPill;
+    const oppPillEl = root.querySelector('#btn-match-clean-details') as HTMLElement | null;
+    if (oppPillEl) oppPillEl.hidden = !showOppPill;
+
+    const isRoundLive = m.phase === 'ACTIVE' && m.lastRoundEnded === null && m.matchEnded === null;
+    const evalState = evaluateMatchProgressState({
+      myProgress: self.percentCleared,
+      opponentProgress: opp.percentCleared,
+      isLive: isRoundLive,
+      dangerAlertEnabled: this.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED,
+      opponentEliminated: oppLost,
+    });
+
+    if (selfPillEl) {
+      selfPillEl.classList.toggle('is-leader', evalState.selfLeaderHighlight);
+    }
+    if (oppPillEl) {
+      oppPillEl.classList.toggle('is-leader', evalState.oppLeaderHighlight);
+      oppPillEl.classList.toggle('is-danger-90', evalState.dangerLevel === 'danger90');
+      oppPillEl.classList.toggle('is-danger-95', evalState.dangerLevel === 'danger95');
+    }
+
+    if (triggerAudio) {
+      const roundKey = `${m.matchId}:${m.roundNumber}`;
+      const cue = resolveDangerAlertSound(this.dangerAudioState, roundKey, evalState.dangerLevel);
+      if (cue) {
+        this.sound?.play(cue, { force: true });
       }
     }
   }
@@ -1638,10 +1822,9 @@ export class MatchViewController {
       btn.setAttribute('aria-expanded', this.mobileDetailsOpen ? 'true' : 'false');
       btn.textContent = this.mobileDetailsOpen ? 'Details ▴' : 'Details ▾';
     }
-    const cleanDetailsBtn = root.querySelector('#btn-match-clean-details');
-    if (cleanDetailsBtn) {
-      cleanDetailsBtn.setAttribute('aria-expanded', this.mobileDetailsOpen ? 'true' : 'false');
-    }
+    root.querySelectorAll('[data-match-details-toggle]').forEach((el) => {
+      el.setAttribute('aria-expanded', this.mobileDetailsOpen ? 'true' : 'false');
+    });
   }
 
   private syncZoomControls(root: HTMLElement): void {
@@ -1683,6 +1866,12 @@ export class MatchViewController {
     this.animatedResultReplayId = m.lastRoundEnded ? m.lastRoundEnded.replayId : null;
     this.animatedEloMatchId = m.matchEnded ? m.matchId : null;
     this.eloAnim = null;
+    const bindRoundKey = `${m.matchId}:${m.roundNumber}`;
+    if (this.dangerAudioState.roundKey !== bindRoundKey) {
+      this.dangerAudioState.roundKey = bindRoundKey;
+      this.dangerAudioState.played90Alert = false;
+      this.dangerAudioState.played95Alert = false;
+    }
     this.resetAudioBaseline(m);
 
     // Show crisp Match Found lock-in face-off once at match start if countdown leaves enough headroom.
@@ -1737,9 +1926,11 @@ export class MatchViewController {
       this.mobileDetailsOpen = !this.mobileDetailsOpen;
       this.syncMobileDetailsUi(root);
     });
-    root.querySelector('#btn-match-clean-details')?.addEventListener('click', () => {
-      this.mobileDetailsOpen = !this.mobileDetailsOpen;
-      this.syncMobileDetailsUi(root);
+    root.querySelectorAll('[data-match-details-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.mobileDetailsOpen = !this.mobileDetailsOpen;
+        this.syncMobileDetailsUi(root);
+      });
     });
     root.querySelector('#btn-match-clean-exit')?.addEventListener('click', () => {
       if (this.onRequestExit) {

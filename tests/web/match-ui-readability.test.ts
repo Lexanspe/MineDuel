@@ -1,12 +1,17 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PlayerRoundStats } from '@minesweeper/protocol';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import {
   buildBoardOutcomeBanner,
+  evaluateMatchProgressState,
   formatHumanOutcomeReason,
   MatchViewController,
+  resolveDangerAlertSound,
   resolveHudStatusBadge,
+  type DangerAlertAudioState,
 } from '../../apps/web/src/views/matchView';
 import {
   getSettingsBackLabel,
@@ -498,5 +503,202 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       getBackLabel: () => '← Back to Match',
     });
     expect(ctrl.render(makeSnap(makeMatch()))).toContain('>← Back to Match</button>');
+  });
+
+  it('evaluates dual progress leader wrap, 90%/95% danger overrides, and strictly capped per-round audio alerts', () => {
+    // Ties (including 0%) highlight neither pill.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 0,
+        opponentProgress: 0,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toEqual({
+      leader: 'none',
+      selfLeaderHighlight: false,
+      oppLeaderHighlight: false,
+      dangerLevel: 'none',
+    });
+
+    // Self ahead -> theme highlight on self pill only (even if opponent >= 95%).
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 96,
+        opponentProgress: 95,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toEqual({
+      leader: 'self',
+      selfLeaderHighlight: true,
+      oppLeaderHighlight: false,
+      dangerLevel: 'none',
+    });
+
+    // Opponent ahead below 90% -> normal theme leader wrap on opponent.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 50,
+        opponentProgress: 89.9,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toEqual({
+      leader: 'opponent',
+      selfLeaderHighlight: false,
+      oppLeaderHighlight: true,
+      dangerLevel: 'none',
+    });
+
+    // Behind at 90%-94% -> semantic danger90 overrides theme leader wrap.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 70,
+        opponentProgress: 90,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toEqual({
+      leader: 'opponent',
+      selfLeaderHighlight: false,
+      oppLeaderHighlight: false,
+      dangerLevel: 'danger90',
+    });
+
+    // Behind at 95%+ -> intensified danger95 overrides theme leader wrap.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 70,
+        opponentProgress: 95,
+        isLive: true,
+        dangerAlertEnabled: true,
+      }),
+    ).toEqual({
+      leader: 'opponent',
+      selfLeaderHighlight: false,
+      oppLeaderHighlight: false,
+      dangerLevel: 'danger95',
+    });
+
+    // Danger alert OFF -> suppresses danger while preserving normal leader wrap.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 70,
+        opponentProgress: 97,
+        isLive: true,
+        dangerAlertEnabled: false,
+      }),
+    ).toEqual({
+      leader: 'opponent',
+      selfLeaderHighlight: false,
+      oppLeaderHighlight: true,
+      dangerLevel: 'none',
+    });
+
+    // Round ended -> no danger pulse.
+    expect(
+      evaluateMatchProgressState({
+        myProgress: 70,
+        opponentProgress: 97,
+        isLive: false,
+        dangerAlertEnabled: true,
+      }),
+    ).toEqual({
+      leader: 'opponent',
+      selfLeaderHighlight: false,
+      oppLeaderHighlight: true,
+      dangerLevel: 'none',
+    });
+
+    // Anti-spam per-round audio capping.
+    const state: DangerAlertAudioState = { roundKey: null, played90Alert: false, played95Alert: false };
+    expect(resolveDangerAlertSound(state, 'm1:1', 'danger90')).toBe('danger90');
+    expect(resolveDangerAlertSound(state, 'm1:1', 'none')).toBeNull();
+    expect(resolveDangerAlertSound(state, 'm1:1', 'danger90')).toBeNull();
+    expect(resolveDangerAlertSound(state, 'm1:1', 'danger95')).toBe('danger95');
+    expect(resolveDangerAlertSound(state, 'm1:1', 'danger95')).toBeNull();
+
+    // Direct jump from <90% to >=95% plays only danger95 and marks both flags.
+    expect(resolveDangerAlertSound(state, 'm1:2', 'danger95')).toBe('danger95');
+    expect(state.played90Alert).toBe(true);
+    expect(state.played95Alert).toBe(true);
+    expect(resolveDangerAlertSound(state, 'm1:2', 'danger90')).toBeNull();
+    expect(resolveDangerAlertSound(state, 'm1:2', 'danger95')).toBeNull();
+  });
+
+  it('renders dual progress pills across Both/Opponent/Self modes, preserves core stats, and themes active match chrome', () => {
+    const m = makeMatch({
+      phase: 'ACTIVE',
+      revealedSafeCount: 50,
+      totalSafeCells: 100,
+      opponent: {
+        userId: 'u2',
+        status: 'PLAYING',
+        connected: true,
+        revealedSafeCount: 95,
+        totalSafeCells: 100,
+        percentCleared: 95,
+        remainingMinesEstimate: 2,
+        flagCount: 8,
+        clicks: { left: 20, right: 8, chord: 5, wasted: 0 },
+        mistakeCount: 0,
+        penaltyMs: 0,
+        finishedAtMs: null,
+        finalTimeMs: null,
+      },
+    });
+    const fakeClient = {
+      getSnapshot: () => makeSnap(m),
+      getSelfElapsedMs: () => 12340,
+      getServerNowMs: () => 5000,
+    } as unknown as GameClient;
+
+    const makeCtrl = (displayMode: 'both' | 'opponent' | 'self', alertOn: boolean) =>
+      new MatchViewController(
+        fakeClient,
+        () => {},
+        () => {},
+        () => true,
+        undefined,
+        undefined,
+        undefined,
+        () => 'classic',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => displayMode,
+        () => alertOn,
+      );
+
+    const bothHtml = makeCtrl('both', true).render(makeSnap(m));
+    expect(bothHtml).toContain('id="match-clean-mines"');
+    expect(bothHtml).toContain('id="match-clean-elapsed"');
+    expect(bothHtml).toContain('id="match-clean-score"');
+    expect(bothHtml).not.toMatch(/id="match-clean-self-pill"[^>]*hidden/);
+    expect(bothHtml).not.toMatch(/id="btn-match-clean-details"[^>]*hidden/);
+    expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="btn-match-clean-details"/);
+    expect(bothHtml).not.toMatch(/class="[^"]*is-leader[^"]*"[^>]*id="btn-match-clean-details"/);
+
+    const oppOnlyHtml = makeCtrl('opponent', false).render(makeSnap(m));
+    expect(oppOnlyHtml).toContain('id="match-clean-score"');
+    expect(oppOnlyHtml).toMatch(/id="match-clean-self-pill"[^>]*hidden/);
+    expect(oppOnlyHtml).not.toMatch(/id="btn-match-clean-details"[^>]*hidden/);
+    expect(oppOnlyHtml).toMatch(/class="[^"]*is-leader[^"]*"[^>]*id="btn-match-clean-details"/);
+    expect(oppOnlyHtml).not.toContain('is-danger-95');
+
+    const selfOnlyHtml = makeCtrl('self', true).render(makeSnap(m));
+    expect(selfOnlyHtml).toContain('id="match-clean-score"');
+    expect(selfOnlyHtml).not.toMatch(/id="match-clean-self-pill"[^>]*hidden/);
+    expect(selfOnlyHtml).toMatch(/id="btn-match-clean-details"[^>]*hidden/);
+
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.app-shell\.in-match\s*\{[^}]*background:\s*var\(--bg\);/);
+    expect(css).toMatch(/\.app-shell\.in-match\s+\.clean-play-header\s*\{[^}]*background:\s*var\(--bg\);/);
+    expect(css).toMatch(/\.app-shell\.in-match\s+\.board-stage-frame\s*\{[^}]*background:\s*var\(--bg\);/);
+    expect(css).toMatch(/\.app-shell\.in-match\s+\.mode-switch\s*\{[^}]*background:\s*var\(--surface\);/);
+    expect(css).toMatch(/\.app-shell\.in-match\s+\.zoom-readout\.is-zoomed\s*\{[^}]*background:\s*var\(--surface\);/);
   });
 });

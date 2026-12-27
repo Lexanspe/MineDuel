@@ -14,6 +14,8 @@ const SITE_COLOR_PRESET_STORAGE_KEY = 'ms_comp_site_color_preset';
 const COLORS_SYNCED_STORAGE_KEY = 'ms_comp_colors_synced';
 const NUMBER_COLOR_MODE_STORAGE_KEY = 'ms_comp_number_color_mode';
 const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
+const MATCH_PROGRESS_DISPLAY_STORAGE_KEY = 'ms_comp_match_progress_display';
+const DANGER_ALERT_STORAGE_KEY = 'ms_comp_danger_alert';
 const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
 const SOLO_WIN_CURVE_STORAGE_KEY = 'ms_comp_solo_win_curve';
 const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
@@ -21,6 +23,7 @@ const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
 export type NumberColorMode = 'colored' | 'monochrome';
+export type MatchProgressDisplay = 'both' | 'opponent' | 'self';
 
 export interface BoardColors {
   readonly unrevealed: string | null;
@@ -38,6 +41,8 @@ export type SoloWinCurveConfig = SoloAnimationCurveConfig;
 export const DEFAULT_UI_THEME: UiTheme = 'classic';
 export const DEFAULT_NUMBER_COLOR_MODE: NumberColorMode = 'colored';
 export const DEFAULT_TOUCH_HOVER_HIGHLIGHT = true;
+export const DEFAULT_MATCH_PROGRESS_DISPLAY: MatchProgressDisplay = 'both';
+export const DEFAULT_DANGER_ALERT_ENABLED = true;
 export const DEFAULT_DEBUG_MODE = false;
 export const DEFAULT_SITE_COLOR_PRESET = 'default';
 export const DEFAULT_COLORS_SYNCED = true;
@@ -513,6 +518,47 @@ export function loadTouchHoverHighlight(): boolean {
 export function saveTouchHoverHighlight(enabled: boolean): void {
   try {
     window.localStorage.setItem(TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function isMatchProgressDisplay(value: unknown): value is MatchProgressDisplay {
+  return value === 'both' || value === 'opponent' || value === 'self';
+}
+
+export function loadMatchProgressDisplay(): MatchProgressDisplay {
+  try {
+    const stored = window.localStorage.getItem(MATCH_PROGRESS_DISPLAY_STORAGE_KEY);
+    if (isMatchProgressDisplay(stored)) return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_MATCH_PROGRESS_DISPLAY;
+}
+
+export function saveMatchProgressDisplay(mode: MatchProgressDisplay): void {
+  try {
+    window.localStorage.setItem(MATCH_PROGRESS_DISPLAY_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadDangerAlertEnabled(): boolean {
+  try {
+    const stored = window.localStorage.getItem(DANGER_ALERT_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_DANGER_ALERT_ENABLED;
+}
+
+export function saveDangerAlertEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(DANGER_ALERT_STORAGE_KEY, enabled ? '1' : '0');
   } catch {
     // ignore storage access errors
   }

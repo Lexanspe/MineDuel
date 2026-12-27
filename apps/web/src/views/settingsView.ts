@@ -12,7 +12,9 @@ import {
   BOARD_COLOR_PRESETS,
   DEFAULT_BOARD_COLORS,
   DEFAULT_COLORS_SYNCED,
+  DEFAULT_DANGER_ALERT_ENABLED,
   DEFAULT_DEBUG_MODE,
+  DEFAULT_MATCH_PROGRESS_DISPLAY,
   DEFAULT_NUMBER_COLOR_MODE,
   DEFAULT_SITE_COLOR_PRESET,
   DEFAULT_SOLO_OPENING_CURVE,
@@ -30,6 +32,7 @@ import {
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
   type BoardColors,
+  type MatchProgressDisplay,
   type NumberColorMode,
   type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
@@ -209,6 +212,8 @@ export interface SettingsViewOptions {
   readonly isColorsSynced?: () => boolean;
   readonly getNumberColorMode?: () => NumberColorMode;
   readonly isTouchHoverEnabled?: () => boolean;
+  readonly getMatchProgressDisplay?: () => MatchProgressDisplay;
+  readonly isDangerAlertEnabled?: () => boolean;
   readonly isDebugModeEnabled?: () => boolean;
   readonly getSoloWinCurve?: () => SoloWinCurveConfig;
   readonly getSoloOpeningCurve?: () => SoloAnimationCurveConfig;
@@ -221,6 +226,8 @@ export interface SettingsViewOptions {
   readonly onChangeSiteColorPreset?: (presetId: string) => void;
   readonly onChangeNumberColorMode?: (mode: NumberColorMode) => void;
   readonly onToggleTouchHover?: () => void;
+  readonly onChangeMatchProgressDisplay?: (mode: MatchProgressDisplay) => void;
+  readonly onToggleDangerAlert?: () => void;
   readonly onToggleDebugMode?: () => void;
   readonly onChangeSoloWinCurve?: (curve: SoloWinCurveConfig) => void;
   readonly onResetSoloWinCurve?: () => void;
@@ -426,6 +433,9 @@ export class SettingsViewController {
     const numberColorMode: NumberColorMode =
       this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
     const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
+    const matchProgressDisplay =
+      this.opts.getMatchProgressDisplay?.() ?? DEFAULT_MATCH_PROGRESS_DISPLAY;
+    const dangerAlertOn = this.opts.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED;
     const debugModeOn = this.opts.isDebugModeEnabled?.() ?? DEFAULT_DEBUG_MODE;
     const soloWinCurve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
     const soloOpeningCurve = normalizeSoloOpeningCurve(
@@ -635,7 +645,43 @@ export class SettingsViewController {
               <h2 class="play-card-title" id="settings-gameplay-heading">Gameplay / Controls</h2>
             </div>
 
-            <div class="settings-toggle-list">
+            <div class="settings-group">
+              <div class="settings-group-label">Progress Bar <span class="settings-inline-tag">Device</span></div>
+              <div class="seg-control" role="group" aria-label="Match progress display">
+                <button
+                  type="button"
+                  class="seg-btn${matchProgressDisplay === 'both' ? ' is-active' : ''}"
+                  id="btn-settings-progress-both"
+                  data-settings-progress-display="both"
+                  aria-pressed="${matchProgressDisplay === 'both' ? 'true' : 'false'}"
+                >Both</button>
+                <button
+                  type="button"
+                  class="seg-btn${matchProgressDisplay === 'opponent' ? ' is-active' : ''}"
+                  id="btn-settings-progress-opponent"
+                  data-settings-progress-display="opponent"
+                  aria-pressed="${matchProgressDisplay === 'opponent' ? 'true' : 'false'}"
+                >Opponent Only</button>
+                <button
+                  type="button"
+                  class="seg-btn${matchProgressDisplay === 'self' ? ' is-active' : ''}"
+                  id="btn-settings-progress-self"
+                  data-settings-progress-display="self"
+                  aria-pressed="${matchProgressDisplay === 'self' ? 'true' : 'false'}"
+                >Self Only</button>
+              </div>
+              <p class="muted settings-helper">Choose which live progress pills appear in the match top bar.</p>
+            </div>
+
+            <div class="settings-toggle-list settings-divider-top">
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-meta">
+                  <div class="settings-toggle-title">90% / 95% Danger Alert <span class="settings-inline-tag">Device</span></div>
+                  <div class="muted settings-toggle-desc">Red warning pulse and alert sounds when trailing an opponent past 90% / 95%.</div>
+                </div>
+                ${renderSwitchButton('btn-settings-danger-alert', dangerAlertOn, '90% / 95% Danger Alert')}
+              </div>
+
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
                   <div class="settings-toggle-title">Cosmetic Animations <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-anim-scope">${scope.text}</span></div>
@@ -923,6 +969,9 @@ export class SettingsViewController {
     const numberColorMode: NumberColorMode =
       this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE;
     const touchHoverOn = this.opts.isTouchHoverEnabled?.() ?? DEFAULT_TOUCH_HOVER_HIGHLIGHT;
+    const matchProgressDisplay =
+      this.opts.getMatchProgressDisplay?.() ?? DEFAULT_MATCH_PROGRESS_DISPLAY;
+    const dangerAlertOn = this.opts.isDangerAlertEnabled?.() ?? DEFAULT_DANGER_ALERT_ENABLED;
     const debugModeOn = this.opts.isDebugModeEnabled?.() ?? DEFAULT_DEBUG_MODE;
     const soloWinCurve = normalizeSoloWinCurve(this.opts.getSoloWinCurve?.() ?? DEFAULT_SOLO_WIN_CURVE);
     const soloOpeningCurve = normalizeSoloOpeningCurve(
@@ -1063,9 +1112,16 @@ export class SettingsViewController {
       btn.classList.toggle('is-checked', checked);
       btn.setAttribute('aria-checked', checked ? 'true' : 'false');
     };
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-progress-display]').forEach((btn) => {
+      const active = btn.dataset.settingsProgressDisplay === matchProgressDisplay;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
     patchSwitch('#btn-settings-anim', animOn);
     patchSwitch('#btn-settings-chord', chordOn);
     patchSwitch('#btn-settings-touch-hover', touchHoverOn);
+    patchSwitch('#btn-settings-danger-alert', dangerAlertOn);
     patchSwitch('#btn-settings-debug-mode', debugModeOn);
 
     if (!debugModeOn) {
@@ -1271,6 +1327,18 @@ export class SettingsViewController {
 
     root.querySelector('#btn-settings-touch-hover')?.addEventListener('click', () => {
       this.opts.onToggleTouchHover?.();
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-progress-display]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.settingsProgressDisplay as MatchProgressDisplay | undefined;
+        if (next !== 'both' && next !== 'opponent' && next !== 'self') return;
+        this.opts.onChangeMatchProgressDisplay?.(next);
+      });
+    });
+
+    root.querySelector('#btn-settings-danger-alert')?.addEventListener('click', () => {
+      this.opts.onToggleDangerAlert?.();
     });
 
     root.querySelector('#btn-settings-debug-mode')?.addEventListener('click', () => {

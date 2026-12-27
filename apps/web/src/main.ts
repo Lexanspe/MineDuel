@@ -10,8 +10,10 @@ import {
   loadAnimationsEnabled,
   loadBoardColors,
   loadColorsSynced,
+  loadDangerAlertEnabled,
   loadDebugMode,
   loadLeftClickChord,
+  loadMatchProgressDisplay,
   loadNumberColorMode,
   loadSiteColorPreset,
   loadSoloOpeningCurve,
@@ -26,8 +28,10 @@ import {
   saveAnimationsEnabled,
   saveBoardColors,
   saveColorsSynced,
+  saveDangerAlertEnabled,
   saveDebugMode,
   saveLeftClickChord,
+  saveMatchProgressDisplay,
   saveNumberColorMode,
   saveSiteColorPreset,
   saveSoloOpeningCurve,
@@ -37,6 +41,7 @@ import {
   saveTouchHoverHighlight,
   saveUiTheme,
   type BoardColors,
+  type MatchProgressDisplay,
   type NumberColorMode,
   type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
@@ -150,6 +155,8 @@ if (colorsSynced) {
 applySiteColorPreset(siteColorPreset);
 let numberColorMode: NumberColorMode = loadNumberColorMode();
 let touchHoverEnabled = loadTouchHoverHighlight();
+let matchProgressDisplay: MatchProgressDisplay = loadMatchProgressDisplay();
+let dangerAlertEnabled = loadDangerAlertEnabled();
 let debugModeEnabled = loadDebugMode();
 let soloWinCurve: SoloWinCurveConfig = loadSoloWinCurve();
 let soloOpeningCurve: SoloAnimationCurveConfig = loadSoloOpeningCurve();
@@ -1256,6 +1263,26 @@ const settingsView = new SettingsViewController({
   },
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
   onToggleTouchHover: toggleTouchHover,
+  getMatchProgressDisplay: () => matchProgressDisplay,
+  onChangeMatchProgressDisplay: (mode) => {
+    matchProgressDisplay = mode;
+    saveMatchProgressDisplay(mode);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    } else if (lastRenderedView === 'match') {
+      matchView.syncProgressPreferences(mainSlot);
+    }
+  },
+  isDangerAlertEnabled: () => dangerAlertEnabled,
+  onToggleDangerAlert: () => {
+    dangerAlertEnabled = !dangerAlertEnabled;
+    saveDangerAlertEnabled(dangerAlertEnabled);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    } else if (lastRenderedView === 'match') {
+      matchView.syncProgressPreferences(mainSlot);
+    }
+  },
   onToggleDebugMode: () => {
     debugModeEnabled = !debugModeEnabled;
     saveDebugMode(debugModeEnabled);
@@ -1418,6 +1445,8 @@ const matchView = new MatchViewController(
   goHome,
   () => numberColorMode,
   () => touchHoverEnabled,
+  () => matchProgressDisplay,
+  () => dangerAlertEnabled,
 );
 const profileView = new ProfileViewController(
   client,

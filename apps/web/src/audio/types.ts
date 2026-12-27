@@ -8,7 +8,9 @@ export type GameplaySoundEvent =
   | 'unflag'
   | 'chord'
   | 'mineHit'
-  | 'win';
+  | 'win'
+  | 'danger90'
+  | 'danger95';
 
 export type SoundRecipeKey =
   | 'reveal'
@@ -18,7 +20,9 @@ export type SoundRecipeKey =
   | 'chord'
   | 'mineHitPenalty'
   | 'mineHitFatal'
-  | 'win';
+  | 'win'
+  | 'danger90'
+  | 'danger95';
 
 export interface SoundToneVoice {
   readonly type: 'tone';

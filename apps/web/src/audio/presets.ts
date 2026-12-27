@@ -1,8 +1,10 @@
 import type {
   ActiveSoundPresetId,
+  SoundEventRecipe,
   SoundPresetDefinition,
   SoundPresetId,
   SoundPresetOption,
+  SoundRecipeKey,
 } from './types';
 
 export const SOUND_PRESET_OPTIONS: readonly SoundPresetOption[] = [
@@ -12,6 +14,82 @@ export const SOUND_PRESET_OPTIONS: readonly SoundPresetOption[] = [
   { id: 'soft_drop', label: 'Soft Drop' },
   { id: 'muted_retro', label: 'Muted Retro' },
 ];
+
+const DANGER_ALERT_RECIPES: Pick<Record<SoundRecipeKey, SoundEventRecipe>, 'danger90' | 'danger95'> = {
+  danger90: {
+    voices: [
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 620,
+        endHz: 585,
+        pitchDropMs: 85,
+        delayMs: 0,
+        attackMs: 6,
+        decayMs: 110,
+        gain: 0.22,
+        lowpassHz: 1450,
+        q: 0.7,
+      },
+      {
+        type: 'tone',
+        waveform: 'triangle',
+        startHz: 930,
+        endHz: 880,
+        pitchDropMs: 95,
+        delayMs: 75,
+        attackMs: 5,
+        decayMs: 130,
+        gain: 0.16,
+        lowpassHz: 1500,
+        q: 0.8,
+      },
+    ],
+  },
+  danger95: {
+    voices: [
+      {
+        type: 'tone',
+        waveform: 'triangle',
+        startHz: 740,
+        endHz: 720,
+        pitchDropMs: 70,
+        delayMs: 0,
+        attackMs: 4,
+        decayMs: 85,
+        gain: 0.24,
+        lowpassHz: 1700,
+        q: 0.85,
+      },
+      {
+        type: 'tone',
+        waveform: 'triangle',
+        startHz: 988,
+        endHz: 960,
+        pitchDropMs: 75,
+        delayMs: 95,
+        attackMs: 4,
+        decayMs: 95,
+        gain: 0.25,
+        lowpassHz: 1850,
+        q: 0.9,
+      },
+      {
+        type: 'tone',
+        waveform: 'sine',
+        startHz: 1318,
+        endHz: 1290,
+        pitchDropMs: 95,
+        delayMs: 165,
+        attackMs: 4,
+        decayMs: 120,
+        gain: 0.2,
+        lowpassHz: 1850,
+        q: 0.75,
+      },
+    ],
+  },
+};
 
 export const SOUND_PRESETS: Record<ActiveSoundPresetId, SoundPresetDefinition> = {
   mat_tok: {
@@ -333,6 +411,7 @@ export const SOUND_PRESETS: Record<ActiveSoundPresetId, SoundPresetDefinition> =
           },
         ],
       },
+      ...DANGER_ALERT_RECIPES,
     },
   },
 
@@ -672,6 +751,7 @@ export const SOUND_PRESETS: Record<ActiveSoundPresetId, SoundPresetDefinition> =
           },
         ],
       },
+      ...DANGER_ALERT_RECIPES,
     },
   },
 
@@ -935,6 +1015,7 @@ export const SOUND_PRESETS: Record<ActiveSoundPresetId, SoundPresetDefinition> =
           },
         ],
       },
+      ...DANGER_ALERT_RECIPES,
     },
   },
 
@@ -1157,6 +1238,7 @@ export const SOUND_PRESETS: Record<ActiveSoundPresetId, SoundPresetDefinition> =
           },
         ],
       },
+      ...DANGER_ALERT_RECIPES,
     },
   },
 };
