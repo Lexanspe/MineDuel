@@ -140,6 +140,7 @@ interface RoundRuntime {
   players: Map<string, PlayerRuntime>;
   moves: ReplayMove[];
   chase: ClassicChaseSnapshot | null;
+  nextRoundStartsAtMs: number | null;
   roundFinalized: boolean;
   replayId: string;
 }
@@ -322,6 +323,7 @@ export class MatchSession {
       players,
       moves: [],
       chase: null,
+      nextRoundStartsAtMs: null,
       roundFinalized: false,
       replayId: `rep_${randomUUID()}`,
     };
@@ -634,10 +636,17 @@ export class MatchSession {
       return;
     }
     const pr = this.round.players.get(userId);
-    if (!pr) return;
+    if (!pr || pr.readyForNext) return;
     pr.readyForNext = true;
-    const allReady = this.playerOrder.every((id) => this.round.players.get(id)!.readyForNext);
-    if (allReady) {
+    const readyUserIds = this.playerOrder.filter((id) => this.round.players.get(id)!.readyForNext);
+    this.broadcast(S2C_EVENTS.ROUND_READY_STATE, {
+      matchId: this.matchId,
+      roundNumber: this.round.roundNumber,
+      readyUserIds,
+      nextRoundStartsAtMs: this.round.nextRoundStartsAtMs,
+      serverNowMs: this.opts.config.clockNowMs(),
+    });
+    if (readyUserIds.length === this.playerOrder.length) {
       this.startRoundCountdown(this.round.roundNumber + 1);
     }
   }
@@ -714,6 +723,11 @@ export class MatchSession {
       },
       opponent: this.buildOpponentProgress(opponentId),
       chase: this.round.chase ? { ...this.round.chase } : null,
+      nextRoundStartsAtMs: this.round.nextRoundStartsAtMs,
+      intermissionReadyUserIds:
+        this.round.phase === 'INTERMISSION'
+          ? this.playerOrder.filter((id) => this.round.players.get(id)!.readyForNext)
+          : [],
     };
 
     // Strictly NO seed and NO unrevealed mine positions in BOARD_SYNC.
@@ -926,6 +940,7 @@ export class MatchSession {
     }
     const nextRoundStartsAtMs = seriesComplete ? null : nowMs + this.opts.config.intermissionMs;
 
+    this.round.nextRoundStartsAtMs = nextRoundStartsAtMs;
     this.round.phase = seriesComplete ? 'ENDED' : 'INTERMISSION';
     if (seriesComplete) {
       this.matchEnded = true;

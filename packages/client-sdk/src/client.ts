@@ -71,6 +71,8 @@ export interface ActiveMatchView {
   chase: ClassicChaseInfo | null;
   lastRoundEnded: RoundEndedPayload | null;
   matchEnded: MatchEndedPayload | null;
+  intermissionReadyUserIds?: readonly string[];
+  nextRoundStartsAtMs?: number | null;
 }
 
 export type ConnectionStatus = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING';
@@ -1071,6 +1073,8 @@ export class GameClient {
             chase: null,
             lastRoundEnded: null,
             matchEnded: null,
+            intermissionReadyUserIds: [],
+            nextRoundStartsAtMs: null,
           },
         };
         this.emit();
@@ -1326,6 +1330,8 @@ export class GameClient {
             chase: p.chase,
             lastRoundEnded: null,
             matchEnded: null,
+            intermissionReadyUserIds: p.intermissionReadyUserIds ?? [],
+            nextRoundStartsAtMs: p.nextRoundStartsAtMs ?? null,
           },
         };
         this.emit();
@@ -1380,6 +1386,7 @@ export class GameClient {
 
         this.state = {
           ...this.state,
+          serverClockOffsetMs: p.serverNowMs - Date.now(),
           match: {
             ...m,
             phase: p.seriesComplete ? 'ENDED' : 'INTERMISSION',
@@ -1395,6 +1402,25 @@ export class GameClient {
             scores: p.scores,
             chase: null,
             lastRoundEnded: p,
+            intermissionReadyUserIds: [],
+            nextRoundStartsAtMs: p.nextRoundStartsAtMs,
+          },
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.ROUND_READY_STATE: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROUND_READY_STATE>['payload'];
+        const m = this.state.match;
+        if (!m || m.matchId !== p.matchId || m.roundNumber !== p.roundNumber) return;
+        this.state = {
+          ...this.state,
+          serverClockOffsetMs: p.serverNowMs - Date.now(),
+          match: {
+            ...m,
+            intermissionReadyUserIds: p.readyUserIds,
+            nextRoundStartsAtMs: p.nextRoundStartsAtMs ?? m.nextRoundStartsAtMs ?? null,
           },
         };
         this.emit();

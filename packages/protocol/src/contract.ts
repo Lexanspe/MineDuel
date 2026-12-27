@@ -125,6 +125,7 @@ export const S2C_EVENTS = Object.freeze({
   CLASSIC_CHASE: 'classic.chase',
   BOARD_SYNC: 'board.sync',
   ROUND_ENDED: 'round.ended',
+  ROUND_READY_STATE: 'round.ready_state',
   MATCH_ENDED: 'match.ended',
 } as const);
 export type S2CEventName = (typeof S2C_EVENTS)[keyof typeof S2C_EVENTS];
@@ -612,6 +613,8 @@ export interface BoardSyncPayload {
   readonly self: SelfSyncState;
   readonly opponent: OpponentProgress;
   readonly chase: ClassicChaseInfo | null;
+  readonly nextRoundStartsAtMs?: number | null;
+  readonly intermissionReadyUserIds?: readonly string[];
 }
 
 /** First point where seed and mine positions are legally revealed. */
@@ -633,6 +636,14 @@ export interface RoundEndedPayload {
   readonly nextRoundStartsAtMs: number | null;
   readonly replayId: string;
   readonly endedAtMs: number;
+  readonly serverNowMs: number;
+}
+
+export interface RoundReadyStatePayload {
+  readonly matchId: string;
+  readonly roundNumber: number;
+  readonly readyUserIds: readonly string[];
+  readonly nextRoundStartsAtMs: number | null;
   readonly serverNowMs: number;
 }
 
@@ -666,6 +677,7 @@ export interface S2CPayloadMap {
   [S2C_EVENTS.CLASSIC_CHASE]: ClassicChasePayload;
   [S2C_EVENTS.BOARD_SYNC]: BoardSyncPayload;
   [S2C_EVENTS.ROUND_ENDED]: RoundEndedPayload;
+  [S2C_EVENTS.ROUND_READY_STATE]: RoundReadyStatePayload;
   [S2C_EVENTS.MATCH_ENDED]: MatchEndedPayload;
 }
 

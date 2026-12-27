@@ -38,7 +38,7 @@ export function createDefaultConfig(overrides: Partial<ServerConfig> = {}): Serv
     appReleaseDir: process.env.APP_RELEASE_DIR ?? path.join(dataDir, 'releases'),
     staticDir: null,
     countdownMs: DEFAULT_COUNTDOWN_MS,
-    intermissionMs: 5000,
+    intermissionMs: 10_000,
     queueTickMs: 250,
     rateLimitMaxActionsPerSec: 60,
     anomalyClickRatePerSec: 22,

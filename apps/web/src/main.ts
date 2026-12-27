@@ -65,6 +65,7 @@ import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
 import { isEditableEventTarget, isImeComposingKeyEvent } from './views/inputGuard';
 import { LobbyViewController } from './views/lobbyView';
 import { MatchViewController } from './views/matchView';
+import { MatchWipeTransitionController } from './views/matchWipeTransition';
 import { ProfileViewController } from './views/profileView';
 import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
@@ -108,6 +109,7 @@ root.innerHTML = `
     <div id="slot-toast" class="conn-toast-slot" aria-live="polite" aria-atomic="true"></div>
     <div id="slot-modal"></div>
     <div id="slot-feedback-modal"></div>
+    <div id="slot-match-wipe" class="match-wipe-root" aria-hidden="true"></div>
   </div>
 `;
 const appShell = root.querySelector('.app-shell') as HTMLElement;
@@ -119,6 +121,8 @@ const bottomNavSlot = root.querySelector('#slot-bottom-nav') as HTMLElement;
 const toastSlot = root.querySelector('#slot-toast') as HTMLElement;
 const modalSlot = root.querySelector('#slot-modal') as HTMLElement;
 const feedbackModalSlot = root.querySelector('#slot-feedback-modal') as HTMLElement;
+const matchWipeSlot = root.querySelector('#slot-match-wipe') as HTMLElement;
+const matchWipe = new MatchWipeTransitionController(matchWipeSlot);
 
 const apiBaseUrl = window.location.origin;
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1921,6 +1925,7 @@ const matchView = new MatchViewController(
   () => touchHoverEnabled,
   () => matchProgressDisplay,
   () => dangerAlertEnabled,
+  matchWipe,
 );
 const profileView = new ProfileViewController(
   client,

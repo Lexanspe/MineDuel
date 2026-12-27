@@ -1,0 +1,121 @@
+import { escapeHtml } from './format';
+
+export const WIPE_ENTER_MS = 280;
+export const WIPE_HOLD_MS = 500;
+export const WIPE_EXIT_MS = 280;
+export const WIPE_COVER_LEAD_MS = WIPE_ENTER_MS + WIPE_HOLD_MS;
+export const WIPE_REDUCED_COVER_MS = 60;
+export const WIPE_REDUCED_EXIT_MS = 90;
+
+export type MatchWipePhase = 'idle' | 'entering' | 'holding' | 'exiting';
+
+export interface MatchWipeTransitionOptions {
+  readonly animate: boolean;
+  readonly subtitle?: string;
+  readonly onCovered?: () => void;
+  readonly onComplete?: () => void;
+}
+
+export class MatchWipeTransitionController {
+  private phase: MatchWipePhase = 'idle';
+  private runToken = 0;
+  private timers: ReturnType<typeof setTimeout>[] = [];
+
+  constructor(private readonly container: HTMLElement) {}
+
+  isActive(): boolean {
+    return this.phase !== 'idle';
+  }
+
+  getPhase(): MatchWipePhase {
+    return this.phase;
+  }
+
+  play(options: MatchWipeTransitionOptions): void {
+    this.cancel();
+    const token = ++this.runToken;
+    const subtitleHtml = options.subtitle
+      ? `<span class="match-wipe-sub">${escapeHtml(options.subtitle)}</span>`
+      : '';
+
+    this.container.innerHTML = `
+      <div class="match-wipe-layer match-wipe-lead" aria-hidden="true"></div>
+      <div class="match-wipe-layer match-wipe-curtain" aria-hidden="true">
+        <div class="match-wipe-brand">
+          <span class="match-wipe-mark">M</span>
+          <span class="match-wipe-title">MineDuel</span>
+          ${subtitleHtml}
+        </div>
+      </div>
+    `;
+
+    const baseClasses = options.animate
+      ? 'match-wipe-root is-active is-blocking'
+      : 'match-wipe-root is-active is-blocking is-reduced';
+
+    this.container.className = baseClasses;
+    // Force initial transform/opacity style computation before switching to phase-enter.
+    void this.container.offsetWidth;
+    this.container.className = `${baseClasses} phase-enter`;
+    this.phase = 'entering';
+
+    const schedule = (delayMs: number, fn: () => void): void => {
+      const id = setTimeout(() => {
+        if (token !== this.runToken) return;
+        fn();
+      }, delayMs);
+      this.timers.push(id);
+    };
+
+    if (!options.animate) {
+      schedule(WIPE_REDUCED_COVER_MS, () => {
+        this.phase = 'holding';
+        this.container.className = 'match-wipe-root is-active is-blocking is-reduced phase-hold';
+        options.onCovered?.();
+        if (token !== this.runToken) return;
+        this.phase = 'exiting';
+        this.container.className = 'match-wipe-root is-active is-reduced phase-exit';
+        schedule(WIPE_REDUCED_EXIT_MS, () => {
+          this.resetDom();
+          options.onComplete?.();
+        });
+      });
+      return;
+    }
+
+    schedule(WIPE_ENTER_MS, () => {
+      this.phase = 'holding';
+      this.container.className = 'match-wipe-root is-active is-blocking phase-hold';
+      options.onCovered?.();
+      if (token !== this.runToken) return;
+      schedule(WIPE_HOLD_MS, () => {
+        this.phase = 'exiting';
+        // Drop pointer blocking as soon as the curtain starts exiting so the board responds immediately.
+        this.container.className = 'match-wipe-root is-active phase-exit';
+        schedule(WIPE_EXIT_MS, () => {
+          this.resetDom();
+          options.onComplete?.();
+        });
+      });
+    });
+  }
+
+  cancel(): void {
+    this.runToken++;
+    for (const id of this.timers) {
+      clearTimeout(id);
+    }
+    this.timers = [];
+    this.resetDom();
+  }
+
+  private resetDom(): void {
+    for (const id of this.timers) {
+      clearTimeout(id);
+    }
+    this.timers = [];
+    this.phase = 'idle';
+    this.container.className = 'match-wipe-root';
+    this.container.innerHTML = '';
+  }
+}

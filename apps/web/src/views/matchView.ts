@@ -28,6 +28,10 @@ import { flashTextIfChanged, triggerAnimClass } from './animUtils';
 import { escapeHtml, formatTimeMs, modeLabel } from './format';
 import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
 import {
+  WIPE_COVER_LEAD_MS,
+  type MatchWipeTransitionController,
+} from './matchWipeTransition';
+import {
   captureResultTransitionBefore,
   playResultTransition,
   prefersReducedMotion,
@@ -685,6 +689,47 @@ function resolveSelfDotTone(
   return 'idle';
 }
 
+export interface IntermissionReadyUiState {
+  readonly selfReady: boolean;
+  readonly opponentReady: boolean;
+  readonly buttonLabel: string;
+  readonly buttonDisabled: boolean;
+  readonly statusText: string;
+}
+
+export function formatIntermissionCountdownText(
+  nextRoundStartsAtMs: number | null,
+  serverNowMs: number,
+): string {
+  if (nextRoundStartsAtMs === null) return 'Starting next round...';
+  const remainingMs = Math.max(0, nextRoundStartsAtMs - serverNowMs);
+  if (remainingMs <= 0) return 'Starting next round...';
+  return `Next round in ${Math.ceil(remainingMs / 1000)}s`;
+}
+
+export function resolveIntermissionReadyState(
+  readyUserIds: readonly string[],
+  myUserId: string,
+  opponentUserId: string,
+): IntermissionReadyUiState {
+  const selfReady = Boolean(myUserId && readyUserIds.includes(myUserId));
+  const opponentReady = Boolean(opponentUserId && readyUserIds.includes(opponentUserId));
+  const buttonLabel =
+    selfReady && opponentReady
+      ? 'Starting next round...'
+      : selfReady
+        ? 'Ready — waiting for opponent...'
+        : 'Ready';
+  const statusText = !selfReady && opponentReady ? 'Opponent is ready' : '';
+  return {
+    selfReady,
+    opponentReady,
+    buttonLabel,
+    buttonDisabled: selfReady,
+    statusText,
+  };
+}
+
 export class MatchViewController {
   private readonly boardAnim = new BoardAnimationController();
   private renderer: BoardRenderer | null = null;
@@ -712,6 +757,11 @@ export class MatchViewController {
   private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private delayedResultRoundKey: string | null = null;
   private cleanupResultTransition: (() => void) | null = null;
+  private intermissionCountdownTimer: ReturnType<typeof setInterval> | null = null;
+  private wipedRoundKey: string | null = null;
+  private hiddenCountdownRoundKey: string | null = null;
+  private pendingRoundSwap = false;
+  private optimisticReadyRoundKey: string | null = null;
   private resultStatsOpen = false;
   private outcomeDismissedKey: string | null = null;
   private winConfettiRoundKey: string | null = null;
@@ -766,6 +816,7 @@ export class MatchViewController {
     private readonly isTouchHoverEnabled?: () => boolean,
     private readonly getMatchProgressDisplay?: () => MatchProgressDisplay,
     private readonly isDangerAlertEnabled?: () => boolean,
+    private readonly wipeTransition?: MatchWipeTransitionController,
   ) {}
 
   private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
@@ -943,6 +994,13 @@ export class MatchViewController {
     }
   }
 
+  private clearIntermissionCountdownTimer(): void {
+    if (this.intermissionCountdownTimer) {
+      clearInterval(this.intermissionCountdownTimer);
+      this.intermissionCountdownTimer = null;
+    }
+  }
+
   private clearResultRevealTimer(): void {
     if (this.resultRevealTimer) {
       clearTimeout(this.resultRevealTimer);
@@ -957,6 +1015,12 @@ export class MatchViewController {
     this.clearChaseExitTimer();
     this.clearPenaltyToastTimer();
     this.clearResultRevealTimer();
+    this.clearIntermissionCountdownTimer();
+    this.wipeTransition?.cancel();
+    this.wipedRoundKey = null;
+    this.hiddenCountdownRoundKey = null;
+    this.pendingRoundSwap = false;
+    this.optimisticReadyRoundKey = null;
     this.cleanupResultTransition?.();
     this.cleanupResultTransition = null;
     this.clearConfetti();
@@ -1194,6 +1258,64 @@ export class MatchViewController {
     `;
   }
 
+  private getEffectiveIntermissionReadyIds(m: ActiveMatchView, myId: string): readonly string[] {
+    const serverIds = m.intermissionReadyUserIds ?? [];
+    const rKey = `${m.matchId}:${m.roundNumber}`;
+    if (this.optimisticReadyRoundKey === rKey && myId && !serverIds.includes(myId)) {
+      return [...serverIds, myId];
+    }
+    return serverIds;
+  }
+
+  private patchIntermissionReadyUi(root: HTMLElement, m: ActiveMatchView, myId: string): void {
+    const oppId = m.players.find((p) => p.userId !== myId)?.userId ?? '';
+    const nextRoundStartsAtMs = m.nextRoundStartsAtMs ?? m.lastRoundEnded?.nextRoundStartsAtMs ?? null;
+    const countdownEl = root.querySelector('#intermission-countdown');
+    if (countdownEl) {
+      countdownEl.textContent = formatIntermissionCountdownText(
+        nextRoundStartsAtMs,
+        this.client.getServerNowMs(),
+      );
+    }
+    const readyState = resolveIntermissionReadyState(
+      this.getEffectiveIntermissionReadyIds(m, myId),
+      myId,
+      oppId,
+    );
+    const oppReadyEl = root.querySelector('#intermission-opp-ready') as HTMLElement | null;
+    if (oppReadyEl) {
+      oppReadyEl.textContent = readyState.statusText;
+      oppReadyEl.hidden = readyState.statusText === '';
+    }
+    const nextBtn = root.querySelector('#btn-next-round') as HTMLButtonElement | null;
+    if (nextBtn) {
+      nextBtn.textContent = readyState.buttonLabel;
+      nextBtn.disabled = readyState.buttonDisabled;
+    }
+  }
+
+  private syncIntermissionCountdownTimer(root: HTMLElement, m: ActiveMatchView, myId: string): void {
+    const r = m.lastRoundEnded;
+    const isMatchComplete = Boolean(m.matchEnded || r?.seriesComplete);
+    const nextRoundStartsAtMs = m.nextRoundStartsAtMs ?? r?.nextRoundStartsAtMs ?? null;
+    const shouldTick = Boolean(
+      r && !isMatchComplete && m.phase === 'INTERMISSION' && nextRoundStartsAtMs !== null,
+    );
+    if (!shouldTick) {
+      this.clearIntermissionCountdownTimer();
+      return;
+    }
+    if (this.intermissionCountdownTimer !== null) return;
+    this.intermissionCountdownTimer = setInterval(() => {
+      const cur = this.client.getSnapshot().match;
+      if (!cur || cur.phase !== 'INTERMISSION' || cur.matchEnded || cur.lastRoundEnded?.seriesComplete) {
+        this.clearIntermissionCountdownTimer();
+        return;
+      }
+      this.patchIntermissionReadyUi(root, cur, myId);
+    }, 150);
+  }
+
   private patchResultSlot(root: HTMLElement, snap: ClientSnapshot): void {
     const m = snap.match;
     if (!m) return;
@@ -1209,6 +1331,7 @@ export class MatchViewController {
     const showResult = Boolean(r) && !deferringForAutoFlags;
     appShell?.classList.toggle('has-result', showResult);
     if (!showResult || !r) {
+      this.clearIntermissionCountdownTimer();
       if (this.lastResultKey !== '') {
         this.lastResultKey = '';
         this.lastEloKey = '';
@@ -1234,6 +1357,12 @@ export class MatchViewController {
     const resultKey = `${r.replayId}|${isMatchComplete ? 'final' : 'inter'}|${snap.room ? 'room' : 'noroom'}`;
     if (resultKey === this.lastResultKey) {
       this.patchEloSlot(root, m, myId);
+      if (!isMatchComplete) {
+        this.patchIntermissionReadyUi(root, m, myId);
+        this.syncIntermissionCountdownTimer(root, m, myId);
+      } else {
+        this.clearIntermissionCountdownTimer();
+      }
       return;
     }
     this.lastResultKey = resultKey;
@@ -1286,6 +1415,25 @@ export class MatchViewController {
       })
       .join('');
 
+    const oppId = m.players.find((p) => p.userId !== myId)?.userId ?? '';
+    const nextRoundStartsAtMs = m.nextRoundStartsAtMs ?? r.nextRoundStartsAtMs ?? null;
+    const intermissionCountdownText = isMatchComplete
+      ? ''
+      : formatIntermissionCountdownText(nextRoundStartsAtMs, this.client.getServerNowMs());
+    const intermissionReadyState = resolveIntermissionReadyState(
+      this.getEffectiveIntermissionReadyIds(m, myId),
+      myId,
+      oppId,
+    );
+    const intermissionBarHtml = isMatchComplete
+      ? ''
+      : `
+        <div class="result-intermission-bar" id="match-intermission-bar">
+          <span class="result-intermission-countdown mono" id="intermission-countdown">${escapeHtml(intermissionCountdownText)}</span>
+          <span class="result-intermission-opp-ready" id="intermission-opp-ready"${intermissionReadyState.statusText ? '' : ' hidden'}>${escapeHtml(intermissionReadyState.statusText)}</span>
+        </div>
+      `;
+
     const actionsHtml = isMatchComplete
       ? snap.room
         ? `
@@ -1299,7 +1447,7 @@ export class MatchViewController {
           <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
         `
       : `
-        <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-next-round">Next Round</button>
+        <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-next-round"${intermissionReadyState.buttonDisabled ? ' disabled' : ''}>${escapeHtml(intermissionReadyState.buttonLabel)}</button>
         <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
       `;
 
@@ -1311,6 +1459,7 @@ export class MatchViewController {
           <div class="result-outcome-reason">${escapeHtml(outcomeReason)}</div>
         </div>
         <div id="match-elo-slot"></div>
+        ${intermissionBarHtml}
         <div class="result-primary-actions">
           ${actionsHtml}
         </div>
@@ -1362,6 +1511,13 @@ export class MatchViewController {
       this.paintFrame(root);
     });
     slot.querySelector('#btn-next-round')?.addEventListener('click', () => {
+      const cur = this.client.getSnapshot().match;
+      if (!cur || cur.phase !== 'INTERMISSION' || cur.matchEnded) return;
+      const rKey = `${cur.matchId}:${cur.roundNumber}`;
+      const readyIds = cur.intermissionReadyUserIds ?? [];
+      if (this.optimisticReadyRoundKey === rKey || readyIds.includes(myId)) return;
+      this.optimisticReadyRoundKey = rKey;
+      this.patchIntermissionReadyUi(root, cur, myId);
       this.client.readyNextRound();
     });
     slot.querySelector('#btn-watch-replay')?.addEventListener('click', () => {
@@ -1406,10 +1562,46 @@ export class MatchViewController {
     });
 
     this.patchEloSlot(root, m, myId);
+    this.syncIntermissionCountdownTimer(root, m, myId);
   }
 
   /** Updates match HUD, series pips, chase slot, result panel, and round swaps without remounting header/panels/canvas. */
   syncMatchState(root: HTMLElement, snap: ClientSnapshot): void {
+    const m = snap.match;
+    if (!m) return;
+    if (this.pendingRoundSwap) return;
+
+    const roundChanged = m.roundNumber !== this.prevRoundNumber;
+    const roundKey = `${m.matchId}:${m.roundNumber}`;
+    if (
+      roundChanged &&
+      m.roundNumber > 1 &&
+      m.phase === 'COUNTDOWN' &&
+      this.wipeTransition &&
+      this.wipedRoundKey !== roundKey
+    ) {
+      this.wipedRoundKey = roundKey;
+      this.pendingRoundSwap = true;
+      this.clearIntermissionCountdownTimer();
+      this.clearResultRevealTimer();
+      this.wipeTransition.play({
+        animate: shouldAnimateResultTransition(this.isAnimationsEnabled()),
+        subtitle: `ROUND ${m.roundNumber}`,
+        onCovered: () => {
+          this.pendingRoundSwap = false;
+          const latest = this.client.getSnapshot();
+          if (latest.match) {
+            this.applyMatchSync(root, latest);
+          }
+        },
+      });
+      return;
+    }
+
+    this.applyMatchSync(root, snap);
+  }
+
+  private applyMatchSync(root: HTMLElement, snap: ClientSnapshot): void {
     const m = snap.match;
     if (!m) return;
     const myId = snap.user?.userId ?? '';
@@ -1480,6 +1672,8 @@ export class MatchViewController {
       this.outcomeDismissedKey = null;
       this.resultStatsOpen = false;
       this.endgameMinesRevealedRoundKey = null;
+      this.optimisticReadyRoundKey = null;
+      this.clearIntermissionCountdownTimer();
       this.dangerAudioState.roundKey = roundKey;
       this.dangerAudioState.played50Alert = false;
       this.dangerAudioState.played70Alert = false;
@@ -1656,6 +1850,26 @@ export class MatchViewController {
 
     const rem = isCountdown ? Math.max(0, m.playStartMs - serverNow) : 0;
     const countdownPulse = isCountdown ? Math.pow((rem % 1000) / 1000, 0.75) : 0;
+    const roundKey = `${m.matchId}:${m.roundNumber}`;
+
+    if (
+      isCountdown &&
+      m.roundNumber === 1 &&
+      this.wipeTransition &&
+      this.wipedRoundKey !== roundKey &&
+      rem <= WIPE_COVER_LEAD_MS
+    ) {
+      this.wipedRoundKey = roundKey;
+      this.wipeTransition.play({
+        animate: shouldAnimateResultTransition(this.isAnimationsEnabled()),
+        subtitle: m.bestOf > 1 ? 'ROUND 1' : undefined,
+        onCovered: () => {
+          this.hiddenCountdownRoundKey = roundKey;
+          root.querySelector('#countdown-overlay')?.classList.add('is-hidden');
+          this.paintFrame(root);
+        },
+      });
+    }
 
     // Update live or final Canvas frame.
     const canvas = root.querySelector('#match-board-canvas') as HTMLCanvasElement | null;
@@ -1704,7 +1918,10 @@ export class MatchViewController {
     // Sync countdown overlay, numeral tick snap, and countdown rail.
     const cdOverlay = root.querySelector('#countdown-overlay');
     if (cdOverlay) {
-      cdOverlay.classList.toggle('is-hidden', !isCountdown || this.introEndsAtMs !== null);
+      cdOverlay.classList.toggle(
+        'is-hidden',
+        !isCountdown || this.introEndsAtMs !== null || this.hiddenCountdownRoundKey === roundKey,
+      );
     }
     if (isCountdown) {
       const totalCd = Math.max(1, m.playStartMs - m.countdownStartMs);
@@ -1957,6 +2174,7 @@ export class MatchViewController {
             <div class="board-outcome-banner${showInitialBanner ? ` is-visible tone-${initialBanner.tone}` : ' is-hidden'}" id="board-outcome-banner" aria-live="polite">${showInitialBanner ? renderOutcomeBannerInner(initialBanner) : ''}</div>
             <div class="match-intro-overlay is-hidden" id="match-intro-slot"></div>
             <div class="countdown-overlay ${m.phase === 'COUNTDOWN' ? '' : 'is-hidden'}" id="countdown-overlay">
+              <div class="countdown-label">Starting in</div>
               <div class="countdown-num mono" id="countdown-num">3</div>
               <div class="countdown-bar-track"><div class="countdown-bar-fill" id="countdown-bar-fill"></div></div>
               <div class="countdown-hint">3×3 safe zone opens automatically</div>
@@ -2302,11 +2520,19 @@ export class MatchViewController {
     }
     this.resetAudioBaseline(m);
 
-    // Show crisp Match Found lock-in face-off once at match start if countdown leaves enough headroom.
+    // Show crisp Match Found lock-in face-off once at match start if countdown leaves enough headroom
+    // and the two-layer wipe transition controller is not driving the opening countdown.
     const isFreshMatch = this.introMatchId !== m.matchId;
+    if (isFreshMatch) {
+      this.wipedRoundKey = null;
+      this.hiddenCountdownRoundKey = null;
+      this.pendingRoundSwap = false;
+      this.optimisticReadyRoundKey = null;
+    }
     this.introMatchId = m.matchId;
     const introSlot = root.querySelector('#match-intro-slot');
     if (
+      !this.wipeTransition &&
       isFreshMatch &&
       m.phase === 'COUNTDOWN' &&
       m.roundNumber === 1 &&

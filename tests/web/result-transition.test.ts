@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MatchWipeTransitionController,
+  WIPE_ENTER_MS,
+  WIPE_EXIT_MS,
+  WIPE_HOLD_MS,
+  WIPE_REDUCED_COVER_MS,
+  WIPE_REDUCED_EXIT_MS,
+} from '../../apps/web/src/views/matchWipeTransition';
+import {
+  formatIntermissionCountdownText,
+  resolveIntermissionReadyState,
+} from '../../apps/web/src/views/matchView';
+import {
   computePostGameFitScale,
   easeOutResultCurve,
   shouldAnimateResultTransition,
@@ -56,5 +68,147 @@ describe('resultTransition helpers', () => {
     });
     expect(shouldAnimateResultTransition(false)).toBe(false);
     expect(shouldAnimateResultTransition(true)).toBe(false);
+  });
+});
+
+describe('MatchWipeTransitionController', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createFakeContainer(): HTMLElement {
+    return {
+      className: 'match-wipe-root',
+      innerHTML: '',
+      offsetWidth: 0,
+    } as unknown as HTMLElement;
+  }
+
+  it('runs animated enter -> hold (covered) -> exit (unblocked) -> idle lifecycle', () => {
+    vi.useFakeTimers();
+    const container = createFakeContainer();
+    const controller = new MatchWipeTransitionController(container);
+    const onCovered = vi.fn();
+    const onComplete = vi.fn();
+
+    controller.play({
+      animate: true,
+      subtitle: 'ROUND 2',
+      onCovered,
+      onComplete,
+    });
+
+    expect(controller.isActive()).toBe(true);
+    expect(controller.getPhase()).toBe('entering');
+    expect(container.className).toContain('is-blocking');
+    expect(container.className).toContain('phase-enter');
+    expect(container.innerHTML).toContain('MineDuel');
+    expect(container.innerHTML).toContain('ROUND 2');
+    expect(onCovered).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(WIPE_ENTER_MS);
+    expect(controller.getPhase()).toBe('holding');
+    expect(container.className).toContain('phase-hold');
+    expect(container.className).toContain('is-blocking');
+    expect(onCovered).toHaveBeenCalledTimes(1);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(WIPE_HOLD_MS);
+    expect(controller.getPhase()).toBe('exiting');
+    expect(container.className).toContain('phase-exit');
+    expect(container.className).not.toContain('is-blocking');
+    expect(onComplete).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(WIPE_EXIT_MS);
+    expect(controller.isActive()).toBe(false);
+    expect(controller.getPhase()).toBe('idle');
+    expect(container.className).toBe('match-wipe-root');
+    expect(container.innerHTML).toBe('');
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses reduced crossfade when animations are disabled', () => {
+    vi.useFakeTimers();
+    const container = createFakeContainer();
+    const controller = new MatchWipeTransitionController(container);
+    const onCovered = vi.fn();
+    const onComplete = vi.fn();
+
+    controller.play({ animate: false, onCovered, onComplete });
+    expect(container.className).toContain('is-reduced');
+    expect(container.className).toContain('is-blocking');
+
+    vi.advanceTimersByTime(WIPE_REDUCED_COVER_MS);
+    expect(onCovered).toHaveBeenCalledTimes(1);
+    expect(controller.getPhase()).toBe('exiting');
+    expect(container.className).not.toContain('is-blocking');
+
+    vi.advanceTimersByTime(WIPE_REDUCED_EXIT_MS);
+    expect(controller.isActive()).toBe(false);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('cancels pending callbacks and clears DOM when interrupted mid-flight', () => {
+    vi.useFakeTimers();
+    const container = createFakeContainer();
+    const controller = new MatchWipeTransitionController(container);
+    const onCovered = vi.fn();
+    const onComplete = vi.fn();
+
+    controller.play({ animate: true, onCovered, onComplete });
+    vi.advanceTimersByTime(100);
+    controller.cancel();
+
+    expect(controller.isActive()).toBe(false);
+    expect(container.className).toBe('match-wipe-root');
+    expect(container.innerHTML).toBe('');
+
+    vi.advanceTimersByTime(WIPE_ENTER_MS + WIPE_HOLD_MS + WIPE_EXIT_MS);
+    expect(onCovered).not.toHaveBeenCalled();
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+});
+
+describe('Bo3/Bo5 intermission UI helpers', () => {
+  it('formats countdown text cleanly', () => {
+    expect(formatIntermissionCountdownText(null, 1000)).toBe('Starting next round...');
+    expect(formatIntermissionCountdownText(1000, 1500)).toBe('Starting next round...');
+    expect(formatIntermissionCountdownText(11_000, 1000)).toBe('Next round in 10s');
+    expect(formatIntermissionCountdownText(11_000, 10_200)).toBe('Next round in 1s');
+  });
+
+  it('resolves Ready button and opponent-ready status states', () => {
+    expect(resolveIntermissionReadyState([], 'me', 'opp')).toEqual({
+      selfReady: false,
+      opponentReady: false,
+      buttonLabel: 'Ready',
+      buttonDisabled: false,
+      statusText: '',
+    });
+
+    expect(resolveIntermissionReadyState(['opp'], 'me', 'opp')).toEqual({
+      selfReady: false,
+      opponentReady: true,
+      buttonLabel: 'Ready',
+      buttonDisabled: false,
+      statusText: 'Opponent is ready',
+    });
+
+    expect(resolveIntermissionReadyState(['me'], 'me', 'opp')).toEqual({
+      selfReady: true,
+      opponentReady: false,
+      buttonLabel: 'Ready — waiting for opponent...',
+      buttonDisabled: true,
+      statusText: '',
+    });
+
+    expect(resolveIntermissionReadyState(['me', 'opp'], 'me', 'opp')).toEqual({
+      selfReady: true,
+      opponentReady: true,
+      buttonLabel: 'Starting next round...',
+      buttonDisabled: true,
+      statusText: '',
+    });
   });
 });
