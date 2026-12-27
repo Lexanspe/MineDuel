@@ -3,6 +3,7 @@ import { createReadStream, promises as fs } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import {
+  CUSTOM_BOARD_LIMITS,
   isGameMode,
   PROTOCOL_VERSION,
   validateCustomBoardConfig,
@@ -569,6 +570,13 @@ export function createApiHandler(deps: ApiDeps) {
         let matchProgressDisplay = current.matchProgressDisplay;
         let dangerAlertEnabled = current.dangerAlertEnabled;
         let isProfilePublic = current.isProfilePublic;
+        let lastLobbyMode = current.lastLobbyMode;
+        let lastLobbyRanked = current.lastLobbyRanked;
+        let lastSoloMode = current.lastSoloMode;
+        let lastSoloPreset = current.lastSoloPreset;
+        let lastSoloCustomWidth = current.lastSoloCustomWidth;
+        let lastSoloCustomHeight = current.lastSoloCustomHeight;
+        let lastSoloCustomMines = current.lastSoloCustomMines;
 
         if ('soundPreset' in body) {
           if (typeof body.soundPreset !== 'string' || !VALID_SOUND_PRESETS.has(body.soundPreset as UserSoundPresetId)) {
@@ -623,6 +631,76 @@ export function createApiHandler(deps: ApiDeps) {
           }
           isProfilePublic = body.isProfilePublic;
         }
+        if ('lastLobbyMode' in body) {
+          if (typeof body.lastLobbyMode !== 'string' || !isGameMode(body.lastLobbyMode)) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid lastLobbyMode' });
+            return;
+          }
+          lastLobbyMode = body.lastLobbyMode;
+        }
+        if ('lastLobbyRanked' in body) {
+          if (typeof body.lastLobbyRanked !== 'boolean' && body.lastLobbyRanked !== null) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'lastLobbyRanked must be a boolean or null' });
+            return;
+          }
+          lastLobbyRanked = body.lastLobbyRanked;
+        }
+        if ('lastSoloMode' in body) {
+          if (typeof body.lastSoloMode !== 'string' || !isGameMode(body.lastSoloMode)) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid lastSoloMode' });
+            return;
+          }
+          lastSoloMode = body.lastSoloMode;
+        }
+        if ('lastSoloPreset' in body) {
+          if (
+            body.lastSoloPreset !== 'beginner' &&
+            body.lastSoloPreset !== 'intermediate' &&
+            body.lastSoloPreset !== 'expert' &&
+            body.lastSoloPreset !== 'custom'
+          ) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid lastSoloPreset' });
+            return;
+          }
+          lastSoloPreset = body.lastSoloPreset as SoloPresetId;
+        }
+        if ('lastSoloCustomWidth' in body) {
+          if (
+            typeof body.lastSoloCustomWidth !== 'number' ||
+            !Number.isInteger(body.lastSoloCustomWidth) ||
+            body.lastSoloCustomWidth < CUSTOM_BOARD_LIMITS.minWidth ||
+            body.lastSoloCustomWidth > CUSTOM_BOARD_LIMITS.maxWidth
+          ) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid lastSoloCustomWidth' });
+            return;
+          }
+          lastSoloCustomWidth = body.lastSoloCustomWidth;
+        }
+        if ('lastSoloCustomHeight' in body) {
+          if (
+            typeof body.lastSoloCustomHeight !== 'number' ||
+            !Number.isInteger(body.lastSoloCustomHeight) ||
+            body.lastSoloCustomHeight < CUSTOM_BOARD_LIMITS.minHeight ||
+            body.lastSoloCustomHeight > CUSTOM_BOARD_LIMITS.maxHeight
+          ) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid lastSoloCustomHeight' });
+            return;
+          }
+          lastSoloCustomHeight = body.lastSoloCustomHeight;
+        }
+        if ('lastSoloCustomMines' in body) {
+          const maxMinesTotal = CUSTOM_BOARD_LIMITS.maxWidth * CUSTOM_BOARD_LIMITS.maxHeight;
+          if (
+            typeof body.lastSoloCustomMines !== 'number' ||
+            !Number.isInteger(body.lastSoloCustomMines) ||
+            body.lastSoloCustomMines < CUSTOM_BOARD_LIMITS.minMines ||
+            body.lastSoloCustomMines > maxMinesTotal
+          ) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid lastSoloCustomMines' });
+            return;
+          }
+          lastSoloCustomMines = body.lastSoloCustomMines;
+        }
 
         const nextSettings: UserSettings = {
           soundPreset,
@@ -632,6 +710,13 @@ export function createApiHandler(deps: ApiDeps) {
           matchProgressDisplay,
           dangerAlertEnabled,
           isProfilePublic,
+          ...(lastLobbyMode !== undefined ? { lastLobbyMode } : {}),
+          ...(lastLobbyRanked !== undefined ? { lastLobbyRanked } : {}),
+          ...(lastSoloMode !== undefined ? { lastSoloMode } : {}),
+          ...(lastSoloPreset !== undefined ? { lastSoloPreset } : {}),
+          ...(lastSoloCustomWidth !== undefined ? { lastSoloCustomWidth } : {}),
+          ...(lastSoloCustomHeight !== undefined ? { lastSoloCustomHeight } : {}),
+          ...(lastSoloCustomMines !== undefined ? { lastSoloCustomMines } : {}),
         };
         const updated = {
           ...stored,

@@ -1,4 +1,10 @@
-import type { MatchProgressDisplay, UserSettings } from '@minesweeper/protocol';
+import {
+  CUSTOM_BOARD_LIMITS,
+  type GameMode,
+  type MatchProgressDisplay,
+  type SoloPresetId,
+  type UserSettings,
+} from '@minesweeper/protocol';
 import { isSoundPresetId } from '../audio/presets';
 import { DEFAULT_SOUND_PRESET, DEFAULT_SOUND_VOLUME } from '../audio/soundEngine';
 import type { SoundPresetId } from '../audio/types';
@@ -22,7 +28,26 @@ const DANGER_ALERT_STORAGE_KEY = 'ms_comp_danger_alert';
 const DEBUG_MODE_STORAGE_KEY = 'ms_comp_debug_mode';
 const SOLO_WIN_CURVE_STORAGE_KEY = 'ms_comp_solo_win_curve';
 const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
+const LOBBY_MODE_STORAGE_KEY = 'ms_comp_lobby_mode';
+const LOBBY_RANKED_STORAGE_KEY = 'ms_comp_lobby_ranked';
+const SOLO_PREFS_STORAGE_KEY = 'ms_comp_solo_prefs';
 export const PENDING_SETTINGS_SYNC_KEY = 'ms_comp_pending_settings_sync';
+
+export interface SoloSelectionPrefs {
+  readonly mode: GameMode;
+  readonly preset: SoloPresetId;
+  readonly customWidth: number;
+  readonly customHeight: number;
+  readonly customMines: number;
+}
+
+export const DEFAULT_SOLO_SELECTION_PREFS: SoloSelectionPrefs = Object.freeze({
+  mode: 'no_guess',
+  preset: 'intermediate',
+  customWidth: 16,
+  customHeight: 16,
+  customMines: 40,
+});
 
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
@@ -698,6 +723,132 @@ const VALID_MATCH_PROGRESS_DISPLAYS = new Set<MatchProgressDisplay>([
   'opponent',
   'self',
 ]);
+const VALID_GAME_MODES = new Set<GameMode>(['no_guess', 'classic']);
+const VALID_SOLO_PRESETS = new Set<SoloPresetId>(['beginner', 'intermediate', 'expert', 'custom']);
+const MAX_STORED_CUSTOM_MINES = CUSTOM_BOARD_LIMITS.maxWidth * CUSTOM_BOARD_LIMITS.maxHeight;
+
+export function loadLobbyMode(): GameMode {
+  try {
+    const stored = window.localStorage.getItem(LOBBY_MODE_STORAGE_KEY);
+    if (stored && VALID_GAME_MODES.has(stored as GameMode)) return stored as GameMode;
+  } catch {
+    // ignore storage access errors
+  }
+  return 'no_guess';
+}
+
+export function saveLobbyMode(mode: GameMode): void {
+  try {
+    window.localStorage.setItem(LOBBY_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function loadLobbyRanked(): boolean | null {
+  try {
+    const stored = window.localStorage.getItem(LOBBY_RANKED_STORAGE_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
+
+export function saveLobbyRanked(ranked: boolean | null): void {
+  try {
+    if (ranked === null) {
+      window.localStorage.removeItem(LOBBY_RANKED_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(LOBBY_RANKED_STORAGE_KEY, ranked ? '1' : '0');
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  const int = Math.round(val);
+  return Math.max(min, Math.min(max, int));
+}
+
+export function loadSoloSelectionPrefs(): SoloSelectionPrefs {
+  try {
+    const raw = window.localStorage.getItem(SOLO_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SOLO_SELECTION_PREFS;
+    const parsed = JSON.parse(raw) as Partial<SoloSelectionPrefs> | null;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_SOLO_SELECTION_PREFS;
+    return {
+      mode:
+        typeof parsed.mode === 'string' && VALID_GAME_MODES.has(parsed.mode as GameMode)
+          ? (parsed.mode as GameMode)
+          : DEFAULT_SOLO_SELECTION_PREFS.mode,
+      preset:
+        typeof parsed.preset === 'string' && VALID_SOLO_PRESETS.has(parsed.preset as SoloPresetId)
+          ? (parsed.preset as SoloPresetId)
+          : DEFAULT_SOLO_SELECTION_PREFS.preset,
+      customWidth: clampInt(
+        parsed.customWidth,
+        CUSTOM_BOARD_LIMITS.minWidth,
+        CUSTOM_BOARD_LIMITS.maxWidth,
+        DEFAULT_SOLO_SELECTION_PREFS.customWidth,
+      ),
+      customHeight: clampInt(
+        parsed.customHeight,
+        CUSTOM_BOARD_LIMITS.minHeight,
+        CUSTOM_BOARD_LIMITS.maxHeight,
+        DEFAULT_SOLO_SELECTION_PREFS.customHeight,
+      ),
+      customMines: clampInt(
+        parsed.customMines,
+        CUSTOM_BOARD_LIMITS.minMines,
+        MAX_STORED_CUSTOM_MINES,
+        DEFAULT_SOLO_SELECTION_PREFS.customMines,
+      ),
+    };
+  } catch {
+    return DEFAULT_SOLO_SELECTION_PREFS;
+  }
+}
+
+export function saveSoloSelectionPrefs(prefs: Partial<SoloSelectionPrefs>): void {
+  try {
+    const cur = loadSoloSelectionPrefs();
+    const next: SoloSelectionPrefs = {
+      mode:
+        typeof prefs.mode === 'string' && VALID_GAME_MODES.has(prefs.mode)
+          ? prefs.mode
+          : cur.mode,
+      preset:
+        typeof prefs.preset === 'string' && VALID_SOLO_PRESETS.has(prefs.preset)
+          ? prefs.preset
+          : cur.preset,
+      customWidth: clampInt(
+        prefs.customWidth,
+        CUSTOM_BOARD_LIMITS.minWidth,
+        CUSTOM_BOARD_LIMITS.maxWidth,
+        cur.customWidth,
+      ),
+      customHeight: clampInt(
+        prefs.customHeight,
+        CUSTOM_BOARD_LIMITS.minHeight,
+        CUSTOM_BOARD_LIMITS.maxHeight,
+        cur.customHeight,
+      ),
+      customMines: clampInt(
+        prefs.customMines,
+        CUSTOM_BOARD_LIMITS.minMines,
+        MAX_STORED_CUSTOM_MINES,
+        cur.customMines,
+      ),
+    };
+    window.localStorage.setItem(SOLO_PREFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage access errors
+  }
+}
 
 function normalizePendingSettingsPatch(raw: unknown): Partial<UserSettings> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -725,6 +876,45 @@ function normalizePendingSettingsPatch(raw: unknown): Partial<UserSettings> {
   }
   if (typeof src.dangerAlertEnabled === 'boolean') {
     out.dangerAlertEnabled = src.dangerAlertEnabled;
+  }
+  if (typeof src.lastLobbyMode === 'string' && VALID_GAME_MODES.has(src.lastLobbyMode as GameMode)) {
+    out.lastLobbyMode = src.lastLobbyMode as GameMode;
+  }
+  if (typeof src.lastLobbyRanked === 'boolean' || src.lastLobbyRanked === null) {
+    out.lastLobbyRanked = src.lastLobbyRanked;
+  }
+  if (typeof src.lastSoloMode === 'string' && VALID_GAME_MODES.has(src.lastSoloMode as GameMode)) {
+    out.lastSoloMode = src.lastSoloMode as GameMode;
+  }
+  if (
+    typeof src.lastSoloPreset === 'string' &&
+    VALID_SOLO_PRESETS.has(src.lastSoloPreset as SoloPresetId)
+  ) {
+    out.lastSoloPreset = src.lastSoloPreset as SoloPresetId;
+  }
+  if (
+    typeof src.lastSoloCustomWidth === 'number' &&
+    Number.isInteger(src.lastSoloCustomWidth) &&
+    src.lastSoloCustomWidth >= CUSTOM_BOARD_LIMITS.minWidth &&
+    src.lastSoloCustomWidth <= CUSTOM_BOARD_LIMITS.maxWidth
+  ) {
+    out.lastSoloCustomWidth = src.lastSoloCustomWidth;
+  }
+  if (
+    typeof src.lastSoloCustomHeight === 'number' &&
+    Number.isInteger(src.lastSoloCustomHeight) &&
+    src.lastSoloCustomHeight >= CUSTOM_BOARD_LIMITS.minHeight &&
+    src.lastSoloCustomHeight <= CUSTOM_BOARD_LIMITS.maxHeight
+  ) {
+    out.lastSoloCustomHeight = src.lastSoloCustomHeight;
+  }
+  if (
+    typeof src.lastSoloCustomMines === 'number' &&
+    Number.isInteger(src.lastSoloCustomMines) &&
+    src.lastSoloCustomMines >= CUSTOM_BOARD_LIMITS.minMines &&
+    src.lastSoloCustomMines <= MAX_STORED_CUSTOM_MINES
+  ) {
+    out.lastSoloCustomMines = src.lastSoloCustomMines;
   }
   return out;
 }

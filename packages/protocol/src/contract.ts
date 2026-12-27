@@ -856,6 +856,13 @@ export interface UserSettings {
   readonly matchProgressDisplay: MatchProgressDisplay;
   readonly dangerAlertEnabled: boolean;
   readonly isProfilePublic: boolean;
+  readonly lastLobbyMode?: GameMode;
+  readonly lastLobbyRanked?: boolean | null;
+  readonly lastSoloMode?: GameMode;
+  readonly lastSoloPreset?: SoloPresetId;
+  readonly lastSoloCustomWidth?: number;
+  readonly lastSoloCustomHeight?: number;
+  readonly lastSoloCustomMines?: number;
 }
 
 export interface UserSettingsResponse {

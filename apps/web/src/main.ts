@@ -509,6 +509,50 @@ const hydrateServerSettings = async (userId: string): Promise<void> => {
     if (pendingSettingsPatch.dangerAlertEnabled === undefined) {
       applyLocalDangerAlertEnabled(settings.dangerAlertEnabled, false);
     }
+    const lobbySyncPatch: { lastLobbyMode?: 'no_guess' | 'classic'; lastLobbyRanked?: boolean | null } = {};
+    if (pendingSettingsPatch.lastLobbyMode === undefined && settings.lastLobbyMode !== undefined) {
+      lobbySyncPatch.lastLobbyMode = settings.lastLobbyMode;
+    }
+    if (pendingSettingsPatch.lastLobbyRanked === undefined && settings.lastLobbyRanked !== undefined) {
+      lobbySyncPatch.lastLobbyRanked = settings.lastLobbyRanked;
+    }
+    if (Object.keys(lobbySyncPatch).length > 0) {
+      lobbyView.applySyncedSelections(lobbySyncPatch);
+    }
+    const soloSyncPatch: {
+      mode?: 'no_guess' | 'classic';
+      preset?: 'beginner' | 'intermediate' | 'expert' | 'custom';
+      customWidth?: number;
+      customHeight?: number;
+      customMines?: number;
+    } = {};
+    if (pendingSettingsPatch.lastSoloMode === undefined && settings.lastSoloMode !== undefined) {
+      soloSyncPatch.mode = settings.lastSoloMode;
+    }
+    if (pendingSettingsPatch.lastSoloPreset === undefined && settings.lastSoloPreset !== undefined) {
+      soloSyncPatch.preset = settings.lastSoloPreset;
+    }
+    if (
+      pendingSettingsPatch.lastSoloCustomWidth === undefined &&
+      settings.lastSoloCustomWidth !== undefined
+    ) {
+      soloSyncPatch.customWidth = settings.lastSoloCustomWidth;
+    }
+    if (
+      pendingSettingsPatch.lastSoloCustomHeight === undefined &&
+      settings.lastSoloCustomHeight !== undefined
+    ) {
+      soloSyncPatch.customHeight = settings.lastSoloCustomHeight;
+    }
+    if (
+      pendingSettingsPatch.lastSoloCustomMines === undefined &&
+      settings.lastSoloCustomMines !== undefined
+    ) {
+      soloSyncPatch.customMines = settings.lastSoloCustomMines;
+    }
+    if (Object.keys(soloSyncPatch).length > 0) {
+      soloView.applySyncedSelections(soloSyncPatch);
+    }
 
     if (lastRenderedView === 'match') {
       matchView.setAnimationsEnabled(enableAnimations, mainSlot);
@@ -1818,6 +1862,9 @@ const lobbyView = new LobbyViewController(
   () => {
     void networkStatus.attemptReconnect();
   },
+  (patch) => {
+    scheduleSettingsSync(patch, 0);
+  },
 );
 const roomView = new RoomViewController(
   client,
@@ -1929,6 +1976,18 @@ const soloView = new SoloViewController(
     }
     router.push({ view: 'solo', subView: 'menu' });
     soloView.openMenu(false);
+  },
+  (patch, debounceMs) => {
+    scheduleSettingsSync(
+      {
+        ...(patch.mode !== undefined ? { lastSoloMode: patch.mode } : {}),
+        ...(patch.preset !== undefined ? { lastSoloPreset: patch.preset } : {}),
+        ...(patch.customWidth !== undefined ? { lastSoloCustomWidth: patch.customWidth } : {}),
+        ...(patch.customHeight !== undefined ? { lastSoloCustomHeight: patch.customHeight } : {}),
+        ...(patch.customMines !== undefined ? { lastSoloCustomMines: patch.customMines } : {}),
+      },
+      debounceMs,
+    );
   },
 );
 const replayView = new ReplayViewController(

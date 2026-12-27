@@ -4,6 +4,17 @@ import { replayPlayerAtOffset } from '@minesweeper/core';
 import type { SoloRunRecord } from '@minesweeper/protocol';
 import { BoardRenderer } from '../../apps/web/src/canvas/boardRenderer';
 import {
+  clearPendingSettingsSync,
+  loadLobbyMode,
+  loadLobbyRanked,
+  loadPendingSettingsSync,
+  loadSoloSelectionPrefs,
+  saveLobbyMode,
+  saveLobbyRanked,
+  savePendingSettingsSync,
+  saveSoloSelectionPrefs,
+} from '../../apps/web/src/settings/preferences';
+import {
   formatSavedRunClock,
   SoloGameSession,
   soloRunToStoredReplay,
@@ -947,5 +958,90 @@ describe('Client-side Singleplayer engine & storage', () => {
     ctrl.loadLocalReplay(clReplay);
     const clMeta = buildFrame(clReplay.players[0]!.userId).metaText;
     expect(clMeta).toContain('Mistakes');
+  });
+
+  it('persists last-used lobby and solo selections (including custom dimensions) in localStorage and pending sync', () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const mem = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => mem.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          mem.set(k, v);
+        },
+        removeItem: (k: string) => {
+          mem.delete(k);
+        },
+      },
+    };
+    try {
+      expect(loadLobbyMode()).toBe('no_guess');
+      expect(loadLobbyRanked()).toBeNull();
+      saveLobbyMode('classic');
+      saveLobbyRanked(false);
+      expect(loadLobbyMode()).toBe('classic');
+      expect(loadLobbyRanked()).toBe(false);
+
+      expect(loadSoloSelectionPrefs()).toEqual({
+        mode: 'no_guess',
+        preset: 'intermediate',
+        customWidth: 16,
+        customHeight: 16,
+        customMines: 40,
+      });
+      saveSoloSelectionPrefs({
+        mode: 'classic',
+        preset: 'custom',
+        customWidth: 25,
+        customHeight: 15,
+        customMines: 66,
+      });
+      expect(loadSoloSelectionPrefs()).toEqual({
+        mode: 'classic',
+        preset: 'custom',
+        customWidth: 25,
+        customHeight: 15,
+        customMines: 66,
+      });
+
+      // Hydrating a fresh SoloViewController reads saved selections immediately on mount.
+      const fakeClient = { getSnapshot: makeSnap } as unknown as GameClient;
+      const solo = new SoloViewController(
+        fakeClient,
+        new SoloRunStore(createMemoryStorage()),
+        () => {},
+        () => {},
+        () => {},
+        () => false,
+      );
+      const html = solo.render(makeSnap());
+      expect(html).toContain('value="25"');
+      expect(html).toContain('value="15"');
+      expect(html).toContain('value="66"');
+      solo.destroy();
+
+      // Pending offline sync retains valid selection fields and strips invalid ones.
+      savePendingSettingsSync({
+        lastLobbyMode: 'classic',
+        lastLobbyRanked: true,
+        lastSoloMode: 'classic',
+        lastSoloPreset: 'custom',
+        lastSoloCustomWidth: 25,
+        lastSoloCustomHeight: 15,
+        lastSoloCustomMines: 66,
+      });
+      expect(loadPendingSettingsSync()).toEqual({
+        lastLobbyMode: 'classic',
+        lastLobbyRanked: true,
+        lastSoloMode: 'classic',
+        lastSoloPreset: 'custom',
+        lastSoloCustomWidth: 25,
+        lastSoloCustomHeight: 15,
+        lastSoloCustomMines: 66,
+      });
+      clearPendingSettingsSync();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
   });
 });

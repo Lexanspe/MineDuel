@@ -262,4 +262,81 @@ describe('User Settings API & persistence', () => {
       isProfilePublic: true,
     });
   });
+
+  it('persists and validates last-used lobby and solo selection preferences', async () => {
+    const server = await startServer();
+    const user = await createTestClient(server.url, server.wsUrl, 'PrefUser');
+    try {
+      const badPayloads = [
+        { lastLobbyMode: 'hardcore' },
+        { lastLobbyRanked: 'yes' },
+        { lastSoloMode: 'blitz' },
+        { lastSoloPreset: 'insane' },
+        { lastSoloCustomWidth: 2 },
+        { lastSoloCustomWidth: 99 },
+        { lastSoloCustomWidth: 12.5 },
+        { lastSoloCustomHeight: 1 },
+        { lastSoloCustomHeight: 50 },
+        { lastSoloCustomMines: 0 },
+        { lastSoloCustomMines: 5000 },
+      ];
+      for (const body of badPayloads) {
+        const res = await fetch(`${server.url}/api/settings`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${user.token}`,
+          },
+          body: JSON.stringify(body),
+        });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { code: string }).code).toBe('INVALID_PAYLOAD');
+      }
+
+      const patchRes = await fetch(`${server.url}/api/settings`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`,
+        },
+        body: JSON.stringify({
+          lastLobbyMode: 'classic',
+          lastLobbyRanked: false,
+          lastSoloMode: 'classic',
+          lastSoloPreset: 'custom',
+          lastSoloCustomWidth: 24,
+          lastSoloCustomHeight: 18,
+          lastSoloCustomMines: 77,
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as UserSettingsResponse;
+      expect(patched.settings).toMatchObject({
+        lastLobbyMode: 'classic',
+        lastLobbyRanked: false,
+        lastSoloMode: 'classic',
+        lastSoloPreset: 'custom',
+        lastSoloCustomWidth: 24,
+        lastSoloCustomHeight: 18,
+        lastSoloCustomMines: 77,
+      });
+
+      const getRes = await fetch(`${server.url}/api/settings`, {
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      expect(getRes.status).toBe(200);
+      const fetched = (await getRes.json()) as UserSettingsResponse;
+      expect(fetched.settings).toMatchObject({
+        lastLobbyMode: 'classic',
+        lastLobbyRanked: false,
+        lastSoloMode: 'classic',
+        lastSoloPreset: 'custom',
+        lastSoloCustomWidth: 24,
+        lastSoloCustomHeight: 18,
+        lastSoloCustomMines: 77,
+      });
+    } finally {
+      await user.close();
+    }
+  });
 });

@@ -22,11 +22,14 @@ import {
   loadInputMode,
   loadLeftClickChord,
   loadSoloOpeningCurve,
+  loadSoloSelectionPrefs,
   loadSoloWinCurve,
   saveInputMode,
+  saveSoloSelectionPrefs,
   type BoardColors,
   type BoardInputMode,
   type NumberColorMode,
+  type SoloSelectionPrefs,
   type UiTheme,
 } from '../settings/preferences';
 import {
@@ -79,11 +82,11 @@ export class SoloViewController {
   private rafId: number | null = null;
 
   private subView: 'menu' | 'play' = 'menu';
-  private preset: SoloPresetId = 'intermediate';
-  private mode: GameMode = 'no_guess';
-  private customWidth = 16;
-  private customHeight = 16;
-  private customMines = 40;
+  private preset: SoloPresetId;
+  private mode: GameMode;
+  private customWidth: number;
+  private customHeight: number;
+  private customMines: number;
   private leftClickChord = loadLeftClickChord();
   private showMinesAfterEnd = true;
   private inputMode: BoardInputMode = loadInputMode();
@@ -133,8 +136,39 @@ export class SoloViewController {
     private readonly isTouchHoverEnabled?: () => boolean,
     private readonly onEnterPlay?: () => void,
     private readonly onExitToMenu?: () => void,
+    private readonly onSelectionChange?: (
+      patch: Partial<SoloSelectionPrefs>,
+      debounceMs: number,
+    ) => void,
   ) {
+    const prefs = loadSoloSelectionPrefs();
+    this.preset = prefs.preset;
+    this.mode = prefs.mode;
+    this.customWidth = prefs.customWidth;
+    this.customHeight = prefs.customHeight;
+    this.customMines = prefs.customMines;
     this.cachedRuns = this.store.listRuns(this.activeScopeKey);
+  }
+
+  private persistSelectionPrefs(debounceMs: number): void {
+    const prefs: SoloSelectionPrefs = {
+      mode: this.mode,
+      preset: this.preset,
+      customWidth: this.customWidth,
+      customHeight: this.customHeight,
+      customMines: this.customMines,
+    };
+    saveSoloSelectionPrefs(prefs);
+    this.onSelectionChange?.(prefs, debounceMs);
+  }
+
+  applySyncedSelections(patch: Partial<SoloSelectionPrefs>): void {
+    if (patch.mode !== undefined) this.mode = patch.mode;
+    if (patch.preset !== undefined) this.preset = patch.preset;
+    if (patch.customWidth !== undefined) this.customWidth = patch.customWidth;
+    if (patch.customHeight !== undefined) this.customHeight = patch.customHeight;
+    if (patch.customMines !== undefined) this.customMines = patch.customMines;
+    saveSoloSelectionPrefs(patch);
   }
 
   private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
@@ -1277,6 +1311,7 @@ export class SoloViewController {
           const next = btn.dataset.soloPreset as SoloPresetId | undefined;
           if (!next) return;
           this.preset = next;
+          this.persistSelectionPrefs(0);
           this.setupError = '';
           this.patchMenu(root);
         });
@@ -1290,6 +1325,7 @@ export class SoloViewController {
             const bounds = getMineCountBounds(this.customWidth, this.customHeight, next);
             this.customMines = Math.max(bounds.minMines, Math.min(bounds.maxMines, this.customMines));
           }
+          this.persistSelectionPrefs(0);
           this.setupError = '';
           this.patchMenu(root);
         });
@@ -1299,6 +1335,7 @@ export class SoloViewController {
         if (field === 'w') this.customWidth = val || 16;
         else if (field === 'h') this.customHeight = val || 16;
         else this.customMines = val || 40;
+        this.persistSelectionPrefs(400);
         this.setupError = '';
         this.patchMenu(root);
       };
@@ -1319,6 +1356,7 @@ export class SoloViewController {
           this.customWidth = next.width;
           this.customHeight = next.height;
           this.customMines = next.mines;
+          this.persistSelectionPrefs(400);
           this.setupError = '';
           this.patchMenu(root);
         },
@@ -1397,6 +1435,7 @@ export class SoloViewController {
         const next = btn.dataset.postgamePreset as SoloPresetId | undefined;
         if (!next) return;
         this.preset = next;
+        this.persistSelectionPrefs(0);
         this.syncPostGameBar(root);
       });
     });

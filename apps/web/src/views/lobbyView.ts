@@ -6,6 +6,12 @@ import {
   type MatchSummaryRecord,
 } from '@minesweeper/protocol';
 import type { PrimaryTab } from './brandNav';
+import {
+  loadLobbyMode,
+  loadLobbyRanked,
+  saveLobbyMode,
+  saveLobbyRanked,
+} from '../settings/preferences';
 import { formatSavedRunClock, type SavedActiveSoloRun } from '../solo/soloEngine';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml, formatQueueClock, formatQueueEta, modeLabel } from './format';
@@ -20,8 +26,8 @@ function formatOnlineAriaLabel(count: number | null): string {
 export class LobbyViewController {
   private joinCode = '';
   private activeTab: PrimaryTab = 'play';
-  private selectedMode: GameMode = 'no_guess';
-  private selectedRanked: boolean | null = null;
+  private selectedMode: GameMode = loadLobbyMode();
+  private selectedRanked: boolean | null = loadLobbyRanked();
 
   private lbMode: GameMode = 'no_guess';
   private leaderboard: LeaderboardEntry[] = [];
@@ -53,7 +59,25 @@ export class LobbyViewController {
     private readonly onNetworkSuccess?: () => void,
     private readonly isReconnecting?: () => boolean,
     private readonly onReconnect?: () => void,
+    private readonly onSelectionChange?: (patch: {
+      lastLobbyMode?: GameMode;
+      lastLobbyRanked?: boolean | null;
+    }) => void,
   ) {}
+
+  applySyncedSelections(patch: {
+    lastLobbyMode?: GameMode;
+    lastLobbyRanked?: boolean | null;
+  }): void {
+    if (patch.lastLobbyMode !== undefined) {
+      this.selectedMode = patch.lastLobbyMode;
+      saveLobbyMode(patch.lastLobbyMode);
+    }
+    if (patch.lastLobbyRanked !== undefined) {
+      this.selectedRanked = patch.lastLobbyRanked;
+      saveLobbyRanked(patch.lastLobbyRanked);
+    }
+  }
 
   setActiveTab(tab: PrimaryTab): void {
     this.activeTab = tab;
@@ -564,23 +588,31 @@ export class LobbyViewController {
     root.querySelector('#btn-mode-ng')?.addEventListener('click', () => {
       if (this.selectedMode === 'no_guess') return;
       this.selectedMode = 'no_guess';
+      saveLobbyMode('no_guess');
+      this.onSelectionChange?.({ lastLobbyMode: 'no_guess' });
       this.onRerender();
     });
     root.querySelector('#btn-mode-classic')?.addEventListener('click', () => {
       if (this.selectedMode === 'classic') return;
       this.selectedMode = 'classic';
+      saveLobbyMode('classic');
+      this.onSelectionChange?.({ lastLobbyMode: 'classic' });
       this.onRerender();
     });
     root.querySelector('#btn-tier-ranked')?.addEventListener('click', () => {
       const snap = this.client.getSnapshot();
       if (this.resolveEffectiveRanked(snap)) return;
       this.selectedRanked = true;
+      saveLobbyRanked(true);
+      this.onSelectionChange?.({ lastLobbyRanked: true });
       this.onRerender();
     });
     root.querySelector('#btn-tier-unranked')?.addEventListener('click', () => {
       const snap = this.client.getSnapshot();
       if (!this.resolveEffectiveRanked(snap)) return;
       this.selectedRanked = false;
+      saveLobbyRanked(false);
+      this.onSelectionChange?.({ lastLobbyRanked: false });
       this.onRerender();
     });
 

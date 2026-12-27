@@ -1,14 +1,20 @@
-import type {
-  EloHistoryPoint,
-  MatchProgressDisplay,
-  MatchSummaryRecord,
-  SoloRunRecord,
-  StoredReplay,
-  UserProfile,
-  UserSettings,
+import {
+  CUSTOM_BOARD_LIMITS,
+  type EloHistoryPoint,
+  type GameMode,
+  type MatchProgressDisplay,
+  type MatchSummaryRecord,
+  type SoloPresetId,
+  type SoloRunRecord,
+  type StoredReplay,
+  type UserProfile,
+  type UserSettings,
 } from '@minesweeper/protocol';
 
 const VALID_MATCH_PROGRESS_DISPLAYS = new Set<MatchProgressDisplay>(['both', 'opponent', 'self']);
+const VALID_GAME_MODES = new Set<GameMode>(['no_guess', 'classic']);
+const VALID_SOLO_PRESETS = new Set<SoloPresetId>(['beginner', 'intermediate', 'expert', 'custom']);
+const MAX_STORED_CUSTOM_MINES = CUSTOM_BOARD_LIMITS.maxWidth * CUSTOM_BOARD_LIMITS.maxHeight;
 
 export const DEFAULT_USER_SETTINGS: UserSettings = Object.freeze({
   soundPreset: 'mat_tok',
@@ -46,6 +52,36 @@ export function resolveUserSettings(user: StoredUser): UserSettings {
         ? s.dangerAlertEnabled
         : DEFAULT_USER_SETTINGS.dangerAlertEnabled,
     isProfilePublic: user.isProfilePublic !== false,
+    ...(typeof s?.lastLobbyMode === 'string' && VALID_GAME_MODES.has(s.lastLobbyMode)
+      ? { lastLobbyMode: s.lastLobbyMode }
+      : {}),
+    ...(typeof s?.lastLobbyRanked === 'boolean' || s?.lastLobbyRanked === null
+      ? { lastLobbyRanked: s.lastLobbyRanked }
+      : {}),
+    ...(typeof s?.lastSoloMode === 'string' && VALID_GAME_MODES.has(s.lastSoloMode)
+      ? { lastSoloMode: s.lastSoloMode }
+      : {}),
+    ...(typeof s?.lastSoloPreset === 'string' && VALID_SOLO_PRESETS.has(s.lastSoloPreset)
+      ? { lastSoloPreset: s.lastSoloPreset }
+      : {}),
+    ...(typeof s?.lastSoloCustomWidth === 'number' &&
+    Number.isInteger(s.lastSoloCustomWidth) &&
+    s.lastSoloCustomWidth >= CUSTOM_BOARD_LIMITS.minWidth &&
+    s.lastSoloCustomWidth <= CUSTOM_BOARD_LIMITS.maxWidth
+      ? { lastSoloCustomWidth: s.lastSoloCustomWidth }
+      : {}),
+    ...(typeof s?.lastSoloCustomHeight === 'number' &&
+    Number.isInteger(s.lastSoloCustomHeight) &&
+    s.lastSoloCustomHeight >= CUSTOM_BOARD_LIMITS.minHeight &&
+    s.lastSoloCustomHeight <= CUSTOM_BOARD_LIMITS.maxHeight
+      ? { lastSoloCustomHeight: s.lastSoloCustomHeight }
+      : {}),
+    ...(typeof s?.lastSoloCustomMines === 'number' &&
+    Number.isInteger(s.lastSoloCustomMines) &&
+    s.lastSoloCustomMines >= CUSTOM_BOARD_LIMITS.minMines &&
+    s.lastSoloCustomMines <= MAX_STORED_CUSTOM_MINES
+      ? { lastSoloCustomMines: s.lastSoloCustomMines }
+      : {}),
   };
 }
 
