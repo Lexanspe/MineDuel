@@ -54,6 +54,9 @@ export class AuthBarController {
     private readonly onSelectTab?: (tab: PrimaryTab) => void,
     private readonly onModalOpen?: () => void,
     private readonly onModalClose?: () => void,
+    private readonly isDebugModeEnabled?: () => boolean,
+    private readonly isViewingDebugLab?: () => boolean,
+    private readonly onOpenDebugLab?: () => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
@@ -89,6 +92,8 @@ export class AuthBarController {
       this.modalMode !== null ? '' : snap.connectionStatus,
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
+      this.isDebugModeEnabled?.() ? '1' : '0',
+      this.isViewingDebugLab?.() ? '1' : '0',
       this.getActiveTab?.() ?? '',
       this.modalMode ?? '',
       this.modalError,
@@ -172,6 +177,20 @@ export class AuthBarController {
     const activeTab = this.getActiveTab?.() ?? null;
     const profileActive = Boolean(this.isViewingOwnProfile?.());
     const settingsActive = Boolean(this.isViewingSettings?.());
+    const debugModeOn = Boolean(this.isDebugModeEnabled?.());
+    const debugLabActive = Boolean(this.isViewingDebugLab?.());
+
+    const debugStripHtml =
+      debugModeOn && this.onOpenDebugLab
+        ? `<div class="topbar-debug-strip">
+            <button
+              type="button"
+              class="topbar-debug-btn${debugLabActive ? ' is-active' : ''}"
+              id="btn-open-debug-lab"
+              aria-pressed="${debugLabActive ? 'true' : 'false'}"
+            ><span class="topbar-debug-dot" aria-hidden="true"></span><span>Debug Lab</span><span class="topbar-debug-sub">Scenarios</span></button>
+          </div>`
+        : '';
 
     const navHtml = this.onSelectTab
       ? `<nav class="topbar-nav" aria-label="Primary navigation">
@@ -245,6 +264,7 @@ export class AuthBarController {
 
     return `
       <header class="topbar">
+        ${debugStripHtml}
         <div class="topbar-row">
           <div class="topbar-left">
             <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
@@ -279,6 +299,7 @@ export class AuthBarController {
     void this._onLogout;
 
     root.querySelector('#btn-brand-home')?.addEventListener('click', () => this.onHome());
+    root.querySelector('#btn-open-debug-lab')?.addEventListener('click', () => this.onOpenDebugLab?.());
     root.querySelectorAll?.<HTMLElement>('.topbar-nav [data-nav-tab]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.navTab as PrimaryTab | undefined;

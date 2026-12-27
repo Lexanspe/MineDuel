@@ -96,6 +96,7 @@ export interface SettingsBackContext {
   readonly viewingReplay: boolean;
   readonly viewingSolo: boolean;
   readonly viewingProfile: boolean;
+  readonly viewingDebugLab?: boolean;
 }
 
 export function getSettingsBackLabel(ctx: SettingsBackContext): string {
@@ -104,6 +105,7 @@ export function getSettingsBackLabel(ctx: SettingsBackContext): string {
   if (ctx.hasRoom) return '← Back to Room';
   if (ctx.viewingReplay) return '← Back to Replay';
   if (ctx.viewingSolo) return '← Back to Solo';
+  if (ctx.viewingDebugLab) return '← Back to Debug Lab';
   if (ctx.viewingProfile) return '← Back to Profile';
   return '← Lobby';
 }

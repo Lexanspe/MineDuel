@@ -5,6 +5,7 @@ export interface BrandNavContext {
   viewingProfile?: boolean;
   viewingSolo?: boolean;
   viewingSettings?: boolean;
+  viewingDebugLab?: boolean;
   hasActiveMatch: boolean;
   hasEndedMatch: boolean;
   hasRoom: boolean;
@@ -19,6 +20,7 @@ export type BrandNavDecision =
       closeProfile?: boolean;
       closeSolo?: boolean;
       closeSettings?: boolean;
+      closeDebugLab?: boolean;
       clearMatch: boolean;
       leaveRoom: boolean;
     }
@@ -36,6 +38,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       ...(ctx.viewingProfile ? { closeProfile: true } : {}),
       ...(ctx.viewingSolo ? { closeSolo: true } : {}),
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
       leaveRoom: ctx.hasRoom,
     };
@@ -47,6 +50,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeProfile: true,
       ...(ctx.viewingSolo ? { closeSolo: true } : {}),
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
       leaveRoom: ctx.hasRoom,
     };
@@ -57,6 +61,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeReplay: false,
       closeSolo: true,
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
       leaveRoom: ctx.hasRoom,
     };
@@ -66,6 +71,16 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       action: 'return_to_lobby',
       closeReplay: false,
       closeSettings: true,
+      ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: ctx.hasRoom,
+    };
+  }
+  if (ctx.viewingDebugLab) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeDebugLab: true,
       clearMatch: ctx.hasEndedMatch,
       leaveRoom: ctx.hasRoom,
     };

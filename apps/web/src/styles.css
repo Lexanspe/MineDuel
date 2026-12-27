@@ -8329,6 +8329,379 @@ body.replay-inspect-open {
   min-width: 0;
 }
 
+/* ============================================================================
+   Debug Scenario Sandbox (Dual-POV Test Tool)
+   ============================================================================ */
+
+.topbar-debug-strip {
+  display: flex;
+  justify-content: flex-start;
+  padding: 6px 0 0;
+}
+
+.topbar-debug-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.topbar-debug-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.topbar-debug-sub {
+  color: var(--text-dim);
+  font-weight: 500;
+  text-transform: none;
+}
+
+.topbar-debug-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.topbar-debug-btn.is-active .topbar-debug-dot {
+  background: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .topbar-debug-btn:hover:not(.is-active) {
+    border-color: var(--warn);
+    color: var(--text);
+  }
+}
+
+.debug-lab-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  gap: 12px;
+}
+
+.debug-lab-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.debug-lab-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.debug-scenarios-card,
+.debug-controls-card {
+  gap: 10px;
+}
+
+.debug-scenario-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.debug-scenario-btn {
+  width: auto;
+  flex: 0 0 auto;
+  padding: 6px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.debug-scenario-summary {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.debug-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.debug-audio-focus-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.debug-audio-focus-control {
+  min-width: 240px;
+}
+
+.debug-event-caption {
+  font-size: 12px;
+  flex: 1 1 240px;
+  text-align: right;
+}
+
+.debug-pov-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.debug-pov-panel {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  transition: opacity 180ms ease;
+}
+
+.debug-pov-panel.is-audio-dimmed {
+  opacity: 0.62;
+}
+
+.debug-pov-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 500ms ease;
+}
+
+.debug-pov-vignette::before,
+.debug-pov-vignette::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 500ms ease;
+}
+
+.debug-pov-vignette::before {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(202, 52, 49, 0) 52%,
+    rgba(202, 52, 49, 0.08) 80%,
+    rgba(202, 52, 49, 0.18) 100%
+  );
+  box-shadow: inset 0 0 46px rgba(202, 52, 49, 0.2);
+}
+
+.debug-pov-vignette::after {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(202, 52, 49, 0) 44%,
+    rgba(202, 52, 49, 0.14) 76%,
+    rgba(220, 38, 38, 0.3) 100%
+  );
+  box-shadow: inset 0 0 68px rgba(202, 52, 49, 0.32);
+}
+
+.debug-pov-vignette.is-danger-90 {
+  opacity: 1;
+}
+
+.debug-pov-vignette.is-danger-90::before {
+  opacity: 1;
+  animation: match-vignette-breathe-90 2.6s ease-in-out infinite;
+}
+
+.debug-pov-vignette.is-danger-95 {
+  opacity: 1;
+}
+
+.debug-pov-vignette.is-danger-95::after {
+  opacity: 1;
+  animation: match-vignette-heartbeat-95 1.35s ease-in-out infinite;
+}
+
+.debug-pov-header {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.debug-pov-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: #ca3431;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 480ms ease, height 240ms ease, background 240ms ease;
+}
+
+.debug-pov-header.is-danger-90::after {
+  opacity: 0.9;
+  height: 2px;
+  background: #ca3431;
+  animation: match-alarm-line-90 2.6s ease-in-out infinite;
+}
+
+.debug-pov-header.is-danger-95::after {
+  opacity: 1;
+  height: 3px;
+  background: #ef4444;
+  animation: match-alarm-line-95 1.35s ease-in-out infinite;
+}
+
+.debug-pov-toprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.debug-pov-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.debug-pov-audio-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.debug-pov-panel.is-audio-dimmed .debug-pov-audio-tag {
+  color: var(--text-dim);
+}
+
+.debug-pov-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.debug-pov-pills {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.debug-pov-pills .clean-progress-pill {
+  cursor: default;
+}
+
+.debug-pov-stage {
+  position: relative;
+  overflow: hidden;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+}
+
+.debug-pov-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.debug-pov-frame .board-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto !important;
+}
+
+.debug-pov-outcome {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  z-index: 4;
+}
+
+.debug-pov-outcome.tone-win {
+  color: var(--result-win);
+  border-color: var(--result-win);
+}
+
+.debug-pov-outcome.tone-loss {
+  color: var(--loss-text);
+  border-color: var(--danger);
+}
+
+.debug-pov-outcome.tone-draw {
+  color: var(--text-muted);
+}
+
+.no-animations .debug-pov-vignette.is-danger-90::before,
+.no-animations .debug-pov-vignette.is-danger-95::after,
+.no-animations .debug-pov-header.is-danger-90::after,
+.no-animations .debug-pov-header.is-danger-95::after {
+  animation: none;
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .debug-pov-vignette.is-danger-90::before,
+  .debug-pov-vignette.is-danger-95::after,
+  .debug-pov-header.is-danger-90::after,
+  .debug-pov-header.is-danger-95::after {
+    animation: none !important;
+    opacity: 0.85;
+  }
+}
+
+@media (max-width: 899px) {
+  .debug-pov-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .debug-event-caption {
+    text-align: left;
+  }
+}
+
 .solo-saved-meta {
   font-size: 12px;
   color: var(--text-muted);

@@ -12,7 +12,8 @@ export type AppRoute =
       readonly perspectiveUserId?: string;
     }
   | { readonly view: 'room'; readonly roomCode: string }
-  | { readonly view: 'match'; readonly matchId: string };
+  | { readonly view: 'match'; readonly matchId: string }
+  | { readonly view: 'debug_lab' };
 
 export type OverlayKind =
   | 'feedback'
@@ -83,6 +84,8 @@ export function routeToUrl(route: AppRoute): string {
       return `/?room=${encodeURIComponent(route.roomCode)}`;
     case 'match':
       return '/match';
+    case 'debug_lab':
+      return '/debug-lab';
   }
 }
 
@@ -136,6 +139,9 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   if (cleanPath === '/match') {
     return { view: 'match', matchId: '' };
   }
+  if (cleanPath === '/debug-lab') {
+    return { view: 'debug_lab' };
+  }
   return { view: 'lobby', tab: 'play' };
 }
 
@@ -160,6 +166,8 @@ export function routesEqual(a: AppRoute, b: AppRoute): boolean {
       return b.view === 'room' && a.roomCode === b.roomCode;
     case 'match':
       return b.view === 'match' && a.matchId === b.matchId;
+    case 'debug_lab':
+      return true;
   }
 }
 
@@ -193,6 +201,8 @@ function isValidRoute(value: unknown): value is AppRoute {
       return typeof r.roomCode === 'string';
     case 'match':
       return typeof r.matchId === 'string';
+    case 'debug_lab':
+      return true;
     default:
       return false;
   }

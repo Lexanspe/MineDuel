@@ -56,6 +56,7 @@ import {
 } from './navigation/historyRouter';
 import { AuthBarController } from './views/authBar';
 import { decideBrandNavigation, type PrimaryTab } from './views/brandNav';
+import { DebugLabViewController } from './views/debugLabView';
 import { FeedbackModalController } from './views/feedbackModal';
 import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
 import { isEditableEventTarget, isImeComposingKeyEvent } from './views/inputGuard';
@@ -117,11 +118,12 @@ let viewingReplay = initialRoute.view === 'replay';
 let viewingProfile = initialRoute.view === 'profile';
 let viewingSolo = initialRoute.view === 'solo';
 let viewingSettings = initialRoute.view === 'settings';
+let viewingDebugLab = initialRoute.view === 'debug_lab';
 let initialProfileUsername: string | null =
   initialRoute.view === 'profile' ? initialRoute.username : null;
 let initialReplayId: string | null =
   initialRoute.view === 'replay' ? initialRoute.replayId : null;
-let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | null = null;
+let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | 'debug_lab' | null = null;
 let lastMatchId: string | null = null;
 let lastSoloMountKey = '';
 let lastProfileRenderKey = '';
@@ -158,6 +160,9 @@ let touchHoverEnabled = loadTouchHoverHighlight();
 let matchProgressDisplay: MatchProgressDisplay = loadMatchProgressDisplay();
 let dangerAlertEnabled = loadDangerAlertEnabled();
 let debugModeEnabled = loadDebugMode();
+if (viewingDebugLab && !debugModeEnabled) {
+  viewingDebugLab = false;
+}
 let soloWinCurve: SoloWinCurveConfig = loadSoloWinCurve();
 let soloOpeningCurve: SoloAnimationCurveConfig = loadSoloOpeningCurve();
 let hydratedSettingsUserId: string | null = null;
@@ -304,6 +309,8 @@ const toggleAnimations = (): void => {
     matchView.setAnimationsEnabled(enableAnimations, mainSlot);
   } else if (lastRenderedView === 'replay') {
     replayView.setAnimationsEnabled(enableAnimations, mainSlot);
+  } else if (lastRenderedView === 'debug_lab') {
+    debugLabView.setAnimationsEnabled(enableAnimations, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setAnimationsEnabled(enableAnimations, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
@@ -321,6 +328,8 @@ const setUiTheme = (nextTheme: UiTheme): void => {
     matchView.setUiTheme(nextTheme, mainSlot);
   } else if (lastRenderedView === 'replay') {
     replayView.setUiTheme(nextTheme, mainSlot);
+  } else if (lastRenderedView === 'debug_lab') {
+    debugLabView.setUiTheme(nextTheme, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setUiTheme(nextTheme, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
@@ -337,6 +346,8 @@ const setBoardColors = (nextColors: BoardColors): void => {
 
   if (lastRenderedView === 'replay') {
     replayView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'debug_lab') {
+    debugLabView.setBoardColors(boardColors, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setBoardColors(boardColors, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
@@ -353,6 +364,8 @@ const setNumberColorMode = (nextMode: NumberColorMode): void => {
     matchView.setNumberColorMode(nextMode, mainSlot);
   } else if (lastRenderedView === 'replay') {
     replayView.setNumberColorMode(nextMode, mainSlot);
+  } else if (lastRenderedView === 'debug_lab') {
+    debugLabView.setNumberColorMode(nextMode, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setNumberColorMode(nextMode, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
@@ -382,19 +395,21 @@ const triggerMainEnter = (): void => {
 
 const render = (): void => {
   const snap = client.getSnapshot();
-  const activeView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' = viewingSettings
+  const activeView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | 'debug_lab' = viewingSettings
     ? 'settings'
-    : viewingReplay
-      ? 'replay'
-      : snap.match
-        ? 'match'
-        : snap.room
-          ? 'room'
-          : viewingSolo
-            ? 'solo'
-            : viewingProfile
-              ? 'profile'
-              : 'lobby';
+    : viewingDebugLab && debugModeEnabled
+      ? 'debug_lab'
+      : viewingReplay
+        ? 'replay'
+        : snap.match
+          ? 'match'
+          : snap.room
+            ? 'room'
+            : viewingSolo
+              ? 'solo'
+              : viewingProfile
+                ? 'profile'
+                : 'lobby';
   const inGameplay = activeView === 'match' || (activeView === 'solo' && soloView.isPlaying());
   appShell.classList.toggle('in-match', inGameplay);
   appShell.classList.toggle('in-replay', activeView === 'replay');
@@ -420,7 +435,7 @@ const render = (): void => {
     authBar.patchOnlineCount(topbarSlot, snap);
   }
 
-  const hideBottomNav = inGameplay || activeView === 'replay';
+  const hideBottomNav = inGameplay || activeView === 'replay' || activeView === 'debug_lab';
   bottomNavSlot.hidden = hideBottomNav;
   if (!hideBottomNav) {
     const bottomNavKey = authBar.getBottomNavKey();
@@ -478,6 +493,7 @@ const render = (): void => {
     if (lastRenderedView === 'profile') profileView.destroy();
     if (lastRenderedView === 'solo') soloView.destroy();
     if (lastRenderedView === 'settings') settingsView.destroy();
+    if (lastRenderedView === 'debug_lab') debugLabView.destroy();
     lastRenderedView = activeView;
     lastLobbyKey = '';
     if (activeView !== 'match') lastMatchId = null;
@@ -525,6 +541,13 @@ const render = (): void => {
   if (activeView === 'replay') {
     mainSlot.innerHTML = replayView.render();
     replayView.bind(mainSlot);
+    if (viewChanged) triggerMainEnter();
+    return;
+  }
+
+  if (activeView === 'debug_lab') {
+    mainSlot.innerHTML = debugLabView.render();
+    debugLabView.bind(mainSlot);
     if (viewChanged) triggerMainEnter();
     return;
   }
@@ -786,6 +809,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingProfile = false;
       viewingSolo = false;
       viewingSettings = false;
+      viewingDebugLab = false;
       activeTab = route.tab;
       lobbyView.setActiveTab(route.tab);
       clearRoomQueryParam();
@@ -803,6 +827,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingReplay = false;
       viewingSolo = false;
       viewingSettings = false;
+      viewingDebugLab = false;
       viewingProfile = true;
       if (route.username) {
         profileView.open(route.username);
@@ -816,6 +841,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingReplay = false;
       viewingProfile = false;
       viewingSettings = false;
+      viewingDebugLab = false;
       viewingSolo = true;
       if (route.subView === 'play') {
         if (soloView.isPlaying()) {
@@ -832,6 +858,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingSettings = false;
       viewingProfile = false;
       viewingSolo = false;
+      viewingDebugLab = false;
       if (route.replayId) {
         viewingReplay = true;
         void replayView.load(route.replayId, route.seriesReplayIds, route.perspectiveUserId);
@@ -851,6 +878,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingProfile = false;
       viewingSolo = false;
       viewingSettings = false;
+      viewingDebugLab = false;
       if (!snap.room || snap.room.roomCode !== route.roomCode) {
         pendingRoomCode = route.roomCode;
         tryJoinPendingRoom(snap);
@@ -862,10 +890,26 @@ const applyRoute = (route: AppRoute): void => {
       viewingProfile = false;
       viewingSolo = false;
       viewingSettings = false;
+      viewingDebugLab = false;
       if (!snap.match) {
         activeTab = 'play';
         lobbyView.setActiveTab('play');
         router.replace({ view: 'lobby', tab: 'play' });
+      }
+      render();
+      return;
+    case 'debug_lab':
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      if (!debugModeEnabled) {
+        viewingDebugLab = false;
+        activeTab = 'play';
+        lobbyView.setActiveTab('play');
+        router.replace({ view: 'lobby', tab: 'play' });
+      } else {
+        viewingDebugLab = true;
       }
       render();
       return;
@@ -883,6 +927,7 @@ const openReplay = (
 ): void => {
   cancelSettingsExit();
   viewingSettings = false;
+  viewingDebugLab = false;
   viewingReplay = true;
   router.push({
     view: 'replay',
@@ -917,6 +962,7 @@ const openSolo = (pushUrl = true): void => {
   viewingReplay = false;
   viewingProfile = false;
   viewingSettings = false;
+  viewingDebugLab = false;
   viewingSolo = true;
   if (pushUrl) {
     router.push({ view: 'solo', subView: 'menu' });
@@ -941,6 +987,7 @@ const resumeSolo = (pushUrl = true): void => {
   viewingReplay = false;
   viewingProfile = false;
   viewingSettings = false;
+  viewingDebugLab = false;
   viewingSolo = true;
   if (!soloView.resumeSavedRun(false)) {
     if (pushUrl) router.push({ view: 'solo', subView: 'menu' });
@@ -999,6 +1046,7 @@ const openProfile = (username?: string, pushUrl = true): void => {
   viewingReplay = false;
   viewingSolo = false;
   viewingSettings = false;
+  viewingDebugLab = false;
   viewingProfile = true;
 
   if (!username) {
@@ -1059,6 +1107,7 @@ const selectTab = (tab: PrimaryTab): void => {
   viewingProfile = false;
   viewingSolo = false;
   viewingSettings = false;
+  viewingDebugLab = false;
   if (snap.match && snap.match.matchEnded !== null) {
     if (snap.room) client.leaveRoom();
     client.clearMatchView();
@@ -1083,6 +1132,7 @@ const goHome = (): void => {
     !viewingProfile &&
     !viewingSolo &&
     !viewingSettings &&
+    !viewingDebugLab &&
     !snap.match &&
     !snap.room &&
     activeTab !== 'play'
@@ -1098,6 +1148,7 @@ const goHome = (): void => {
     viewingProfile,
     viewingSolo,
     viewingSettings,
+    viewingDebugLab,
     hasActiveMatch: Boolean(snap.match && snap.match.matchEnded === null),
     hasEndedMatch: Boolean(snap.match && snap.match.matchEnded !== null),
     hasRoom: Boolean(snap.room),
@@ -1121,6 +1172,7 @@ const goHome = (): void => {
   if (decision.closeProfile) viewingProfile = false;
   if (decision.closeSolo) viewingSolo = false;
   if (decision.closeSettings) viewingSettings = false;
+  if (decision.closeDebugLab) viewingDebugLab = false;
   if (decision.leaveRoom) client.leaveRoom();
   if (decision.clearMatch) client.clearMatchView();
   activeTab = 'play';
@@ -1145,6 +1197,7 @@ const handleLogout = (): void => {
   viewingProfile = false;
   viewingSolo = false;
   viewingSettings = false;
+  viewingDebugLab = false;
   activeTab = 'play';
   lobbyView.setActiveTab('play');
   clearRoomQueryParam();
@@ -1208,7 +1261,29 @@ const authBar = new AuthBarController(
     breadcrumbs.record('modal', 'close', 'auth');
     router.dismissOverlay('auth');
   },
+  () => debugModeEnabled,
+  () => viewingDebugLab,
+  () => openDebugLab(),
 );
+const openDebugLab = (pushUrl = true): void => {
+  if (!debugModeEnabled) return;
+  cancelSettingsExit();
+  const snap = client.getSnapshot();
+  if (snap.match && snap.match.matchEnded === null) {
+    openConfirmModal('leave_match');
+    return;
+  }
+  closeAllOverlaysSilently();
+  viewingReplay = false;
+  viewingProfile = false;
+  viewingSolo = false;
+  viewingSettings = false;
+  viewingDebugLab = true;
+  if (pushUrl) {
+    router.push({ view: 'debug_lab' });
+  }
+  render();
+};
 const performLogout = (): void => {
   client.logout();
   handleLogout();
@@ -1298,9 +1373,13 @@ const settingsView = new SettingsViewController({
   onToggleDebugMode: () => {
     debugModeEnabled = !debugModeEnabled;
     saveDebugMode(debugModeEnabled);
+    if (!debugModeEnabled) {
+      viewingDebugLab = false;
+    }
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
     }
+    render();
   },
   onChangeSoloWinCurve: (curve) => {
     soloWinCurve = normalizeSoloWinCurve(curve);
@@ -1367,6 +1446,7 @@ const settingsView = new SettingsViewController({
       viewingReplay,
       viewingSolo,
       viewingProfile,
+      viewingDebugLab,
     });
   },
   onLogout: performLogout,
@@ -1542,6 +1622,16 @@ const replayView = new ReplayViewController(
       ...(perspectiveUserId ? { perspectiveUserId } : {}),
     });
   },
+  () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
+);
+const debugLabView = new DebugLabViewController(
+  () => navigateBackOrFallback({ view: 'lobby', tab: 'play' }),
+  () => enableAnimations,
+  soundEngine,
+  () => uiTheme,
+  () => boardColors,
+  () => numberColorMode,
+  () => dangerAlertEnabled,
   () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
 );
 
