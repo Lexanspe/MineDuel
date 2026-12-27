@@ -876,17 +876,25 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).not.toContain('.sd-ring');
     expect(css).not.toContain('sd-ring-drift');
     const dotSizeMatches = [...css.matchAll(/--dot-size:\s*(\d+)px;/g)].map((match) => Number(match[1]));
-    expect(dotSizeMatches.length).toBe(24);
+    expect(dotSizeMatches.length).toBe(36);
     for (const size of dotSizeMatches) {
       expect(size).toBeGreaterThanOrEqual(3);
       expect(size).toBeLessThanOrEqual(6);
     }
     const dotDistMatches = [...css.matchAll(/--dot-dist:\s*(\d+)px;/g)].map((match) => Number(match[1]));
-    expect(dotDistMatches.length).toBe(24);
+    expect(dotDistMatches.length).toBe(36);
     for (const dist of dotDistMatches) {
       expect(dist).toBeGreaterThanOrEqual(24);
       expect(dist).toBeLessThanOrEqual(36);
     }
+    expect(css).toMatch(/\.sd-dots\s*\{[^}]*--dot-speed-scale:\s*1;/);
+    expect(css).toMatch(/\.sd-stage-fx\.is-almost-done\s+\.sd-dots\s*\{[^}]*--dot-speed-scale:\s*0\.6667;/);
+    expect(css).toMatch(/\.sd-dot\.is-extra\s*\{\s*display:\s*none;\s*\}/);
+    expect(css).toMatch(/\.sd-stage-fx\.is-sudden-death\.is-almost-done\s+\.sd-dot\.is-extra\s*\{\s*display:\s*block;\s*\}/);
+    expect(css).toMatch(/\.match-danger-vignette\.is-almost-done::before\s*\{[\s\S]*?rgba\(239,\s*68,\s*68,\s*0\.31\)/);
+    expect(css).toMatch(/\.match-danger-vignette\.is-almost-done::after\s*\{[\s\S]*?rgba\(220,\s*38,\s*38,\s*0\.24\)[\s\S]*?rgba\(239,\s*68,\s*68,\s*0\.32\)/);
+    expect(css).toMatch(/\.debug-pov-vignette\.is-almost-done::before\s*\{[\s\S]*?rgba\(239,\s*68,\s*68,\s*0\.31\)/);
+    expect(css).toMatch(/\.debug-pov-vignette\.is-almost-done::after\s*\{[\s\S]*?rgba\(220,\s*38,\s*38,\s*0\.24\)[\s\S]*?rgba\(239,\s*68,\s*68,\s*0\.31\)/);
     expect(css).not.toContain('sd-banner-pulse');
     expect(css).not.toContain('sd-banner-pulse-urgent');
     expect(css).toMatch(/\.sd-banner\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;[^}]*text-transform:\s*uppercase;[^}]*animation:\s*none;/);

@@ -365,10 +365,10 @@ export function renderSuddenDeathStageFxHtml(opts: {
 }): string {
   const cls = `sd-stage-fx${opts.isSuddenDeath ? ' is-sudden-death' : ''}${opts.isAlmostDone ? ' is-almost-done' : ''}`;
   const label = opts.bannerText ?? "YOU'RE HEAD TO HEAD!";
-  const topDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-top t${i + 1}"></span>`).join('');
-  const bottomDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-bottom b${i + 1}"></span>`).join('');
-  const leftDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-left l${i + 1}"></span>`).join('');
-  const rightDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-right r${i + 1}"></span>`).join('');
+  const topDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-top${i >= 6 ? ' is-extra' : ''} t${i + 1}"></span>`).join('');
+  const bottomDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-bottom${i >= 6 ? ' is-extra' : ''} b${i + 1}"></span>`).join('');
+  const leftDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-left${i >= 6 ? ' is-extra' : ''} l${i + 1}"></span>`).join('');
+  const rightDots = Array.from({ length: 9 }, (_, i) => `<span class="sd-dot edge-right${i >= 6 ? ' is-extra' : ''} r${i + 1}"></span>`).join('');
   const bannerCls = `sd-banner mono${opts.isSuddenDeath && opts.bannerText ? ' is-visible' : ''}`;
   return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-dots">${topDots}${bottomDots}${leftDots}${rightDots}</div><div class="sd-banner-wrap"><div class="${bannerCls}" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div></div>`;
 }
