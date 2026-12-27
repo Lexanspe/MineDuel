@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { GameClient } from '@minesweeper/client-sdk';
 import type { StoredReplay } from '@minesweeper/protocol';
+import { SITE_THEME_CSS_VARS } from '../../apps/web/src/settings/preferences';
 import { isTextEntryEventTarget } from '../../apps/web/src/views/inputGuard';
 import {
   formatReplaySpeed,
@@ -9,7 +12,9 @@ import {
   REPLAY_SPEED_STOPS,
   replaySpeedToSliderIndex,
   ReplayViewController,
+  resolveReplayPerspectiveUserId,
   resolveReplayPlayerOutcome,
+  resolveSeriesTabDot,
   sliderIndexToReplaySpeed,
   snapReplaySpeed,
 } from '../../apps/web/src/views/replayView';
@@ -455,5 +460,92 @@ describe('Replay speed slider, icons, and Space shortcut', () => {
       (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = prevCaf;
       performance.now = prevNow;
     }
+  });
+
+  it('resolves replay perspective and semantic win/loss/draw tab dots independently of site theme', async () => {
+    const base = makeReplay();
+    const players = [
+      { userId: 'u_a', username: 'Alice', isGuest: false, connected: true },
+      { userId: 'u_b', username: 'Bob', isGuest: false, connected: true },
+    ];
+    const r1: StoredReplay = { ...base, replayId: 'g1', roundNumber: 1, players, winnerUserId: 'u_a' };
+    const r2: StoredReplay = { ...base, replayId: 'g2', roundNumber: 2, players, winnerUserId: 'u_b' };
+    const r3: StoredReplay = { ...base, replayId: 'g3', roundNumber: 3, players, winnerUserId: null };
+
+    // Explicit opponent profile perspective overrides logged-in participant.
+    expect(resolveReplayPerspectiveUserId(r1, 'u_b', 'u_a')).toBe('u_b');
+    expect(resolveSeriesTabDot(r1, 0, 'u_b').dotCls).toBe('is-loss');
+    expect(resolveSeriesTabDot(r2, 1, 'u_b').dotCls).toBe('is-win');
+    expect(resolveSeriesTabDot(r3, 2, 'u_b').dotCls).toBe('is-draw');
+
+    // Own profile / history / post-match perspective uses logged-in user.
+    expect(resolveReplayPerspectiveUserId(r1, 'u_a', 'u_a')).toBe('u_a');
+    expect(resolveSeriesTabDot(r1, 0, 'u_a').dotCls).toBe('is-win');
+    expect(resolveSeriesTabDot(r2, 1, 'u_a').dotCls).toBe('is-loss');
+
+    // Neutral/direct URL fallback: logged-in participant wins over Player 1; spectator/guest falls back to Player 1.
+    expect(resolveReplayPerspectiveUserId(r1, null, 'u_b')).toBe('u_b');
+    expect(resolveReplayPerspectiveUserId(r1, 'u_non_participant', 'u_b')).toBe('u_b');
+    expect(resolveReplayPerspectiveUserId(r1, null, 'u_spectator')).toBe('u_a');
+    expect(resolveReplayPerspectiveUserId(r1, null, null)).toBe('u_a');
+
+    // Preloaded series renders opponent perspective dots immediately and preserves perspective on round switch.
+    const byId = new Map<string, StoredReplay>([
+      ['g1', r1],
+      ['g2', r2],
+      ['g3', r3],
+    ]);
+    const onSeriesRoundChange = vi.fn();
+    const fakeClient = {
+      fetchReplay: async (id: string) => {
+        const found = byId.get(id);
+        if (!found) throw new Error('missing');
+        return found;
+      },
+      getSnapshot: () => ({ user: { userId: 'u_a', username: 'Alice', isGuest: false } }),
+    } as unknown as GameClient;
+
+    const ctrl = new ReplayViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      onSeriesRoundChange,
+    );
+    await ctrl.load('g1', ['g1', 'g2', 'g3'], 'u_b');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const html = ctrl.render();
+    expect(html).toContain('data-replay-round-idx="0"');
+    expect(html).toMatch(/data-replay-round-idx="0"[\s\S]*?replay-tab-dot is-loss/);
+    expect(html).toMatch(/data-replay-round-idx="1"[\s\S]*?replay-tab-dot is-win/);
+    expect(html).toMatch(/data-replay-round-idx="2"[\s\S]*?replay-tab-dot is-draw/);
+
+    const nextBtn = makeFakeElement('BUTTON');
+    const fakeRoot = {
+      querySelector: (sel: string) => (sel === '#btn-replay-next-round' ? nextBtn : null),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+    ctrl.bind(fakeRoot);
+    nextBtn.dispatch('click', {});
+    expect(onSeriesRoundChange).toHaveBeenCalledWith('g2', ['g1', 'g2', 'g3'], 'u_b');
+    ctrl.destroy();
+
+    // Fixed semantic result variables stay outside SITE_THEME_CSS_VARS.
+    expect(SITE_THEME_CSS_VARS).not.toContain('--result-win' as never);
+    expect(SITE_THEME_CSS_VARS).not.toContain('--result-loss' as never);
+    expect(SITE_THEME_CSS_VARS).not.toContain('--result-draw' as never);
+
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.replay-tab-dot\.is-win\s*\{\s*background:\s*var\(--result-win\);\s*\}/);
+    expect(css).toMatch(/\.replay-tab-dot\.is-loss\s*\{\s*background:\s*var\(--result-loss\);\s*\}/);
+    expect(css).toMatch(/\.replay-tab-dot\.is-draw\s*\{\s*background:\s*var\(--result-draw\);\s*\}/);
   });
 });

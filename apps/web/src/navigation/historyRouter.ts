@@ -5,7 +5,12 @@ export type AppRoute =
   | { readonly view: 'settings' }
   | { readonly view: 'profile'; readonly username: string | null }
   | { readonly view: 'solo'; readonly subView: 'menu' | 'play' }
-  | { readonly view: 'replay'; readonly replayId: string | null; readonly seriesReplayIds?: readonly string[] }
+  | {
+      readonly view: 'replay';
+      readonly replayId: string | null;
+      readonly seriesReplayIds?: readonly string[];
+      readonly perspectiveUserId?: string;
+    }
   | { readonly view: 'room'; readonly roomCode: string }
   | { readonly view: 'match'; readonly matchId: string };
 
@@ -146,7 +151,11 @@ export function routesEqual(a: AppRoute, b: AppRoute): boolean {
     case 'solo':
       return b.view === 'solo' && a.subView === b.subView;
     case 'replay':
-      return b.view === 'replay' && a.replayId === b.replayId;
+      return (
+        b.view === 'replay' &&
+        a.replayId === b.replayId &&
+        (a.perspectiveUserId ?? undefined) === (b.perspectiveUserId ?? undefined)
+      );
     case 'room':
       return b.view === 'room' && a.roomCode === b.roomCode;
     case 'match':
@@ -177,7 +186,8 @@ function isValidRoute(value: unknown): value is AppRoute {
       return (
         (r.replayId === null || typeof r.replayId === 'string') &&
         (r.seriesReplayIds === undefined ||
-          (Array.isArray(r.seriesReplayIds) && r.seriesReplayIds.every((id) => typeof id === 'string')))
+          (Array.isArray(r.seriesReplayIds) && r.seriesReplayIds.every((id) => typeof id === 'string'))) &&
+        (r.perspectiveUserId === undefined || typeof r.perspectiveUserId === 'string')
       );
     case 'room':
       return typeof r.roomCode === 'string';
@@ -249,10 +259,28 @@ export class HistoryRouter {
 
   init(initialRoute: AppRoute): void {
     const existing = this.adapter.getState();
-    const startIdx = isHistoryEntryState(existing) ? existing.index : 0;
+    const validExisting = isHistoryEntryState(existing) ? existing : null;
+    const startIdx = validExisting ? validExisting.index : 0;
+    let resolvedInitial = cloneRoute(initialRoute);
+    if (
+      validExisting &&
+      validExisting.route.view === 'replay' &&
+      resolvedInitial.view === 'replay' &&
+      validExisting.route.replayId === resolvedInitial.replayId
+    ) {
+      resolvedInitial = cloneRoute({
+        ...resolvedInitial,
+        ...(resolvedInitial.seriesReplayIds === undefined && validExisting.route.seriesReplayIds
+          ? { seriesReplayIds: validExisting.route.seriesReplayIds }
+          : {}),
+        ...(resolvedInitial.perspectiveUserId === undefined && validExisting.route.perspectiveUserId
+          ? { perspectiveUserId: validExisting.route.perspectiveUserId }
+          : {}),
+      });
+    }
     this.minIndex = startIdx;
     this.currentIndex = startIdx;
-    this.currentRoute = cloneRoute(initialRoute);
+    this.currentRoute = resolvedInitial;
     this.currentOverlay = null;
     this.pendingDismissToIndex = null;
     this.queuedActionAfterDismiss = null;

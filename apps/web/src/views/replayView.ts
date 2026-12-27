@@ -81,28 +81,46 @@ export function formatReplayStatFinal(s: PlayerRoundStats): {
   return { label: formatTimeMs(s.finalTimeMs, 2), isDnf: false };
 }
 
+export function resolveReplayPerspectiveUserId(
+  replay: StoredReplay | undefined,
+  explicitPerspectiveUserId?: string | null,
+  viewerUserId?: string | null,
+): string | undefined {
+  if (!replay) {
+    return explicitPerspectiveUserId ?? viewerUserId ?? undefined;
+  }
+  if (explicitPerspectiveUserId && replay.players.some((p) => p.userId === explicitPerspectiveUserId)) {
+    return explicitPerspectiveUserId;
+  }
+  if (viewerUserId && replay.players.some((p) => p.userId === viewerUserId)) {
+    return viewerUserId;
+  }
+  return replay.players[0]?.userId;
+}
+
 export function resolveSeriesTabDot(
   cached: StoredReplay | undefined,
   idx: number,
-  primaryPlayerId?: string,
-): { dotCls: string; title: string } {
+  perspectiveUserId?: string,
+): { dotCls: 'is-win' | 'is-loss' | 'is-draw' | 'is-unknown'; title: string } {
   if (!cached) {
     return { dotCls: 'is-unknown', title: `Game ${idx + 1}` };
   }
   if (cached.winnerUserId === null) {
     return { dotCls: 'is-draw', title: `Game ${idx + 1}: Draw` };
   }
-  const p0Id = primaryPlayerId ?? cached.players[0]?.userId;
+  const targetId = resolveReplayPerspectiveUserId(cached, perspectiveUserId);
+  const perspectivePlayer = targetId ? cached.players.find((p) => p.userId === targetId) : undefined;
   const winnerPlayer = cached.players.find((p) => p.userId === cached.winnerUserId);
-  if (p0Id && cached.winnerUserId === p0Id) {
+  if (targetId && cached.winnerUserId === targetId) {
     return {
-      dotCls: 'is-p0',
-      title: `Game ${idx + 1}: ${winnerPlayer?.username ?? 'Player 1'} won`,
+      dotCls: 'is-win',
+      title: `Game ${idx + 1}: ${perspectivePlayer?.username ?? winnerPlayer?.username ?? 'Player'} won`,
     };
   }
   return {
-    dotCls: 'is-p1',
-    title: `Game ${idx + 1}: ${winnerPlayer?.username ?? 'Player 2'} won`,
+    dotCls: 'is-loss',
+    title: `Game ${idx + 1}: ${perspectivePlayer?.username ?? 'Player'} lost (${winnerPlayer?.username ?? 'Opponent'} won)`,
   };
 }
 
@@ -189,6 +207,7 @@ export class ReplayViewController {
   private soloSeedContext: { mode: GameMode; boardConfig: BoardConfig; seed: string; startCell?: Point } | null = null;
   private seriesReplayIds: string[] = [];
   private activeSeriesIndex = 0;
+  private perspectiveUserId: string | null = null;
   private readonly seriesCache = new Map<string, StoredReplay>();
   private readonly seriesInflight = new Map<string, Promise<StoredReplay>>();
   private seriesLoadToken = 0;
@@ -219,7 +238,11 @@ export class ReplayViewController {
     private readonly getNumberColorMode?: () => NumberColorMode,
     private readonly onInspectOpen?: () => void,
     private readonly onInspectClose?: () => void,
-    private readonly onSeriesRoundChange?: (replayId: string, seriesReplayIds: readonly string[]) => void,
+    private readonly onSeriesRoundChange?: (
+      replayId: string,
+      seriesReplayIds: readonly string[],
+      perspectiveUserId?: string,
+    ) => void,
     private readonly isExternalModalOpen?: () => boolean,
   ) {}
 
@@ -388,24 +411,42 @@ export class ReplayViewController {
     }
   }
 
+  private getActivePerspectiveUserId(fallbackReplay?: StoredReplay): string | undefined {
+    const viewerUserId =
+      typeof this.client.getSnapshot === 'function' ? (this.client.getSnapshot()?.user?.userId ?? null) : null;
+    return resolveReplayPerspectiveUserId(
+      this.replay ?? fallbackReplay,
+      this.perspectiveUserId,
+      viewerUserId,
+    );
+  }
+
   private syncSeriesTabDots(): void {
     if (!this.boundRoot || this.seriesReplayIds.length <= 1) return;
-    const primaryPlayerId = this.replay?.players[0]?.userId;
     this.boundRoot.querySelectorAll<HTMLElement>('[data-replay-round-idx]').forEach((btn) => {
       const idx = Number(btn.dataset.replayRoundIdx);
       const id = this.seriesReplayIds[idx];
       if (!id) return;
-      const { dotCls, title } = resolveSeriesTabDot(this.seriesCache.get(id), idx, primaryPlayerId);
+      const cached = this.seriesCache.get(id);
+      const { dotCls, title } = resolveSeriesTabDot(
+        cached,
+        idx,
+        this.getActivePerspectiveUserId(cached),
+      );
       btn.setAttribute('title', title);
       const dot = btn.querySelector('.replay-tab-dot');
       if (dot) {
-        dot.classList.remove('is-unknown', 'is-draw', 'is-p0', 'is-p1');
+        dot.classList.remove('is-unknown', 'is-draw', 'is-win', 'is-loss');
         dot.classList.add(dotCls);
       }
     });
   }
 
-  async load(replayId: string, seriesReplayIds?: readonly string[]): Promise<void> {
+  async load(
+    replayId: string,
+    seriesReplayIds?: readonly string[],
+    perspectiveUserId?: string,
+  ): Promise<void> {
     this.stop();
     this.unbindReplayKeydown();
     this.closeInspectState();
@@ -426,6 +467,11 @@ export class ReplayViewController {
       this.seriesCache.clear();
       this.seriesInflight.clear();
       this.boardFocus = 'both';
+    }
+    if (perspectiveUserId !== undefined) {
+      this.perspectiveUserId = perspectiveUserId || null;
+    } else if (!sameSeries) {
+      this.perspectiveUserId = null;
     }
     this.seriesReplayIds = normalizedSeries;
     this.activeSeriesIndex = Math.max(0, this.seriesReplayIds.indexOf(replayId));
@@ -494,6 +540,7 @@ export class ReplayViewController {
     this.error = '';
     this.seriesReplayIds = [];
     this.activeSeriesIndex = 0;
+    this.perspectiveUserId = null;
     this.seriesCache.clear();
     this.replay = replay;
     this.board = reconstructReplayBoard(replay);
@@ -872,10 +919,11 @@ export class ReplayViewController {
             ${this.seriesReplayIds
               .map((id, idx) => {
                 const isActive = idx === this.activeSeriesIndex;
+                const cached = this.seriesCache.get(id);
                 const { dotCls, title } = resolveSeriesTabDot(
-                  this.seriesCache.get(id),
+                  cached,
                   idx,
-                  r.players[0]?.userId,
+                  this.getActivePerspectiveUserId(cached),
                 );
                 return `<button
                   type="button"
@@ -1136,8 +1184,9 @@ export class ReplayViewController {
         if (nextIdx < 0 || nextIdx >= this.seriesReplayIds.length || nextIdx === this.activeSeriesIndex) return;
         const targetId = this.seriesReplayIds[nextIdx];
         if (targetId) {
-          this.onSeriesRoundChange?.(targetId, this.seriesReplayIds);
-          void this.load(targetId, this.seriesReplayIds);
+          const perspective = this.perspectiveUserId ?? undefined;
+          this.onSeriesRoundChange?.(targetId, this.seriesReplayIds, perspective);
+          void this.load(targetId, this.seriesReplayIds, perspective);
         }
       };
       root.querySelector('#btn-replay-prev-round')?.addEventListener('click', () => {

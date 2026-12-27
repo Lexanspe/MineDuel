@@ -221,4 +221,65 @@ describe('HistoryRouter', () => {
     expect(h.router.getCurrentOverlay()).toBeNull();
     expect(h.stack[h.cursor]?.state.overlay).toBeNull();
   });
+
+  it('preserves replay perspectiveUserId and seriesReplayIds across navigation, popstate, and reload init', () => {
+    const h = new FakeHistoryHarness('/');
+    h.router.push({
+      view: 'replay',
+      replayId: 'rep_1',
+      seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+      perspectiveUserId: 'u_bob',
+    });
+    h.router.replace({
+      view: 'replay',
+      replayId: 'rep_2',
+      seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+      perspectiveUserId: 'u_bob',
+    });
+    expect(h.router.getCurrentRoute()).toEqual({
+      view: 'replay',
+      replayId: 'rep_2',
+      seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+      perspectiveUserId: 'u_bob',
+    });
+
+    // Reloading on the same replay route hydrates seriesReplayIds and perspectiveUserId from history.state.
+    h.router.init({ view: 'replay', replayId: 'rep_2' });
+    expect(h.router.getCurrentRoute()).toEqual({
+      view: 'replay',
+      replayId: 'rep_2',
+      seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+      perspectiveUserId: 'u_bob',
+    });
+
+    // Pushing same replayId with a different perspectiveUserId updates the history route cleanly.
+    h.router.push({
+      view: 'replay',
+      replayId: 'rep_2',
+      seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+      perspectiveUserId: 'u_alice',
+    });
+    expect(h.router.getCurrentRoute()).toEqual({
+      view: 'replay',
+      replayId: 'rep_2',
+      seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+      perspectiveUserId: 'u_alice',
+    });
+    expect(h.browserBack()).toEqual({
+      type: 'navigate',
+      route: {
+        view: 'replay',
+        replayId: 'rep_2',
+        seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+        perspectiveUserId: 'u_bob',
+      },
+      previousRoute: {
+        view: 'replay',
+        replayId: 'rep_2',
+        seriesReplayIds: ['rep_1', 'rep_2', 'rep_3'],
+        perspectiveUserId: 'u_alice',
+      },
+      closedOverlay: null,
+    });
+  });
 });

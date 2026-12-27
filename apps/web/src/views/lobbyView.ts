@@ -34,7 +34,11 @@ export class LobbyViewController {
 
   constructor(
     private readonly client: GameClient,
-    private readonly onOpenReplay: (replayId: string, seriesReplayIds?: readonly string[]) => void,
+    private readonly onOpenReplay: (
+      replayId: string,
+      seriesReplayIds?: readonly string[],
+      perspectiveUserId?: string,
+    ) => void,
     private readonly onRerender: () => void,
     private readonly onOpenAuth: (mode: 'login' | 'register') => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
@@ -629,7 +633,7 @@ export class LobbyViewController {
         const id = el.dataset.replayId;
         const idsRaw = el.dataset.replayIds;
         const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
-        if (id) this.onOpenReplay(id, seriesIds);
+        if (id) this.onOpenReplay(id, seriesIds, this.client.getSnapshot().user?.userId);
       });
     });
 

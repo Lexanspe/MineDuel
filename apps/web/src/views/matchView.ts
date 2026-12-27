@@ -312,7 +312,11 @@ export class MatchViewController {
 
   constructor(
     private readonly client: GameClient,
-    private readonly onOpenReplay: (replayId: string, seriesReplayIds?: readonly string[]) => void,
+    private readonly onOpenReplay: (
+      replayId: string,
+      seriesReplayIds?: readonly string[],
+      perspectiveUserId?: string,
+    ) => void,
     private readonly onBackToLobby: () => void,
     private readonly isAnimationsEnabled: () => boolean,
     private readonly onOpenProfile?: (username: string) => void,
@@ -909,7 +913,7 @@ export class MatchViewController {
       const cur = this.client.getSnapshot().match;
       const seriesIds = cur?.matchEnded?.replayIds;
       const id = cur?.lastRoundEnded?.replayId ?? seriesIds?.[0];
-      if (id) this.onOpenReplay(id, seriesIds);
+      if (id) this.onOpenReplay(id, seriesIds, this.client.getSnapshot().user?.userId);
     });
 
     if (!wasHasResult) {

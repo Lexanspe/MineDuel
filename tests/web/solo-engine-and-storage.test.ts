@@ -666,16 +666,16 @@ describe('Client-side Singleplayer engine & storage', () => {
 
     const html = replayCtrl.render();
     expect(html).not.toContain('replay-tab-dot is-unknown');
-    expect(html).toContain('replay-tab-dot is-p0');
-    expect(html).toContain('replay-tab-dot is-p1');
+    expect(html).toContain('replay-tab-dot is-win');
+    expect(html).toContain('replay-tab-dot is-loss');
     expect(html).toContain('replay-tab-dot is-draw');
     expect(html).toContain('data-replay-inspect="0"');
     expect(html).toContain('data-replay-inspect="1"');
     expect(html).toContain('id="replay-inspect-overlay"');
     expect(html).toContain('class="replay-board-stage"');
 
-    expect(resolveSeriesTabDot(r1, 0, 'u_a').dotCls).toBe('is-p0');
-    expect(resolveSeriesTabDot(r2, 1, 'u_a').dotCls).toBe('is-p1');
+    expect(resolveSeriesTabDot(r1, 0, 'u_a').dotCls).toBe('is-win');
+    expect(resolveSeriesTabDot(r2, 1, 'u_a').dotCls).toBe('is-loss');
     expect(resolveSeriesTabDot(r3, 2, 'u_a').dotCls).toBe('is-draw');
     expect(resolveSeriesTabDot(undefined, 2, 'u_a').dotCls).toBe('is-unknown');
 

@@ -432,4 +432,37 @@ describe('ProfileViewController & Elo chart', () => {
     expect(css).toMatch(/\.profile-presence-pill\.is-offline\s*\{[^}]*color:\s*var\(--text-muted\);/);
     expect(css).toMatch(/\.profile-presence-pill\.is-offline\s+\.profile-presence-dot\s*\{\s*background:\s*var\(--text-dim\);\s*\}/);
   });
+
+  it('passes profile owner userId as perspectiveUserId when opening a replay from a profile', () => {
+    const opened: Array<{ id: string; series?: readonly string[]; perspective?: string }> = [];
+    const ctrl = new ProfileViewController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      (id, series, perspective) => opened.push({ id, series, perspective }),
+      () => {},
+      () => {},
+    );
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({
+      userId: 'u_bob',
+      username: 'BobPro',
+      isOwner: false,
+    });
+
+    let clickHandler: (() => void) | null = null;
+    const replayBtn = {
+      dataset: { replayId: 'r_1', replayIds: 'r_1,r_2,r_3' },
+      addEventListener: (event: string, fn: () => void) => {
+        if (event === 'click') clickHandler = fn;
+      },
+    };
+    const fakeRoot = {
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel === '[data-replay-id]' ? [replayBtn] : []),
+    } as unknown as HTMLElement;
+    ctrl.bind(fakeRoot);
+    expect(clickHandler).not.toBeNull();
+    clickHandler!();
+    expect(opened).toEqual([{ id: 'r_1', series: ['r_1', 'r_2', 'r_3'], perspective: 'u_bob' }]);
+  });
 });

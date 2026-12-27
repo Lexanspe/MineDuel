@@ -30,6 +30,9 @@
   --online-green: #81b64c;
   --online-green-rgb: 129, 182, 76;
   --online-green-subtle: rgba(129, 182, 76, 0.16);
+  --result-win: #81b64c;
+  --result-loss: #ca3431;
+  --result-draw: #8c8a85;
   --radius: 3px;
   --font-sans: 'IBM Plex Sans', 'Segoe UI Variable', 'SF Pro Text', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', 'Cascadia Mono', 'SFMono-Regular', ui-monospace, Consolas, monospace;
@@ -7599,20 +7602,20 @@ select {
   flex-shrink: 0;
 }
 
-.replay-tab-dot.is-p0 {
-  background: var(--accent);
+.replay-tab-dot.is-win {
+  background: var(--result-win);
 }
 
-.replay-tab-dot.is-p1 {
-  background: var(--info);
+.replay-tab-dot.is-loss {
+  background: var(--result-loss);
 }
 
 .replay-tab-dot.is-draw {
-  background: var(--warn);
+  background: var(--result-draw);
 }
 
 .replay-tab-dot.is-unknown {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(140, 138, 133, 0.35);
 }
 
 .replay-outcome-banner {

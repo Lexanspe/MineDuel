@@ -123,6 +123,11 @@ let lastProfileRenderKey = '';
 let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'play';
 let currentNavTab: PrimaryTab | null = activeTab;
 router.init(initialRoute);
+const hydratedInitialRoute = router.getCurrentRoute();
+let initialReplaySeriesIds: readonly string[] | undefined =
+  hydratedInitialRoute.view === 'replay' ? hydratedInitialRoute.seriesReplayIds : undefined;
+let initialReplayPerspectiveUserId: string | undefined =
+  hydratedInitialRoute.view === 'replay' ? hydratedInitialRoute.perspectiveUserId : undefined;
 let lastTopbarKey = '';
 let lastBottomNavKey = '';
 let lastErrorKey = '';
@@ -794,7 +799,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingSolo = false;
       if (route.replayId) {
         viewingReplay = true;
-        void replayView.load(route.replayId, route.seriesReplayIds);
+        void replayView.load(route.replayId, route.seriesReplayIds, route.perspectiveUserId);
       } else if (replayView.hasReplay()) {
         viewingReplay = true;
         render();
@@ -836,12 +841,21 @@ const navigateBackOrFallback = (fallback: AppRoute = { view: 'lobby', tab: 'play
   router.goBackOrFallback(fallback, (route) => applyRoute(route));
 };
 
-const openReplay = (replayId: string, seriesReplayIds?: readonly string[]): void => {
+const openReplay = (
+  replayId: string,
+  seriesReplayIds?: readonly string[],
+  perspectiveUserId?: string,
+): void => {
   cancelSettingsExit();
   viewingSettings = false;
   viewingReplay = true;
-  router.push({ view: 'replay', replayId, seriesReplayIds });
-  void replayView.load(replayId, seriesReplayIds);
+  router.push({
+    view: 'replay',
+    replayId,
+    seriesReplayIds,
+    ...(perspectiveUserId ? { perspectiveUserId } : {}),
+  });
+  void replayView.load(replayId, seriesReplayIds, perspectiveUserId);
 };
 
 const cancelSettingsExit = (): void => {
@@ -1479,8 +1493,13 @@ const replayView = new ReplayViewController(
     breadcrumbs.record('modal', 'close', 'replay_inspect');
     router.dismissOverlay('replay_inspect');
   },
-  (replayId, seriesReplayIds) => {
-    router.replace({ view: 'replay', replayId, seriesReplayIds });
+  (replayId, seriesReplayIds, perspectiveUserId) => {
+    router.replace({
+      view: 'replay',
+      replayId,
+      seriesReplayIds,
+      ...(perspectiveUserId ? { perspectiveUserId } : {}),
+    });
   },
   () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
 );
@@ -1654,8 +1673,12 @@ async function bootstrap(): Promise<void> {
   } else if (viewingReplay) {
     if (initialReplayId) {
       const targetId = initialReplayId;
+      const targetSeries = initialReplaySeriesIds;
+      const targetPerspective = initialReplayPerspectiveUserId;
       initialReplayId = null;
-      void replayView.load(targetId);
+      initialReplaySeriesIds = undefined;
+      initialReplayPerspectiveUserId = undefined;
+      void replayView.load(targetId, targetSeries, targetPerspective);
     } else {
       viewingReplay = false;
       activeTab = 'play';

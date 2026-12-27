@@ -41,7 +41,11 @@ export class ProfileViewController {
     private readonly client: GameClient,
     private readonly onBackToLobby: () => void,
     private readonly onOpenProfile: (username: string) => void,
-    private readonly onOpenReplay: (replayId: string, seriesReplayIds?: readonly string[]) => void,
+    private readonly onOpenReplay: (
+      replayId: string,
+      seriesReplayIds?: readonly string[],
+      perspectiveUserId?: string,
+    ) => void,
     private readonly onOpenAuth: (mode: 'login' | 'register') => void,
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
@@ -468,7 +472,7 @@ export class ProfileViewController {
         const id = btn.dataset.replayId;
         const idsRaw = btn.dataset.replayIds;
         const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
-        if (id) this.onOpenReplay(id, seriesIds);
+        if (id) this.onOpenReplay(id, seriesIds, this.profile?.userId);
       });
     });
   }
