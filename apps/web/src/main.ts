@@ -2142,7 +2142,33 @@ const toggleUiTheme = (): void => {
 };
 const matchView = new MatchViewController(
   client,
-  openReplay,
+  (replayId, seriesReplayIds, perspectiveUserId) => {
+    runCoreWipe({
+      onCovered: () => {
+        const cur = client.getSnapshot();
+        if (cur.match && cur.match.matchEnded === null) {
+          return;
+        }
+        cancelSettingsExit();
+        closeAllOverlaysSilently();
+        viewingRoom = false;
+        viewingProfile = false;
+        viewingSolo = false;
+        viewingSettings = false;
+        viewingDebugLab = false;
+        viewingReplay = true;
+        client.clearMatchView();
+        router.push({
+          view: 'replay',
+          replayId,
+          seriesReplayIds,
+          ...(perspectiveUserId ? { perspectiveUserId } : {}),
+        });
+        void replayView.load(replayId, seriesReplayIds, perspectiveUserId);
+        render();
+      },
+    });
+  },
   () => {
     runCoreWipe({
       onCovered: () => {
@@ -2289,7 +2315,25 @@ const soloView = new SoloViewController(
 );
 const replayView = new ReplayViewController(
   client,
-  () => navigateBackOrFallback({ view: 'lobby', tab: 'play' }),
+  () => {
+    closeAllOverlaysSilently();
+    viewingReplay = false;
+    viewingRoom = false;
+    viewingProfile = false;
+    viewingSolo = false;
+    viewingSettings = false;
+    viewingDebugLab = false;
+    const cur = client.getSnapshot();
+    if (cur.match && cur.match.matchEnded !== null) {
+      client.clearMatchView();
+    }
+    activeTab = 'play';
+    lobbyView.setActiveTab('play');
+    clearRoomQueryParam();
+    router.push({ view: 'lobby', tab: 'play' });
+    void lobbyView.refreshData();
+    render();
+  },
   render,
   () => enableAnimations,
   (seedCtx) => {
