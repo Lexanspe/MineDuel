@@ -17,3 +17,7 @@
   - Even if the screen is blurred/dimmed during lockout, it can be bypassed via screenshots, recording, or DevTools since revealed cell data is already on the client.
   - Linearly scaling lockouts (`5 -> 10 -> 15 -> 20s`) would feel tedious and frustrating.
 - **Status:** Parked idea — keep the current linear time penalty (`+5s, +10s, +15s...`) for now; revisit only if playtesting feedback strongly favors lockout.
+
+### Live Match Spectating / Watching
+- **Idea:** Allow players to spectate live 1v1 and Private Room matches in real time.
+- **Status:** Parked idea — infrastructure and design still need to be planned (read-only WebSocket spectator channel, board state relay without exposing private actions or unrevealed mine data, optional fog/delay considerations, and room vs. ranked privacy controls).

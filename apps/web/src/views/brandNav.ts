@@ -27,6 +27,13 @@ export type BrandNavDecision =
   | { action: 'confirm_leave_queue' }
   | { action: 'confirm_leave_match' };
 
+export function shouldToggleProfileOff(
+  viewingProfile: boolean,
+  requestedUsername?: string,
+): boolean {
+  return viewingProfile && !requestedUsername;
+}
+
 export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
   if (ctx.hasActiveMatch) {
     return { action: 'confirm_leave_match' };

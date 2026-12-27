@@ -62,7 +62,11 @@ import {
   type OverlayKind,
 } from './navigation/historyRouter';
 import { AuthBarController } from './views/authBar';
-import { decideBrandNavigation, type PrimaryTab } from './views/brandNav';
+import {
+  decideBrandNavigation,
+  shouldToggleProfileOff,
+  type PrimaryTab,
+} from './views/brandNav';
 import { DebugLabViewController } from './views/debugLabView';
 import { FeedbackModalController } from './views/feedbackModal';
 import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
@@ -930,8 +934,10 @@ const render = (): void => {
       errorExitTimer = null;
     }
     if (visibleError) {
+      const isRoomBanned = visibleError.code === 'ROOM_BANNED';
       const friendlyCodes = new Set([
         'ROOM_KICKED',
+        'ROOM_BANNED',
         'ALREADY_IN_QUEUE',
         'ALREADY_IN_MATCH',
         'ALREADY_IN_ROOM',
@@ -943,8 +949,9 @@ const render = (): void => {
         visibleError.code === 'ALREADY_IN_QUEUE'
           ? '<button class="btn btn-sm" id="btn-error-cancel-queue">Cancel Queue</button>'
           : '';
+      const toastClass = isRoomBanned ? 'toast-warn' : 'toast-error';
       errorSlot.innerHTML = `
-        <div class="toast-error">
+        <div class="${toastClass}"${isRoomBanned ? ' role="status"' : ''}>
           <span>${errText}</span>
           <div class="row" style="gap:6px;flex-shrink:0">
             ${cancelQueueBtn}
@@ -966,7 +973,7 @@ const render = (): void => {
       `;
       errorSlot.querySelector('#btn-dismiss-room-notice')?.addEventListener('click', () => client.clearRoomNotice());
     } else {
-      const existingToast = errorSlot.querySelector('.toast-error, .toast-info');
+      const existingToast = errorSlot.querySelector('.toast-error, .toast-warn, .toast-info');
       if (enableAnimations && existingToast) {
         existingToast.classList.add('is-leaving');
         errorExitTimer = setTimeout(() => {
@@ -1552,6 +1559,10 @@ const openSettings = (pushUrl = true): void => {
 };
 
 const openProfile = (username?: string, pushUrl = true): void => {
+  if (shouldToggleProfileOff(viewingProfile, username)) {
+    navigateBackOrFallback({ view: 'lobby', tab: 'play' });
+    return;
+  }
   cancelSettingsExit();
   const snap = client.getSnapshot();
   // Never interrupt a live active match when clicking profile links.
@@ -2062,15 +2073,7 @@ const getSoloBestSummary = (): string | null => {
     .filter((r) => r.preset === 'intermediate' && r.mode === 'no_guess')
     .sort((a, b) => a.finalTimeMs - b.finalTimeMs);
   const best = intNg[0] ?? [...wins].sort((a, b) => a.finalTimeMs - b.finalTimeMs)[0]!;
-  const presetLabel =
-    best.preset === 'beginner'
-      ? 'Beg'
-      : best.preset === 'intermediate'
-        ? 'Int'
-        : best.preset === 'expert'
-          ? 'Exp'
-          : `${best.boardConfig.width}×${best.boardConfig.height}`;
-  return `Best ${formatTimeMs(best.finalTimeMs, 2)} · ${presetLabel}`;
+  return `Best ${formatTimeMs(best.finalTimeMs, 2)}`;
 };
 
 const lobbyView = new LobbyViewController(

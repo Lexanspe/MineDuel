@@ -581,14 +581,50 @@ describe('Disconnect/Reconnect, dual Elo pools, and custom Bo3 rooms', () => {
       expect(closed.roomCode).toBe(roomCode);
       expect(closed.reason).toBe('You were removed from the room by the host.');
 
-      const afterKick = await host.waitFor<{ room: { members: Array<{ userId: string }> } }>(
+      const afterKick = await host.waitFor<{
+        room: { members: Array<{ userId: string }>; bannedUsers?: Array<{ userId: string; username: string }> };
+      }>(
         S2C_EVENTS.ROOM_STATE,
         (x) => x.room.members.length === 1,
         4000,
         hIdx,
       );
       expect(afterKick.room.members[0]?.userId).toBe(host.user.userId);
+      expect(afterKick.room.bannedUsers).toEqual([
+        { userId: guest.user.userId, username: guest.user.username },
+      ]);
       expect(server.managers.roomManager.getRoomCodeForUser(guest.user.userId)).toBeNull();
+
+      // Kicked guest is auto-banned and blocked from rejoining with ROOM_BANNED.
+      const gBanIdx = guest.messages.length;
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode });
+      const banErr = await guest.waitFor<{ code: string; message: string }>(
+        S2C_EVENTS.ERROR,
+        (x) => x.code === ERROR_CODES.ROOM_BANNED,
+        4000,
+        gBanIdx,
+      );
+      expect(banErr.message).toBe("You can't join this room because the host removed you.");
+
+      // Host unbans guest -> bannedUsers clears and guest can rejoin cleanly without seeing bannedUsers.
+      hIdx = host.messages.length;
+      host.send(C2S_EVENTS.ROOM_UNBAN, { targetUserId: guest.user.userId });
+      const afterUnban = await host.waitFor<{
+        room: { bannedUsers?: Array<{ userId: string; username: string }> };
+      }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => Array.isArray(x.room.bannedUsers) && x.room.bannedUsers.length === 0,
+        4000,
+        hIdx,
+      );
+      expect(afterUnban.room.bannedUsers).toEqual([]);
+
+      const gJoinIdx = guest.messages.length;
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode });
+      const rejoined = await guest.waitFor<{
+        room: { roomCode: string; bannedUsers?: unknown };
+      }>(S2C_EVENTS.ROOM_STATE, (x) => x.room.roomCode === roomCode, 4000, gJoinIdx);
+      expect(rejoined.room.bannedUsers).toBeUndefined();
     } finally {
       await host.close();
       await guest.close();

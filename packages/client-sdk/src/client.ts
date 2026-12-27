@@ -822,6 +822,10 @@ export class GameClient {
     this.send(C2S_EVENTS.ROOM_KICK, { targetUserId });
   }
 
+  unbanRoomPlayer(targetUserId: string): void {
+    this.send(C2S_EVENTS.ROOM_UNBAN, { targetUserId });
+  }
+
   startRoomMatch(): void {
     this.send(C2S_EVENTS.ROOM_START, {});
   }

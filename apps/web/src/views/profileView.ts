@@ -38,6 +38,8 @@ export class ProfileViewController {
   private profileReqVersion = 0;
   private matchesReqVersion = 0;
   private enterAnimated = false;
+  private readonly profileCache = new Map<string, ProfileResponse>();
+  private readonly matchesCache = new Map<string, ProfileMatchesResponse>();
 
   constructor(
     private readonly client: GameClient,
@@ -86,18 +88,32 @@ export class ProfileViewController {
     return this.targetUsername;
   }
 
+  private profileCacheKey(username: string, scope: ProfileStatsScope = this.scope): string {
+    return `${username.trim().toLowerCase()}|${scope}`;
+  }
+
+  private matchesCacheKey(
+    username: string,
+    queue: MatchHistoryQueueFilter = this.queueFilter,
+    mode: MatchHistoryModeFilter = this.modeFilter,
+  ): string {
+    return `${username.trim().toLowerCase()}|${queue}|${mode}`;
+  }
+
   open(username: string): void {
     const trimmed = username.trim();
     this.isGuestPrompt = false;
     this.targetUsername = trimmed;
     this.error = '';
     this.isOfflineError = false;
-    this.profile = null;
-    this.matchesRes = null;
+    const cachedProfile = this.profileCache.get(this.profileCacheKey(trimmed)) ?? null;
+    const cachedMatches = this.matchesCache.get(this.matchesCacheKey(trimmed)) ?? null;
+    this.profile = cachedProfile;
+    this.matchesRes = cachedMatches;
     this.enterAnimated = false;
     this.onRerender();
-    void this.loadProfile();
-    void this.loadMatches();
+    void this.loadProfile(cachedProfile !== null);
+    void this.loadMatches(cachedMatches !== null);
   }
 
   openGuestGuard(): void {
@@ -132,11 +148,20 @@ export class ProfileViewController {
     this.enterAnimated = false;
   }
 
-  private async loadProfile(): Promise<void> {
+  private async loadProfile(silent = false): Promise<void> {
     if (!this.targetUsername) return;
+    const cacheKey = this.profileCacheKey(this.targetUsername);
+    const cached = this.profileCache.get(cacheKey) ?? null;
     if (this.isOffline?.()) {
       this.profileReqVersion++;
       this.loadingProfile = false;
+      if (cached) {
+        this.profile = cached;
+        this.isOfflineError = false;
+        this.error = '';
+        if (!silent) this.onRerender();
+        return;
+      }
       this.profile = null;
       this.isOfflineError = true;
       this.error = this.getOfflineMessage(this.client.getSnapshot());
@@ -144,23 +169,37 @@ export class ProfileViewController {
       return;
     }
     const reqVersion = ++this.profileReqVersion;
-    this.loadingProfile = true;
-    this.error = '';
-    this.isOfflineError = false;
-    if (!this.profile) {
-      this.onRerender();
+    const prevSerialized = silent && cached ? JSON.stringify(cached) : null;
+    this.loadingProfile = !silent || !cached;
+    if (!silent) {
+      this.error = '';
+      this.isOfflineError = false;
+      if (!this.profile) {
+        this.onRerender();
+      }
     }
     try {
       const data = await this.client.fetchProfile(this.targetUsername, this.scope);
       if (reqVersion !== this.profileReqVersion) return;
-      this.profile = data;
+      this.profileCache.set(cacheKey, data);
       this.isOfflineError = false;
+      this.error = '';
       this.onNetworkSuccess?.();
+      if (silent && prevSerialized !== null && JSON.stringify(data) === prevSerialized) {
+        this.profile = data;
+        return;
+      }
+      this.profile = data;
+      this.loadingProfile = false;
+      this.onRerender();
     } catch (err) {
       if (reqVersion !== this.profileReqVersion) return;
       const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
       if (offlineErr) {
         this.onNetworkError?.(err);
+      }
+      if (silent && cached) {
+        return;
       }
       this.isOfflineError = offlineErr;
       this.error = formatOfflineAwareError(
@@ -170,20 +209,24 @@ export class ProfileViewController {
         offlineErr,
       );
       this.profile = null;
+      this.loadingProfile = false;
+      this.onRerender();
     } finally {
-      if (reqVersion === this.profileReqVersion) {
+      if (reqVersion === this.profileReqVersion && this.loadingProfile) {
         this.loadingProfile = false;
-        this.onRerender();
       }
     }
   }
 
-  private async loadMatches(): Promise<void> {
+  private async loadMatches(silent = false): Promise<void> {
     if (!this.targetUsername) return;
     if (this.isOffline?.()) return;
+    const cacheKey = this.matchesCacheKey(this.targetUsername);
+    const cached = this.matchesCache.get(cacheKey) ?? null;
     const reqVersion = ++this.matchesReqVersion;
-    this.loadingMatches = true;
-    if (!this.matchesRes) {
+    const prevSerialized = silent && cached ? JSON.stringify(cached) : null;
+    this.loadingMatches = !silent || !cached;
+    if (!silent && !this.matchesRes) {
       this.onRerender();
     }
     try {
@@ -193,18 +236,29 @@ export class ProfileViewController {
         limit: 50,
       });
       if (reqVersion !== this.matchesReqVersion) return;
-      this.matchesRes = data;
+      this.matchesCache.set(cacheKey, data);
       this.onNetworkSuccess?.();
+      if (silent && prevSerialized !== null && JSON.stringify(data) === prevSerialized) {
+        this.matchesRes = data;
+        return;
+      }
+      this.matchesRes = data;
+      this.loadingMatches = false;
+      this.onRerender();
     } catch (err) {
       if (reqVersion !== this.matchesReqVersion) return;
       if (isLikelyNetworkError(err)) {
         this.onNetworkError?.(err);
       }
+      if (silent && cached) {
+        return;
+      }
       this.matchesRes = null;
+      this.loadingMatches = false;
+      this.onRerender();
     } finally {
-      if (reqVersion === this.matchesReqVersion) {
+      if (reqVersion === this.matchesReqVersion && this.loadingMatches) {
         this.loadingMatches = false;
-        this.onRerender();
       }
     }
   }
@@ -373,9 +427,48 @@ export class ProfileViewController {
     }
 
     if (this.loadingProfile && !this.profile) {
+      const displayUsername = this.targetUsername || (snap.user && !snap.user.isGuest ? snap.user.username : 'Profile');
+      const isOwn = this.isTargetOwnProfile(snap);
       return `
-        <div class="profile-page stack">
-          <div class="play-card"><span class="muted">Loading profile...</span></div>
+        <div class="profile-page stack" id="profile-root">
+          <div class="play-card profile-header-card">
+            <div class="profile-header-left">
+              ${isOwn ? '' : `<button type="button" class="btn btn-sm" id="btn-profile-back">← Back</button>`}
+              <div class="profile-identity">
+                <div class="row" style="gap:8px">
+                  <h1 class="profile-username">${escapeHtml(displayUsername)}</h1>
+                </div>
+                <div class="muted mono" style="font-size:11.5px;margin-top:2px">—</div>
+              </div>
+            </div>
+          </div>
+          <section class="play-card" aria-label="Statistics">
+            <div class="play-card-head">
+              <h2 class="play-card-title">Statistics</h2>
+              <div class="tabs" role="group" aria-label="Statistics scope">
+                <button type="button" class="tab-btn${this.scope === 'both' ? ' active' : ''}" data-scope="both">Both</button>
+                <button type="button" class="tab-btn${this.scope === 'ranked' ? ' active' : ''}" data-scope="ranked">Ranked</button>
+                <button type="button" class="tab-btn${this.scope === 'unranked' ? ' active' : ''}" data-scope="unranked">Unranked</button>
+              </div>
+            </div>
+            <div class="profile-stats-clean" id="profile-stats-cards">
+              <div class="profile-skeleton-block" aria-hidden="true"></div>
+              <div class="profile-skeleton-block" aria-hidden="true"></div>
+            </div>
+          </section>
+          <section class="play-card" aria-label="Ranked Elo History">
+            <div class="play-card-head">
+              <h2 class="play-card-title">Ranked Elo History</h2>
+            </div>
+            <div class="profile-skeleton-chart" aria-hidden="true"></div>
+          </section>
+          <section class="play-card profile-history-card" aria-label="Match History">
+            <div class="play-card-head">
+              <h2 class="play-card-title">Match History</h2>
+              <span class="mono muted profile-history-count">—</span>
+            </div>
+            <div class="profile-skeleton-block" aria-hidden="true"></div>
+          </section>
         </div>
       `;
     }
@@ -544,6 +637,17 @@ export class ProfileViewController {
       statsEl.innerHTML = `${this.renderModeCard(p.stats.no_guess, 'No-Guess')}${this.renderModeCard(p.stats.classic, 'Classic (50/50)')}`;
     }
 
+    const presenceEl = root.querySelector('.profile-presence-pill');
+    if (presenceEl) {
+      presenceEl.className = `pill profile-presence-pill ${p.isOnline ? 'is-online' : 'is-offline'}`;
+      presenceEl.innerHTML = `<span class="dot profile-presence-dot" aria-hidden="true"></span>${p.isOnline ? 'Online' : 'Offline'}`;
+    }
+    const visBtn = root.querySelector('#btn-profile-visibility-link');
+    if (visBtn) {
+      visBtn.classList.toggle('is-private', !p.isProfilePublic);
+      visBtn.textContent = p.isProfilePublic ? 'Public' : 'Private';
+    }
+
     const chartEl = root.querySelector('#profile-chart-slot');
     if (chartEl) {
       const chartPoints = p.eloHistory?.[this.chartMode] ?? [];
@@ -631,7 +735,14 @@ export class ProfileViewController {
         const next = btn.dataset.scope as ProfileStatsScope | undefined;
         if (!next || next === this.scope) return;
         this.scope = next;
-        void this.loadProfile();
+        const cached = this.targetUsername
+          ? this.profileCache.get(this.profileCacheKey(this.targetUsername, next)) ?? null
+          : null;
+        if (cached) {
+          this.profile = cached;
+          this.patch(root, this.client.getSnapshot());
+        }
+        void this.loadProfile(cached !== null);
       });
     });
 
@@ -649,7 +760,14 @@ export class ProfileViewController {
         const next = btn.dataset.filterQueue as MatchHistoryQueueFilter | undefined;
         if (!next || next === this.queueFilter) return;
         this.queueFilter = next;
-        void this.loadMatches();
+        const cached = this.targetUsername
+          ? this.matchesCache.get(this.matchesCacheKey(this.targetUsername, next, this.modeFilter)) ?? null
+          : null;
+        if (cached) {
+          this.matchesRes = cached;
+          this.patch(root, this.client.getSnapshot());
+        }
+        void this.loadMatches(cached !== null);
       });
     });
 
@@ -658,7 +776,14 @@ export class ProfileViewController {
         const next = btn.dataset.filterMode as MatchHistoryModeFilter | undefined;
         if (!next || next === this.modeFilter) return;
         this.modeFilter = next;
-        void this.loadMatches();
+        const cached = this.targetUsername
+          ? this.matchesCache.get(this.matchesCacheKey(this.targetUsername, this.queueFilter, next)) ?? null
+          : null;
+        if (cached) {
+          this.matchesRes = cached;
+          this.patch(root, this.client.getSnapshot());
+        }
+        void this.loadMatches(cached !== null);
       });
     });
 

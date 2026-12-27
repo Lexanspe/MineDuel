@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import { AuthBarController } from '../../apps/web/src/views/authBar';
-import { decideBrandNavigation } from '../../apps/web/src/views/brandNav';
+import {
+  decideBrandNavigation,
+  shouldToggleProfileOff,
+} from '../../apps/web/src/views/brandNav';
 import { isEditableEventTarget, isImeComposingKeyEvent } from '../../apps/web/src/views/inputGuard';
 
 function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
@@ -38,6 +41,9 @@ function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
 
 describe('decideBrandNavigation', () => {
   it('returns noop when already in lobby without queue', () => {
+    expect(shouldToggleProfileOff(true)).toBe(true);
+    expect(shouldToggleProfileOff(false)).toBe(false);
+    expect(shouldToggleProfileOff(true, 'OtherPlayer')).toBe(false);
     expect(
       decideBrandNavigation({
         viewingReplay: false,

@@ -71,6 +71,7 @@ export const ERROR_CODES = Object.freeze({
   ALREADY_IN_MATCH: 'ALREADY_IN_MATCH',
   ROOM_NOT_FOUND: 'ROOM_NOT_FOUND',
   ROOM_FULL: 'ROOM_FULL',
+  ROOM_BANNED: 'ROOM_BANNED',
   NOT_ROOM_HOST: 'NOT_ROOM_HOST',
   ROOM_NOT_READY: 'ROOM_NOT_READY',
   INVALID_BOARD_CONFIG: 'INVALID_BOARD_CONFIG',
@@ -99,6 +100,7 @@ export const C2S_EVENTS = Object.freeze({
   ROOM_UPDATE_CONFIG: 'room.update_config',
   ROOM_READY: 'room.ready',
   ROOM_KICK: 'room.kick',
+  ROOM_UNBAN: 'room.unban',
   ROOM_START: 'room.start',
   ROOM_REMATCH: 'room.rematch',
   GAME_REVEAL: 'game.reveal',
@@ -221,10 +223,16 @@ export interface RoomConfig {
   readonly bestOf: SeriesLength;
 }
 
+export interface RoomBannedUserInfo {
+  readonly userId: string;
+  readonly username: string;
+}
+
 export interface RoomSnapshot {
   readonly roomCode: string;
   readonly config: RoomConfig;
   readonly members: readonly RoomMemberInfo[];
+  readonly bannedUsers?: readonly RoomBannedUserInfo[];
   readonly status: 'LOBBY' | 'IN_MATCH';
   readonly activeMatchId: string | null;
   readonly sharePath: string;
@@ -410,6 +418,10 @@ export interface RoomKickPayload {
   readonly targetUserId: string;
 }
 
+export interface RoomUnbanPayload {
+  readonly targetUserId: string;
+}
+
 export interface RoomStartPayload {}
 
 export interface RoomRematchPayload {}
@@ -460,6 +472,7 @@ export interface C2SPayloadMap {
   [C2S_EVENTS.ROOM_UPDATE_CONFIG]: RoomUpdateConfigPayload;
   [C2S_EVENTS.ROOM_READY]: RoomReadyPayload;
   [C2S_EVENTS.ROOM_KICK]: RoomKickPayload;
+  [C2S_EVENTS.ROOM_UNBAN]: RoomUnbanPayload;
   [C2S_EVENTS.ROOM_START]: RoomStartPayload;
   [C2S_EVENTS.ROOM_REMATCH]: RoomRematchPayload;
   [C2S_EVENTS.GAME_REVEAL]: GameRevealPayload;

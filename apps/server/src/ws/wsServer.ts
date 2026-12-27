@@ -645,6 +645,22 @@ export class WsHub {
         return;
       }
 
+      case C2S_EVENTS.ROOM_UNBAN: {
+        if (this.roomSockets.get(userId) !== state) {
+          return;
+        }
+        const p = payload as { targetUserId: string };
+        const res = roomManager.unbanMember(userId, p.targetUserId);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
       case C2S_EVENTS.ROOM_START:
       case C2S_EVENTS.ROOM_REMATCH: {
         if (this.roomSockets.get(userId) !== state) {

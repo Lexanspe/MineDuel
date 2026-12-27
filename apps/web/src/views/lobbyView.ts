@@ -156,8 +156,6 @@ export class LobbyViewController {
       snap.user?.isGuest ? '1' : '0',
       snap.user?.noGuessElo ?? '',
       snap.user?.classicElo ?? '',
-      snap.queueMode ?? '',
-      snap.queueRanked === null ? '' : snap.queueRanked ? '1' : '0',
       snap.connectionStatus,
       this.isOffline?.() ? '1' : '0',
       this.isReconnecting?.() ? '1' : '0',

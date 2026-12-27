@@ -213,6 +213,30 @@ export class RoomViewController {
 
           <div class="room-player-list">${slotsHtml}</div>
 
+          ${
+            isHost && (room.bannedUsers?.length ?? 0) > 0
+              ? `
+                <div class="room-banned-section" id="room-banned-section">
+                  <div class="room-banned-head">
+                    <span class="room-banned-title">Banned (${room.bannedUsers!.length})</span>
+                  </div>
+                  <div class="room-banned-list">
+                    ${room.bannedUsers!
+                      .map(
+                        (b) => `
+                          <div class="room-banned-row">
+                            <span class="room-banned-name">${escapeHtml(b.username)}</span>
+                            <button type="button" class="btn btn-sm room-unban-btn" data-room-unban="${escapeHtml(b.userId)}" aria-label="Unban ${escapeHtml(b.username)}">Unban</button>
+                          </div>
+                        `,
+                      )
+                      .join('')}
+                  </div>
+                </div>
+              `
+              : ''
+          }
+
           <div class="room-actions-row">
             ${
               isHost
@@ -362,6 +386,15 @@ export class RoomViewController {
         const targetUserId = btn.dataset.roomKick;
         if (targetUserId) {
           this.client.kickRoomPlayer(targetUserId);
+        }
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-room-unban]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetUserId = btn.dataset.roomUnban;
+        if (targetUserId) {
+          this.client.unbanRoomPlayer(targetUserId);
         }
       });
     });

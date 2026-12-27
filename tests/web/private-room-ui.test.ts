@@ -85,7 +85,7 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
       () => true,
       () => {},
       () => {},
-      () => 'Best 42.10s · Int',
+      () => 'Best 42.10s',
     );
     const html = lobby.render(makeSnapshot('u_host'));
 
@@ -109,7 +109,8 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(html).toContain('id="btn-tier-unranked"');
 
     // Solo local best summary shown
-    expect(html).toContain('Best 42.10s · Int');
+    expect(html).toContain('Best 42.10s');
+    expect(html).not.toContain('Best 42.10s · Int');
     expect(html).toContain('id="btn-open-solo"');
     expect(html).toContain('>New Game</button>');
     expect(html).not.toContain('id="btn-resume-solo"');
@@ -123,7 +124,7 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
       () => true,
       () => {},
       () => {},
-      () => 'Best 42.10s · Int',
+      () => 'Best 42.10s',
       undefined,
       () => ({
         version: 1,
@@ -939,5 +940,52 @@ describe('Queue ETA display & online count roll animation', () => {
     expect(onReturnToRoom).toHaveBeenCalledWith('XYZ789');
     expect(onLeaveActiveRoom).toHaveBeenCalledTimes(1);
     (fakeClient as unknown as { getSnapshot: typeof origGetSnap }).getSnapshot = origGetSnap;
+  });
+
+  it('shows host-only Banned list with Unban button in RoomView and keeps Lobby getRenderKey stable across queue changes', () => {
+    const unbanRoomPlayer = vi.fn();
+    const fakeClient = {
+      getSnapshot: () => makeSnapshot('u_host', makeRoom({
+        bannedUsers: [{ userId: 'u_bad', username: 'SpamGuest' }],
+      })),
+      getServerNowMs: () => 0,
+      unbanRoomPlayer,
+    } as unknown as GameClient;
+    const roomView = new RoomViewController(fakeClient, () => {}, () => true);
+
+    const hostHtml = roomView.render(fakeClient.getSnapshot());
+    expect(hostHtml).toContain('id="room-banned-section"');
+    expect(hostHtml).toContain('Banned (1)');
+    expect(hostHtml).toContain('SpamGuest');
+    expect(hostHtml).toContain('data-room-unban="u_bad"');
+
+    let unbanClick: (() => void) | null = null;
+    const unbanBtn = {
+      dataset: { roomUnban: 'u_bad' },
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'click') unbanClick = fn;
+      },
+    };
+    const fakeRoomRoot = {
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel === '[data-room-unban]' ? [unbanBtn] : []),
+    } as unknown as HTMLElement;
+    roomView.bind(fakeRoomRoot);
+    expect(unbanClick).not.toBeNull();
+    unbanClick!();
+    expect(unbanRoomPlayer).toHaveBeenCalledWith('u_bad');
+
+    // Guest never sees the Banned section even if present on fixture.
+    const guestHtml = roomView.render(
+      makeSnapshot('u_guest', makeRoom({ bannedUsers: [{ userId: 'u_bad', username: 'SpamGuest' }] })),
+    );
+    expect(guestHtml).not.toContain('id="room-banned-section"');
+    expect(guestHtml).not.toContain('data-room-unban');
+
+    // Lobby render key remains stable when entering/leaving queue so CSS grid-template-rows animates cleanly.
+    const lobby = new LobbyViewController(fakeClient, () => {}, () => {}, () => {});
+    const idle = makeSnapshot('u_host');
+    const queued: ClientSnapshot = { ...idle, queueMode: 'no_guess', queueRanked: true };
+    expect(lobby.getRenderKey(queued)).toBe(lobby.getRenderKey(idle));
   });
 });

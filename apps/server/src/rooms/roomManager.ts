@@ -35,6 +35,7 @@ interface RoomStateInternal {
   roomCode: string;
   config: RoomConfig;
   members: RoomMember[];
+  bannedUsers: Map<string, string>;
   status: 'LOBBY' | 'IN_MATCH';
   activeMatchId: string | null;
   createdAtMs: number;
@@ -97,7 +98,7 @@ export class RoomManager {
     return this.toSummary(room, member);
   }
 
-  private toSnapshot(room: RoomStateInternal): RoomSnapshot {
+  private toSnapshot(room: RoomStateInternal, includeHostFields = false): RoomSnapshot {
     const members: RoomMemberInfo[] = room.members.map((m) => ({
       userId: m.userId,
       username: m.username,
@@ -107,6 +108,9 @@ export class RoomManager {
       ready: m.ready,
       connected: m.connected,
     }));
+    const bannedUsers = includeHostFields
+      ? Array.from(room.bannedUsers.entries()).map(([userId, username]) => ({ userId, username }))
+      : undefined;
     return {
       roomCode: room.roomCode,
       config: {
@@ -115,6 +119,7 @@ export class RoomManager {
         bestOf: room.config.bestOf,
       },
       members,
+      ...(includeHostFields ? { bannedUsers } : {}),
       status: room.status,
       activeMatchId: room.activeMatchId,
       sharePath: `/?room=${room.roomCode}`,
@@ -123,9 +128,8 @@ export class RoomManager {
   }
 
   private broadcastRoom(room: RoomStateInternal): void {
-    const snapshot = this.toSnapshot(room);
     for (const m of room.members) {
-      this.sendToUser(m.userId, S2C_EVENTS.ROOM_STATE, { room: snapshot });
+      this.sendToUser(m.userId, S2C_EVENTS.ROOM_STATE, { room: this.toSnapshot(room, m.isHost) });
       this.onMembershipChanged?.(m.userId, this.toSummary(room, m));
     }
   }
@@ -179,6 +183,7 @@ export class RoomManager {
           connected: true,
         },
       ],
+      bannedUsers: new Map<string, string>(),
       status: 'LOBBY',
       activeMatchId: null,
       createdAtMs: this.config.clockNowMs(),
@@ -187,7 +192,7 @@ export class RoomManager {
     this.rooms.set(roomCode, room);
     this.userToRoom.set(host.userId, roomCode);
     this.broadcastRoom(room);
-    return { ok: true, room: this.toSnapshot(room) };
+    return { ok: true, room: this.toSnapshot(room, true) };
   }
 
   joinRoom(
@@ -198,6 +203,13 @@ export class RoomManager {
     const room = this.rooms.get(roomCode);
     if (!room) {
       return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+    if (room.bannedUsers.has(user.userId)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.ROOM_BANNED,
+        message: "You can't join this room because the host removed you.",
+      };
     }
 
     const existing = room.members.find((m) => m.userId === user.userId);
@@ -382,6 +394,7 @@ export class RoomManager {
       return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Player is not in this room' };
     }
 
+    room.bannedUsers.set(target.userId, target.username);
     room.members = room.members.filter((m) => m.userId !== targetUserId);
     this.userToRoom.delete(targetUserId);
     this.sendToUser(targetUserId, S2C_EVENTS.ROOM_CLOSED, {
@@ -389,6 +402,25 @@ export class RoomManager {
       reason: 'You were removed from the room by the host.',
     });
     this.onMembershipChanged?.(targetUserId, null);
+    this.broadcastRoom(room);
+    return { ok: true };
+  }
+
+  unbanMember(
+    hostUserId: string,
+    targetUserId: string,
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    const roomCode = this.userToRoom.get(hostUserId);
+    if (!roomCode) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Not in a room' };
+    const room = this.rooms.get(roomCode);
+    if (!room) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    const host = room.members.find((m) => m.userId === hostUserId);
+    if (!host?.isHost) {
+      return { ok: false, code: ERROR_CODES.NOT_ROOM_HOST, message: 'Only the host can unban players' };
+    }
+    if (!room.bannedUsers.delete(targetUserId)) {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Player is not banned from this room' };
+    }
     this.broadcastRoom(room);
     return { ok: true };
   }
@@ -468,6 +500,7 @@ export class RoomManager {
     if (!roomCode) return;
     const room = this.rooms.get(roomCode);
     if (!room) return;
-    this.sendToUser(userId, S2C_EVENTS.ROOM_STATE, { room: this.toSnapshot(room) });
+    const member = room.members.find((m) => m.userId === userId);
+    this.sendToUser(userId, S2C_EVENTS.ROOM_STATE, { room: this.toSnapshot(room, Boolean(member?.isHost)) });
   }
 }

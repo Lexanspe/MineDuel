@@ -465,4 +465,51 @@ describe('ProfileViewController & Elo chart', () => {
     clickHandler!();
     expect(opened).toEqual([{ id: 'r_1', series: ['r_1', 'r_2', 'r_3'], perspective: 'u_bob' }]);
   });
+
+  it('uses persistent skeleton shell on cold load and SWR cache without flicker when background data is unchanged', async () => {
+    let rerenders = 0;
+    let nextProfile = makeProfile({ isOnline: true });
+    const nextMatches = makeMatches();
+    const fakeClient = {
+      getSnapshot: () => makeSnap(),
+      fetchProfile: async () => nextProfile,
+      fetchProfileMatches: async () => nextMatches,
+    } as unknown as GameClient;
+    const ctrl = new ProfileViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {
+        rerenders++;
+      },
+    );
+
+    // Cold open renders persistent shell immediately (no bare "Loading profile..." card).
+    ctrl.open('AlicePro');
+    const coldHtml = ctrl.render(makeSnap());
+    expect(coldHtml).toContain('id="profile-root"');
+    expect(coldHtml).toContain('profile-skeleton-block');
+    expect(coldHtml).not.toContain('Loading profile...');
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctrl.render(makeSnap())).toContain('1248');
+
+    // Second open serves cache immediately and skips re-render when fresh data is identical.
+    rerenders = 0;
+    ctrl.open('AlicePro');
+    expect(rerenders).toBe(1); // immediate cached render only
+    await new Promise((r) => setTimeout(r, 10));
+    expect(rerenders).toBe(1); // zero extra re-render on identical background payload
+
+    // Third open triggers a background patch when fresh data differs.
+    nextProfile = makeProfile({ isOnline: false });
+    rerenders = 0;
+    ctrl.open('AlicePro');
+    expect(rerenders).toBe(1); // immediate cached render
+    await new Promise((r) => setTimeout(r, 10));
+    expect(rerenders).toBe(2); // updated once fresh data changed
+    expect(ctrl.render(makeSnap())).toContain('Offline');
+  });
 });
