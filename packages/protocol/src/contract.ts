@@ -96,6 +96,7 @@ export const C2S_EVENTS = Object.freeze({
   ROOM_LEAVE: 'room.leave',
   ROOM_UPDATE_CONFIG: 'room.update_config',
   ROOM_READY: 'room.ready',
+  ROOM_KICK: 'room.kick',
   ROOM_START: 'room.start',
   ROOM_REMATCH: 'room.rematch',
   GAME_REVEAL: 'game.reveal',
@@ -388,6 +389,10 @@ export interface RoomReadyPayload {
   readonly ready: boolean;
 }
 
+export interface RoomKickPayload {
+  readonly targetUserId: string;
+}
+
 export interface RoomStartPayload {}
 
 export interface RoomRematchPayload {}
@@ -436,6 +441,7 @@ export interface C2SPayloadMap {
   [C2S_EVENTS.ROOM_LEAVE]: RoomLeavePayload;
   [C2S_EVENTS.ROOM_UPDATE_CONFIG]: RoomUpdateConfigPayload;
   [C2S_EVENTS.ROOM_READY]: RoomReadyPayload;
+  [C2S_EVENTS.ROOM_KICK]: RoomKickPayload;
   [C2S_EVENTS.ROOM_START]: RoomStartPayload;
   [C2S_EVENTS.ROOM_REMATCH]: RoomRematchPayload;
   [C2S_EVENTS.GAME_REVEAL]: GameRevealPayload;

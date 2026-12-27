@@ -6704,6 +6704,29 @@ select {
   color: var(--text-dim);
 }
 
+.room-player-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.room-kick-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: transparent;
+}
+
+.room-kick-btn:hover:not(:disabled),
+.room-kick-btn:focus-visible:not(:disabled) {
+  color: var(--loss-text);
+  border-color: rgba(202, 52, 49, 0.55);
+  background: var(--danger-subtle);
+}
+
 .room-actions-row {
   display: flex;
   align-items: center;

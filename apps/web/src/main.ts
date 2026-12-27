@@ -386,9 +386,13 @@ const render = (): void => {
       errorExitTimer = null;
     }
     if (snap.lastError) {
+      const errText =
+        snap.lastError.code === 'ROOM_KICKED'
+          ? escapeHtml(snap.lastError.message)
+          : `<strong>${escapeHtml(snap.lastError.code)}:</strong> ${escapeHtml(snap.lastError.message)}`;
       errorSlot.innerHTML = `
         <div class="toast-error">
-          <span><strong>${escapeHtml(snap.lastError.code)}:</strong> ${escapeHtml(snap.lastError.message)}</span>
+          <span>${errText}</span>
           <button class="btn btn-sm" id="btn-dismiss-error">Dismiss</button>
         </div>
       `;
@@ -1534,6 +1538,13 @@ client.subscribe((snap) => {
     } else {
       router.push({ view: 'room', roomCode: nextRoomCode });
     }
+  } else if (
+    nextRoomCode === null &&
+    prevSubRoomCode !== null &&
+    nextMatchId === null &&
+    router.getCurrentRoute().view === 'room'
+  ) {
+    router.replace({ view: 'lobby', tab: activeTab });
   }
   if (nextMatchId !== null && nextMatchId !== prevSubMatchId) {
     closeAllOverlaysSilently();

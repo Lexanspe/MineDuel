@@ -246,6 +246,12 @@ export function validateC2SPayload<E extends C2SEventName>(
       }
       return { ok: true, value: { ready: payload.ready } as C2SPayloadMap[E] };
 
+    case C2S_EVENTS.ROOM_KICK:
+      if (!isNonEmptyString(payload.targetUserId, 128)) {
+        return fail('room.kick requires targetUserId');
+      }
+      return { ok: true, value: { targetUserId: payload.targetUserId } as C2SPayloadMap[E] };
+
     case C2S_EVENTS.GAME_REVEAL:
     case C2S_EVENTS.GAME_CHORD:
       if (

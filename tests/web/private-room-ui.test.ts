@@ -290,6 +290,26 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
     expect(hostHtml).toContain('class="room-status-tag is-host">Host</span>');
     expect(hostHtml).toContain('class="room-status-tag is-not-ready">Not Ready</span>');
     expect(hostHtml).not.toContain('>Online</span>');
+    // Host sees Kick button strictly next to guest (never next to host).
+    expect((hostHtml.match(/data-room-kick=/g) ?? [])).toHaveLength(1);
+    expect(hostHtml).toContain('data-room-kick="u_guest"');
+    expect(hostHtml).not.toContain('data-room-kick="u_host"');
+
+    // Guest sees read-only summary and zero Kick buttons
+    const guestHtmlCheck = roomView.render(makeSnapshot('u_guest', room));
+    expect(guestHtmlCheck).not.toContain('data-room-kick=');
+
+    // Clicking Kick invokes client.kickRoomPlayer(targetUserId).
+    const kickRoomPlayer = vi.fn();
+    const hostSnap = makeSnapshot('u_host', room);
+    const kickView = new RoomViewController(
+      { getSnapshot: () => hostSnap, kickRoomPlayer } as unknown as GameClient,
+      () => {},
+    );
+    const kickBtn = Object.assign(makeFakeElement(), { dataset: { roomKick: 'u_guest' } });
+    kickView.bind(makeFakeRoot({}, { '[data-room-kick]': [kickBtn] }));
+    kickBtn.dispatch('click');
+    expect(kickRoomPlayer).toHaveBeenCalledWith('u_guest');
 
     const readyRoom = makeRoom({
       members: [
@@ -394,10 +414,13 @@ function makeFakeElement(): FakeElement {
   };
 }
 
-function makeFakeRoot(elements: Record<string, FakeElement>): HTMLElement {
+function makeFakeRoot(
+  elements: Record<string, FakeElement>,
+  lists: Record<string, FakeElement[]> = {},
+): HTMLElement {
   return {
     querySelector: (selector: string) => elements[selector] ?? null,
-    querySelectorAll: () => [],
+    querySelectorAll: (selector: string) => lists[selector] ?? [],
   } as unknown as HTMLElement;
 }
 

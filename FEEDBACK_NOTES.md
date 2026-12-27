@@ -4,7 +4,19 @@
 
 ## Queued / Next
 
-### Batch 4 — P3 (Low / Infrastructure & Future-Ready)
+### Batch B — P1 (High: Render Quality, Theme System & Transition Polish)
+- **Sharp High-Zoom Rendering:** Eliminate blurriness when zooming in (Solo, MP, Replay Inspect) by rendering crisply at the active zoom/DPR scale.
+- **Unified Color Picker + Split Site/Board Colors:** Make the main color preset control both Site UI and Board UI by default, with a toggle underneath ("Keep Site UI & Board Colors Synced"). Turning it off animates open separate **Site UI** and **Board UI** pickers, both pre-selected to the currently active color.
+- **Restore Profile Open Animation:** Bring back the smooth entrance animation when opening the Profile view without re-triggering or flickering on internal clicks.
+- **Settings Re-Click Transition:** Clicking the Settings icon again to return to the previous tab should play the same crisp tab-switch entrance animation as clicking that tab directly.
+- **Softer Queue Online Indicator + Fade In/Out:** Soften the harsh/sharp queue animation on the top-left online indicator and add smooth fade-in/fade-out transitions when entering and leaving the queue.
+
+### Batch C — P2 (Medium: Replay Polish & Endgame FX)
+- **Wider Replay Speed Slider (Up to 10x):** Increase the physical width of the replay speed slider and raise the maximum speed to `10x` with clean stepped values.
+- **Inspect Mode Top Speed Slider:** Add the same speed slider to the top bar when watching a replay in fullscreen `Inspect` mode.
+- **Replay Endgame Animations:** Play explosion and win animations at the final tick instead of cutting off abruptly (keep the camera static in normal replay view; enable full endgame zoom/camera animation in `Inspect` mode).
+
+### Backlog / Future
 - **In-Match Chat (Beta):** Add a basic chat feature so early testing can uncover bugs and UX improvements.
 
 ## Ideas / Parked

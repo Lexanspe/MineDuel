@@ -177,6 +177,7 @@ export class WsHub {
         this.userSockets.delete(state.userId);
       }
 
+      const { matchManager, queueManager, roomManager } = this.getManagers();
       const existing = this.userSockets.get(user.userId);
       state.userId = user.userId;
       state.username = user.username;
@@ -184,13 +185,13 @@ export class WsHub {
       this.userSockets.set(user.userId, state);
       if (existing && existing !== state) {
         existing.replaced = true;
+        queueManager.dequeue(user.userId, false);
         if (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING) {
           existing.ws.close(4001, 'Replaced by new connection');
         }
       }
       this.broadcastOnlineCount();
 
-      const { matchManager, queueManager, roomManager } = this.getManagers();
       const activeMatch = matchManager.getMatchForUser(user.userId);
       const activeRoomCode = roomManager.getRoomCodeForUser(user.userId);
       const queueState = queueManager.getQueueState(user.userId);
@@ -326,6 +327,19 @@ export class WsHub {
       case C2S_EVENTS.ROOM_READY: {
         const p = payload as { ready: boolean };
         roomManager.setReady(userId, p.ready);
+        return;
+      }
+
+      case C2S_EVENTS.ROOM_KICK: {
+        const p = payload as { targetUserId: string };
+        const res = roomManager.kickMember(userId, p.targetUserId);
+        if (!res.ok) {
+          this.sendToUser(userId, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
         return;
       }
 

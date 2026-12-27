@@ -153,12 +153,16 @@ export class RoomViewController {
               ? 'Ready'
               : 'Not Ready';
         const showLeftHostBadge = m.isHost && !m.connected;
+        const canKick = isHost && !m.isHost && room.status === 'LOBBY';
         return `
           <div class="room-player-row">
             <div class="room-player-meta">
               <strong class="room-player-name">${escapeHtml(m.username)}</strong>${m.isGuest ? '<span class="room-player-guest">(Guest)</span>' : ''}${showLeftHostBadge ? '<span class="room-host-badge">Host</span>' : ''}
             </div>
-            <span class="room-status-tag ${statusCls}">${statusLabel}</span>
+            <div class="room-player-actions">
+              <span class="room-status-tag ${statusCls}">${statusLabel}</span>
+              ${canKick ? `<button type="button" class="btn btn-sm room-kick-btn" data-room-kick="${escapeHtml(m.userId)}" aria-label="Kick ${escapeHtml(m.username)} from room">Kick</button>` : ''}
+            </div>
           </div>
         `;
       })
@@ -351,6 +355,15 @@ export class RoomViewController {
     root.querySelector('#btn-room-ready')?.addEventListener('click', () => {
       const me = this.client.getSnapshot().room?.members.find((m) => m.userId === this.client.getSnapshot().user?.userId);
       this.client.setRoomReady(!me?.ready);
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-room-kick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetUserId = btn.dataset.roomKick;
+        if (targetUserId) {
+          this.client.kickRoomPlayer(targetUserId);
+        }
+      });
     });
 
     root.querySelector('#room-mode')?.addEventListener('change', (ev) => {

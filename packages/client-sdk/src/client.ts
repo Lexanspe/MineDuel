@@ -600,6 +600,11 @@ export class GameClient {
             ...this.state,
             connectionStatus: 'DISCONNECTED',
             onlineCount: null,
+            queueMode: null,
+            queueRanked: null,
+            queueJoinedAtMs: null,
+            queueSize: 0,
+            queueEstimatedWaitMs: null,
             lastError: {
               code: 'SESSION_REPLACED',
               message:
@@ -735,6 +740,10 @@ export class GameClient {
 
   setRoomReady(ready: boolean): void {
     this.send(C2S_EVENTS.ROOM_READY, { ready });
+  }
+
+  kickRoomPlayer(targetUserId: string): void {
+    this.send(C2S_EVENTS.ROOM_KICK, { targetUserId });
   }
 
   startRoomMatch(): void {
@@ -930,7 +939,21 @@ export class GameClient {
       }
 
       case S2C_EVENTS.ROOM_CLOSED: {
-        this.state = { ...this.state, room: null };
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROOM_CLOSED>['payload'];
+        const reason = typeof p?.reason === 'string' ? p.reason.trim() : '';
+        this.state = {
+          ...this.state,
+          room: null,
+          ...(reason
+            ? {
+                lastError: {
+                  code: 'ROOM_KICKED',
+                  message: reason,
+                  atMs: Date.now(),
+                },
+              }
+            : {}),
+        };
         this.emit();
         return;
       }

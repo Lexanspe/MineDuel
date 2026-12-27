@@ -221,6 +221,57 @@ describe('WebSocket lifecycle & reconnect protection', () => {
     expect(tabB.getSnapshot().lastError?.code).toBe('SESSION_REPLACED');
   });
 
+  it('dequeues a user on server and displaced client when their WebSocket session is replaced', async () => {
+    server = await createGameServer({ port: 0, storage: new InMemoryStorage() });
+
+    const sharedStorage = createMemoryStorage();
+    const tabA = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: sharedStorage,
+    });
+    const tabB = new GameClient({
+      apiBaseUrl: server.url,
+      wsBaseUrl: server.wsUrl,
+      socketFactory: createNodeSocket,
+      storage: sharedStorage,
+    });
+    activeClients.push(tabA, tabB);
+
+    const user = await tabA.loginAsGuest('QueuedDualTab');
+    await waitForStatus(tabA, 'CONNECTED');
+
+    tabA.joinQueue('no_guess', false);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for queue join')), 3000);
+      const unsub = tabA.subscribe((snap) => {
+        if (snap.queueMode === 'no_guess') {
+          clearTimeout(timer);
+          unsub();
+          resolve();
+        }
+      });
+    });
+    expect(server.managers.queueManager.getQueueState(user.userId)).toEqual({
+      mode: 'no_guess',
+      isRanked: false,
+    });
+
+    // Second tab takes over the same session -> server dequeues immediately and tabA clears queue UI state.
+    await tabB.restoreSession();
+    await waitForStatus(tabB, 'CONNECTED');
+    await waitForStatus(tabA, 'DISCONNECTED');
+
+    expect(server.managers.queueManager.getQueueState(user.userId)).toBeNull();
+    expect(tabB.getSnapshot().queueMode).toBeNull();
+    expect(tabA.getSnapshot().queueMode).toBeNull();
+    expect(tabA.getSnapshot().queueJoinedAtMs).toBeNull();
+    expect(tabA.getSnapshot().queueSize).toBe(0);
+    expect(tabA.getSnapshot().queueEstimatedWaitMs).toBeNull();
+    expect(tabA.getSnapshot().lastError?.code).toBe('SESSION_REPLACED');
+  });
+
   it('grows reconnect backoff exponentially on rapid open/close and resets only after staying stable', async () => {
     vi.useFakeTimers();
     const created: MockSocketEntry[] = [];

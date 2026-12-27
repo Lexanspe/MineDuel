@@ -282,6 +282,16 @@ export function tracePaddedUnrevealedLoops(
   );
 }
 
+export function isRevealedNumberCell(
+  data: Pick<BoardRenderData, 'width' | 'height' | 'cells' | 'values'> | null,
+  pt: Point | null,
+): boolean {
+  if (!data || !pt) return false;
+  if (pt.x < 0 || pt.y < 0 || pt.x >= data.width || pt.y >= data.height) return false;
+  const idx = pt.y * data.width + pt.x;
+  return data.cells[idx] === 'revealed' && (data.values[idx] ?? 0) > 0;
+}
+
 export interface BoardRenderData {
   boardKey?: string;
   width: number;
@@ -350,6 +360,7 @@ export class BoardRenderer {
   private touchPressStartX = 0;
   private touchPressStartY = 0;
   private chordPreviewCenter: Point | null = null;
+  private chordPressActive = false;
   private leftDown = false;
   private rightDown = false;
   private chordExecutedInPress = false;
@@ -1110,6 +1121,7 @@ export class BoardRenderer {
     this.touchHoverSuppressed = false;
     this.activeTouchId = null;
     this.chordPreviewCenter = null;
+    this.chordPressActive = false;
     this.leftDown = false;
     this.rightDown = false;
     this.chordExecutedInPress = false;
@@ -1144,7 +1156,8 @@ export class BoardRenderer {
       this.rightDown = true;
       this.downCell = pt;
       if (this.leftDown) {
-        this.chordPreviewCenter = pt;
+        this.chordPressActive = true;
+        this.chordPreviewCenter = isRevealedNumberCell(this.lastData, pt) ? pt : null;
         this.chordExecutedInPress = true;
         this.rerenderLast();
         return;
@@ -1158,13 +1171,15 @@ export class BoardRenderer {
     }
 
     if (this.leftDown && this.rightDown) {
-      this.chordPreviewCenter = pt;
+      this.chordPressActive = true;
+      this.chordPreviewCenter = isRevealedNumberCell(this.lastData, pt) ? pt : null;
       this.chordExecutedInPress = true;
       this.rerenderLast();
       return;
     }
 
-    if (this.leftDown && leftChord && cell === 'revealed' && val > 0) {
+    if (this.leftDown && leftChord && isRevealedNumberCell(this.lastData, pt)) {
+      this.chordPressActive = true;
       this.chordPreviewCenter = pt;
       this.rerenderLast();
     }
@@ -1182,12 +1197,19 @@ export class BoardRenderer {
     }
     const pt = this.pointFromEvent(ev);
     const prevHover = this.hoverCell;
-    this.hoverCell = pt;
-    if (this.chordPreviewCenter) {
-      this.chordPreviewCenter = pt;
+    const prevChord = this.chordPreviewCenter;
+    if (this.chordPressActive) {
+      this.hoverCell = null;
+      this.chordPreviewCenter = isRevealedNumberCell(this.lastData, pt) ? pt : null;
+    } else {
+      this.chordPreviewCenter = null;
+      this.hoverCell = pt;
     }
     if (
-      prevHover?.x !== pt?.x || prevHover?.y !== pt?.y || this.chordPreviewCenter !== null
+      prevHover?.x !== this.hoverCell?.x ||
+      prevHover?.y !== this.hoverCell?.y ||
+      prevChord?.x !== this.chordPreviewCenter?.x ||
+      prevChord?.y !== this.chordPreviewCenter?.y
     ) {
       this.rerenderLast();
     }
@@ -1196,6 +1218,7 @@ export class BoardRenderer {
   private onMouseLeave = (): void => {
     if (this.activeTouchId !== null || performance.now() - this.lastTouchAtMs < 600) return;
     this.hoverCell = null;
+    this.chordPreviewCenter = null;
     this.rerenderLast();
   };
 
@@ -1217,6 +1240,7 @@ export class BoardRenderer {
       this.leftDown = false;
       const wasChord = this.chordExecutedInPress;
       this.chordPreviewCenter = null;
+      if (!this.rightDown) this.chordPressActive = false;
       if (pt && this.pointFromEvent(ev)) {
         if (wasChord) {
           this.callbacks.onChord?.(pt.x, pt.y);
@@ -1240,7 +1264,10 @@ export class BoardRenderer {
         this.callbacks.onChord?.(pt.x, pt.y);
       }
       this.chordPreviewCenter = null;
-      if (!this.leftDown) this.chordExecutedInPress = false;
+      if (!this.leftDown) {
+        this.chordPressActive = false;
+        this.chordExecutedInPress = false;
+      }
       this.rerenderLast();
     }
   };
@@ -1401,6 +1428,14 @@ export class BoardRenderer {
         const dy = tracked.clientY - this.touchPressStartY;
         movedPastHoverThreshold =
           dx * dx + dy * dy >= TOUCH_HOVER_MOVE_THRESHOLD_PX * TOUCH_HOVER_MOVE_THRESHOLD_PX;
+        if (
+          !movedPastHoverThreshold &&
+          this.chordPreviewCenter !== null &&
+          !isRevealedNumberCell(this.lastData, this.pointFromClient(tracked.clientX, tracked.clientY))
+        ) {
+          this.chordPreviewCenter = null;
+          this.rerenderLast();
+        }
       }
     }
 
@@ -1627,7 +1662,9 @@ export class BoardRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const cp = enabled ? this.chordPreviewCenter : null;
+    const cp = enabled && isRevealedNumberCell(renderData, this.chordPreviewCenter)
+      ? this.chordPreviewCenter
+      : null;
     const activeHover = enabled ? (this.hoverCell ?? this.touchHoverCell) : null;
 
     if (isClean) {
@@ -1718,29 +1755,6 @@ export class BoardRenderer {
           ctx.lineWidth = 1.5;
           ctx.strokeRect(px + 1.5, py + 1.5, s - 3, s - 3);
 
-          const drawDetonatedMarker = (ox: number, oy: number) => {
-            const cx = ox + s / 2;
-            const cy = oy + s / 2;
-            ctx.strokeStyle = '#fca5a5';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(cx, cy, Math.max(4, s * 0.39), 0, Math.PI * 2);
-            ctx.stroke();
-            const tick = Math.min(3, Math.max(2, s * 0.11));
-            ctx.strokeStyle = '#f87171';
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            ctx.moveTo(ox + 2.5, oy + 2.5);
-            ctx.lineTo(ox + 2.5 + tick, oy + 2.5 + tick);
-            ctx.moveTo(ox + s - 2.5, oy + 2.5);
-            ctx.lineTo(ox + s - 2.5 - tick, oy + 2.5 + tick);
-            ctx.moveTo(ox + 2.5, oy + s - 2.5);
-            ctx.lineTo(ox + 2.5 + tick, oy + s - 2.5 - tick);
-            ctx.moveTo(ox + s - 2.5, oy + s - 2.5);
-            ctx.lineTo(ox + s - 2.5 - tick, oy + s - 2.5 - tick);
-            ctx.stroke();
-          };
-
           if (cellAnim && cellAnim.type === 'mine_hit') {
             ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
             ctx.fillRect(px + 1, py + 1, s - 2, s - 2);
@@ -1749,11 +1763,9 @@ export class BoardRenderer {
             ctx.save();
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(scale, scale);
-            drawDetonatedMarker(-s / 2, -s / 2);
             this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
             ctx.restore();
           } else {
-            drawDetonatedMarker(px, py);
             this.drawMine(ctx, px, py, s, '#fca5a5');
           }
         } else {
@@ -2315,16 +2327,6 @@ export class BoardRenderer {
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        const drawDetonatedMarker = (ox: number, oy: number) => {
-          const cx = ox + s / 2;
-          const cy = oy + s / 2;
-          ctx.strokeStyle = '#fca5a5';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(4, s * 0.39), 0, Math.PI * 2);
-          ctx.stroke();
-        };
-
         if (cellAnim && cellAnim.type === 'mine_hit') {
           ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
           this.drawRoundedRectPath(ctx, px + 2, py + 2, s - 4, s - 4, Math.max(2, radius - 1));
@@ -2334,11 +2336,9 @@ export class BoardRenderer {
           ctx.save();
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(scale, scale);
-          drawDetonatedMarker(-s / 2, -s / 2);
           this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
           ctx.restore();
         } else {
-          drawDetonatedMarker(px, py);
           this.drawMine(ctx, px, py, s, '#fca5a5');
         }
       }

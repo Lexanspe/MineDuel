@@ -4,6 +4,12 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **Session replace auto-dequeue** — Automatically dequeued replaced WebSocket sessions (`4001`) on the server and cleared displaced client queue state so ghost queue entries cannot match.
+- [x] **Custom lobby reconnect unready** — Reset non-host guest ready status to `Not Ready` on disconnect, reconnect, and rejoin inside Custom Room lobbies.
+- [x] **Custom room host Kick button** — Added `room.kick` protocol/server validation and a host-only `Kick` button returning removed guests to the lobby with a clear notification.
+- [x] **Hover/drag highlight strict number guard** — Added `isRevealedNumberCell()` and `chordPressActive` tracking so chord/hover highlights clear immediately when dragging off revealed number cells onto empty, hidden, flagged, or invalid areas.
+- [x] **Removed white ring on revealed mines** — Removed `drawDetonatedMarker` rings around `mine_hit` icons in both Classic and Clean themes while keeping the mine icon and outer red border intact.
+
 - [x] **Custom board limit tooltips centered** — Centered each wheel boundary tooltip directly beneath its own `WIDTH`, `HEIGHT`, or `MINES` input inside the reserved bottom lane across Custom Room and Solo setup.
 - [x] **Feedback action breadcrumbs** — Added a privacy-safe 40-event client ring buffer (views, modals, key actions, errors, network status) persisted and summarized with feedback submissions.
 - [x] **Threshold-gated matchmaking ETA** — Tracked rolling per-pool wait-time medians on the server and surfaced `Est. wait` in the queue dock only when recent-match and active-player thresholds are met.

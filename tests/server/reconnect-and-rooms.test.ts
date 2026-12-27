@@ -484,4 +484,112 @@ describe('Disconnect/Reconnect, dual Elo pools, and custom Bo3 rooms', () => {
       await guest.close();
     }
   });
+
+  it('resets guest ready status on disconnect/reconnect and lets the host kick a guest', async () => {
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+    });
+    const host = await createTestClient(server.url, server.wsUrl, 'KickHost');
+    const guest = await createTestClient(server.url, server.wsUrl, 'KickGuest');
+    try {
+      host.send(C2S_EVENTS.ROOM_CREATE, { mode: 'no_guess', bestOf: 1 });
+      const created = await host.waitFor<{ room: { roomCode: string } }>(S2C_EVENTS.ROOM_STATE);
+      const roomCode = created.room.roomCode;
+
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode });
+      await host.waitFor<{ room: { members: Array<{ userId: string }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 2,
+      );
+
+      // Guest readies up.
+      let hIdx = host.messages.length;
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await host.waitFor<{ room: { members: Array<{ userId: string; ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.find((m) => m.userId === guest.user.userId)?.ready === true,
+        4000,
+        hIdx,
+      );
+
+      // Simulate guest disconnect -> ready resets to false immediately.
+      hIdx = host.messages.length;
+      server.managers.roomManager.setConnected(guest.user.userId, false);
+      const afterDisconnect = await host.waitFor<{
+        room: { members: Array<{ userId: string; connected: boolean; ready: boolean }> };
+      }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.find((m) => m.userId === guest.user.userId)?.connected === false,
+        4000,
+        hIdx,
+      );
+      expect(afterDisconnect.room.members.find((m) => m.userId === guest.user.userId)?.ready).toBe(false);
+
+      // Reconnecting via setConnected / room.join must keep guest unready (never auto-ready).
+      hIdx = host.messages.length;
+      server.managers.roomManager.setConnected(guest.user.userId, true);
+      const afterReconnect = await host.waitFor<{
+        room: { members: Array<{ userId: string; connected: boolean; ready: boolean }> };
+      }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.find((m) => m.userId === guest.user.userId)?.connected === true,
+        4000,
+        hIdx,
+      );
+      expect(afterReconnect.room.members.find((m) => m.userId === guest.user.userId)?.ready).toBe(false);
+
+      // Re-ready and test re-join path directly resets ready to false too.
+      guest.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      hIdx = host.messages.length;
+      await host.waitFor<{ room: { members: Array<{ userId: string; ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.find((m) => m.userId === guest.user.userId)?.ready === true,
+        4000,
+        hIdx,
+      );
+      hIdx = host.messages.length;
+      guest.send(C2S_EVENTS.ROOM_JOIN, { roomCode });
+      const afterRejoin = await host.waitFor<{
+        room: { members: Array<{ userId: string; ready: boolean }> };
+      }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.find((m) => m.userId === guest.user.userId)?.ready === false,
+        4000,
+        hIdx,
+      );
+      expect(afterRejoin.room.members.find((m) => m.userId === guest.user.userId)?.ready).toBe(false);
+
+      // Guest attempting to kick host is rejected with NOT_ROOM_HOST.
+      const gErrIdx = guest.messages.length;
+      guest.send(C2S_EVENTS.ROOM_KICK, { targetUserId: host.user.userId });
+      const kickErr = await guest.waitFor<{ code: string }>(
+        S2C_EVENTS.ERROR,
+        (x) => x.code === 'NOT_ROOM_HOST',
+        4000,
+        gErrIdx,
+      );
+      expect(kickErr.code).toBe('NOT_ROOM_HOST');
+
+      // Host kicking guest removes guest, sends ROOM_CLOSED reason, and frees host slot.
+      hIdx = host.messages.length;
+      host.send(C2S_EVENTS.ROOM_KICK, { targetUserId: guest.user.userId });
+      const closed = await guest.waitFor<{ roomCode: string; reason: string }>(S2C_EVENTS.ROOM_CLOSED);
+      expect(closed.roomCode).toBe(roomCode);
+      expect(closed.reason).toBe('You were removed from the room by the host.');
+
+      const afterKick = await host.waitFor<{ room: { members: Array<{ userId: string }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.length === 1,
+        4000,
+        hIdx,
+      );
+      expect(afterKick.room.members[0]?.userId).toBe(host.user.userId);
+      expect(server.managers.roomManager.getRoomCodeForUser(guest.user.userId)).toBeNull();
+    } finally {
+      await host.close();
+      await guest.close();
+    }
+  });
 });

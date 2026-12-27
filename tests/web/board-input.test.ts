@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { BoardAnimationController } from '../../apps/web/src/canvas/boardAnimations';
 import {
+  BoardRenderer,
+  isRevealedNumberCell,
+} from '../../apps/web/src/canvas/boardRenderer';
+import {
   BOARD_MAX_ZOOM,
   BOARD_MIN_ZOOM,
   clampZoom,
@@ -97,5 +101,91 @@ describe('boardInput Reveal/Flag swap and touch helpers', () => {
     anim.setEnabled(false);
     expect(anim.getLongPressCue(2010)).toBeNull();
     expect(anim.hasActive(2010)).toBe(false);
+  });
+
+  it('restricts chord preview strictly to revealed number cells and omits outer ring arc on mine_hit', () => {
+    const data = {
+      width: 3,
+      height: 1,
+      cells: ['revealed', 'revealed', 'hidden'] as const,
+      values: new Int8Array([2, 0, -1]),
+    };
+    expect(isRevealedNumberCell(data, { x: 0, y: 0 })).toBe(true);
+    expect(isRevealedNumberCell(data, { x: 1, y: 0 })).toBe(false); // zero/blank
+    expect(isRevealedNumberCell(data, { x: 2, y: 0 })).toBe(false); // unrevealed
+    expect(isRevealedNumberCell(data, { x: -1, y: 0 })).toBe(false); // outside board
+    expect(isRevealedNumberCell(data, { x: 3, y: 0 })).toBe(false); // outside board
+    expect(isRevealedNumberCell(data, null)).toBe(false);
+
+    // Classic & Clean mine_hit render exactly 1 arc (the inner mine body disc) with zero extra outer ring.
+    for (const uiTheme of ['classic', 'clean'] as const) {
+      const arcRadii: number[] = [];
+      const noop = () => {};
+      const fakeCtx = {
+        save: noop,
+        restore: noop,
+        scale: noop,
+        translate: noop,
+        setTransform: noop,
+        clearRect: noop,
+        fillRect: noop,
+        strokeRect: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        arcTo: noop,
+        arc: (_x: number, _y: number, r: number) => arcRadii.push(r),
+        fill: noop,
+        stroke: noop,
+        clip: noop,
+        fillText: noop,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        globalAlpha: 1,
+        font: '',
+        textAlign: 'center',
+        textBaseline: 'middle',
+      };
+      const fakeViewport = {
+        style: {} as Record<string, string>,
+        clientWidth: 200,
+        clientHeight: 200,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }),
+        addEventListener: noop,
+        removeEventListener: noop,
+        classList: { add: noop, remove: noop, toggle: () => false },
+      };
+      const fakeCanvas = {
+        width: 0,
+        height: 0,
+        style: {} as Record<string, string>,
+        parentElement: fakeViewport,
+        getContext: () => fakeCtx,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }),
+        addEventListener: noop,
+        removeEventListener: noop,
+        classList: { add: noop, remove: noop, toggle: () => false },
+      } as unknown as HTMLCanvasElement;
+
+      const renderer = new BoardRenderer(fakeCanvas, {
+        interactive: false,
+        callbacks: { getUiTheme: () => uiTheme, isAnimationsEnabled: () => false },
+      });
+      renderer.render({
+        boardKey: `mine_ring_${uiTheme}`,
+        width: 1,
+        height: 1,
+        cells: ['mine_hit'],
+        values: new Int8Array([-1]),
+      });
+      // Exactly 1 arc (the mine disc itself), no outer 0.39*s ring stroke.
+      expect(arcRadii).toHaveLength(1);
+      renderer.destroy();
+    }
   });
 });

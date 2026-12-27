@@ -172,6 +172,9 @@ export class RoomManager {
     const existing = room.members.find((m) => m.userId === user.userId);
     if (existing) {
       existing.connected = true;
+      if (room.status === 'LOBBY' && !existing.isHost) {
+        existing.ready = false;
+      }
       this.broadcastRoom(room);
       return { ok: true, room: this.toSnapshot(room) };
     }
@@ -285,6 +288,39 @@ export class RoomManager {
     this.broadcastRoom(room);
   }
 
+  kickMember(
+    hostUserId: string,
+    targetUserId: string,
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    const roomCode = this.userToRoom.get(hostUserId);
+    if (!roomCode) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Not in a room' };
+    const room = this.rooms.get(roomCode);
+    if (!room) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    const host = room.members.find((m) => m.userId === hostUserId);
+    if (!host?.isHost) {
+      return { ok: false, code: ERROR_CODES.NOT_ROOM_HOST, message: 'Only the host can kick players' };
+    }
+    if (room.status !== 'LOBBY') {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Cannot kick players during a match' };
+    }
+    if (targetUserId === hostUserId) {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Host cannot kick themselves' };
+    }
+    const target = room.members.find((m) => m.userId === targetUserId);
+    if (!target) {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Player is not in this room' };
+    }
+
+    room.members = room.members.filter((m) => m.userId !== targetUserId);
+    this.userToRoom.delete(targetUserId);
+    this.sendToUser(targetUserId, S2C_EVENTS.ROOM_CLOSED, {
+      roomCode: room.roomCode,
+      reason: 'You were removed from the room by the host.',
+    });
+    this.broadcastRoom(room);
+    return { ok: true };
+  }
+
   async startMatch(userId: string): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
     const roomCode = this.userToRoom.get(userId);
     if (!roomCode) return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Not in a room' };
@@ -349,6 +385,9 @@ export class RoomManager {
     const m = room.members.find((x) => x.userId === userId);
     if (!m) return;
     m.connected = connected;
+    if (room.status === 'LOBBY' && !m.isHost) {
+      m.ready = false;
+    }
     this.broadcastRoom(room);
   }
 
