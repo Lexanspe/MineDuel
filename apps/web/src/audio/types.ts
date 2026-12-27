@@ -50,7 +50,7 @@ export interface SoundToneVoice {
 
 export interface SoundNoiseVoice {
   readonly type: 'noise';
-  readonly filterType: 'bandpass' | 'lowpass';
+  readonly filterType: 'bandpass' | 'lowpass' | 'highpass';
   readonly freqHz: number;
   readonly endFreqHz?: number;
   readonly q?: number;

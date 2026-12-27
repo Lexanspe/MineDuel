@@ -374,6 +374,8 @@ describe('Debug Scenario Sandbox', () => {
     const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
     expect(css).toMatch(/\.debug-pov-panel\s*\{[^}]*position:\s*relative;[^}]*overflow:\s*hidden;/);
     expect(css).toMatch(/\.debug-pov-vignette\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*pointer-events:\s*none;/);
+    expect(css).toMatch(/\.debug-pov-vignette\.is-sudden-death::after\s*\{[^}]*linear\s+infinite/);
     expect(css).toMatch(/\.debug-pov-header::after\s*\{/);
+    expect(css).toMatch(/\.debug-pov-header\.is-sudden-death::after\s*\{[^}]*linear\s+infinite/);
   });
 });

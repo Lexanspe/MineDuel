@@ -4522,7 +4522,7 @@ select {
   background: #dc2626;
   box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
     rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
-  animation: match-alarm-line-sd var(--sd-period, 732ms) ease-in-out infinite;
+  animation: match-alarm-line-sd var(--sd-period, 952ms) linear infinite;
 }
 
 .match-danger-vignette {
@@ -4556,63 +4556,36 @@ select {
 
 .match-danger-vignette.is-sudden-death::after {
   opacity: 1;
-  animation: match-vignette-sudden-death var(--sd-period, 732ms) ease-in-out infinite;
+  animation: match-vignette-sudden-death var(--sd-period, 952ms) linear infinite;
 }
 
 @keyframes match-vignette-sudden-death {
   0%,
   100% {
-    opacity: 0.58;
+    opacity: 0.42;
   }
-  16% {
+  50% {
     opacity: 1;
-  }
-  30% {
-    opacity: 0.72;
-  }
-  44% {
-    opacity: 0.94;
-  }
-  68% {
-    opacity: 0.58;
   }
 }
 
 @keyframes match-pill-sudden-death {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.08);
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.06);
   }
-  16% {
+  50% {
     box-shadow: 0 0 0 2px rgba(220, 38, 38, var(--sd-pill-ring, 0.28));
-  }
-  32% {
-    box-shadow: 0 0 0 1px rgba(220, 38, 38, calc(var(--sd-pill-ring, 0.28) * 0.5));
-  }
-  46% {
-    box-shadow: 0 0 0 2px rgba(220, 38, 38, calc(var(--sd-pill-ring, 0.28) * 0.85));
-  }
-  70% {
-    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.08);
   }
 }
 
 @keyframes match-alarm-line-sd {
   0%,
   100% {
-    opacity: 0.5;
+    opacity: 0.42;
   }
-  16% {
+  50% {
     opacity: 1;
-  }
-  30% {
-    opacity: 0.62;
-  }
-  44% {
-    opacity: 0.98;
-  }
-  68% {
-    opacity: 0.5;
   }
 }
 
@@ -4803,7 +4776,7 @@ select {
 }
 
 .clean-progress-pill.is-sudden-death {
-  animation: match-pill-sudden-death var(--sd-period, 732ms) ease-in-out infinite;
+  animation: match-pill-sudden-death var(--sd-period, 952ms) linear infinite;
 }
 
 .clean-progress-pill.is-sudden-death:not(.is-leader) {
@@ -8445,7 +8418,7 @@ body.replay-inspect-open {
 
 .debug-pov-vignette.is-sudden-death::after {
   opacity: 1;
-  animation: match-vignette-sudden-death var(--sd-period, 732ms) ease-in-out infinite;
+  animation: match-vignette-sudden-death var(--sd-period, 952ms) linear infinite;
 }
 
 .debug-pov-header {
@@ -8478,7 +8451,7 @@ body.replay-inspect-open {
   background: #dc2626;
   box-shadow: 0 1px calc(4px + var(--sd-intensity, 0.5) * 6px)
     rgba(220, 38, 38, calc(0.25 + var(--sd-intensity, 0.5) * 0.35));
-  animation: match-alarm-line-sd var(--sd-period, 732ms) ease-in-out infinite;
+  animation: match-alarm-line-sd var(--sd-period, 952ms) linear infinite;
 }
 
 .debug-pov-toprow {

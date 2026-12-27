@@ -29,6 +29,7 @@ function createMockAudioContext() {
   const startedOscFreqs: number[] = [];
   const startedOscGains: number[] = [];
   const filterFreqs: number[] = [];
+  const filterTypes: BiquadFilterType[] = [];
 
   const noopParam = () => ({
     value: 0,
@@ -38,6 +39,7 @@ function createMockAudioContext() {
   });
 
   const gainNodes: Array<{ gain: { value: number; setValueAtTime: (v: number) => void } }> = [];
+  const convolvers: Array<{ buffer: AudioBuffer | null }> = [];
   const compressors: Array<{
     threshold: { value: number };
     knee: { value: number };
@@ -67,13 +69,29 @@ function createMockAudioContext() {
         linearRampToValueAtTime: () => {},
         exponentialRampToValueAtTime: () => {},
       };
-      return {
+      const node = {
         type: 'lowpass' as BiquadFilterType,
         frequency: freqParam,
         Q: noopParam(),
         connect: () => {},
         disconnect: () => {},
       };
+      return new Proxy(node, {
+        set(target, prop, value) {
+          if (prop === 'type') filterTypes.push(value as BiquadFilterType);
+          (target as Record<PropertyKey, unknown>)[prop] = value;
+          return true;
+        },
+      });
+    },
+    createConvolver: () => {
+      const node = {
+        buffer: null as AudioBuffer | null,
+        connect: () => {},
+        disconnect: () => {},
+      };
+      convolvers.push(node);
+      return node;
     },
     createDynamicsCompressor: () => {
       const node = {
@@ -158,7 +176,9 @@ function createMockAudioContext() {
     startedOscFreqs,
     startedOscGains,
     filterFreqs,
+    filterTypes,
     gainNodes,
+    convolvers,
     compressors,
   };
 }
@@ -348,18 +368,21 @@ describe('SoloGameSession sound event classification', () => {
     expect(hitNg.fatalMineHit).toBe(true);
   });
 
-  it('plays Kahoot-inspired warn50 pluck, heavier warn70 double pluck, and rising suddenDeathEntry across presets', () => {
+  it('plays layered marimba warn50, warn70, and rising suddenDeathEntry via shared glue + tight room bus', () => {
     const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
     for (const id of presetIds) {
       const preset = SOUND_PRESETS[id];
-      expect(preset.events.warn50.voices.length).toBe(2);
-      expect(preset.events.warn70.voices.length).toBeGreaterThanOrEqual(3);
+      expect(preset.events.warn50.voices.length).toBe(4);
+      expect(preset.events.warn70.voices.length).toBe(9);
+      expect(preset.events.suddenDeathEntry.voices.length).toBe(9);
       for (const key of ['warn50', 'warn70', 'suddenDeathEntry'] as const) {
         const recipe = preset.events[key];
+        expect(recipe.voices.some((v) => v.type === 'noise')).toBe(true);
         for (const v of recipe.voices) {
-          expect(v.type).toBe('tone');
           if (v.type === 'tone') {
-            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2100);
+            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(2600);
+          } else {
+            expect(v.freqHz).toBeLessThanOrEqual(2600);
           }
         }
       }
@@ -372,9 +395,9 @@ describe('SoloGameSession sound event classification', () => {
       );
       expect(min70Hz).toBeLessThan(min50Hz * 0.5);
 
-      // suddenDeathEntry rises cleanly (C5 -> E5 -> G5).
+      // suddenDeathEntry rising triangle marimba triad (C5 -> E5 -> G5).
       const entryPlucks = preset.events.suddenDeathEntry.voices
-        .filter((v) => v.type === 'tone' && (v.startHz ?? 0) >= 400)
+        .filter((v) => v.type === 'tone' && v.waveform === 'triangle' && v.startHz >= 400)
         .map((v) => (v.type === 'tone' ? v.startHz : 0));
       expect(entryPlucks.length).toBe(3);
       expect(entryPlucks[0]!).toBeLessThan(entryPlucks[1]!);
@@ -386,11 +409,26 @@ describe('SoloGameSession sound event classification', () => {
         volume: 0.6,
         contextFactory: () => mock.ctx,
       });
+      expect(engine.unlock()).toBe(true);
+      expect(mock.compressors).toHaveLength(1);
+      expect(mock.convolvers).toHaveLength(0);
+
       expect(engine.play('warn50', { force: true })).toBe(true);
+      // Shared alert bus initializes lazily with glue compressor + tight ~13% room convolver.
+      expect(mock.compressors).toHaveLength(2);
+      expect(mock.convolvers).toHaveLength(1);
+      expect(mock.convolvers[0]!.buffer).not.toBeNull();
+      const wetGain = mock.gainNodes[3]!.gain.value;
+      expect(wetGain).toBeGreaterThanOrEqual(0.1);
+      expect(wetGain).toBeLessThanOrEqual(0.15);
+
       expect(engine.play('warn70', { force: true })).toBe(true);
       expect(engine.play('suddenDeathEntry', { force: true })).toBe(true);
-      expect(mock.oscCount).toBe(10);
-      expect(mock.noiseCount).toBe(0);
+      // Bus is reused across alert events (never recreated per hit).
+      expect(mock.compressors).toHaveLength(2);
+      expect(mock.convolvers).toHaveLength(1);
+      expect(mock.oscCount).toBe(17);
+      expect(mock.noiseCount).toBe(5);
     }
 
     const mutedMock = createMockAudioContext();
@@ -413,7 +451,7 @@ describe('SoloGameSession sound event classification', () => {
     expect(zeroVol.play('warn70', { force: true })).toBe(false);
   });
 
-  it('provides balanced Kahoot groove voices, pitch/filter modulation, and phase-continuous 8-step SuddenDeathGrooveController', () => {
+  it('provides layered groove voices, velocity/micro-variation, and phase-continuous 8-step SuddenDeathGrooveController', () => {
     const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
     for (const id of presetIds) {
       const preset = SOUND_PRESETS[id];
@@ -422,7 +460,8 @@ describe('SoloGameSession sound event classification', () => {
 
       for (const key of ['suddenDeathBass', 'suddenDeathTick', 'suddenDeathAccent'] as const) {
         const recipe = preset.events[key];
-        expect(recipe.voices.length).toBeGreaterThanOrEqual(2);
+        expect(recipe.voices.length).toBeGreaterThanOrEqual(3);
+        expect(recipe.voices.some((v) => v.type === 'noise')).toBe(true);
         for (const v of recipe.voices) {
           expect(v.gain).toBeLessThan(revealGain * 0.5);
           if (v.type === 'tone') {
@@ -433,8 +472,14 @@ describe('SoloGameSession sound event classification', () => {
         }
       }
 
+      // Woodblock/tick pairs high-Q resonant tone with high-passed noise snap.
+      const tickTone = preset.events.suddenDeathTick.voices.find((v) => v.type === 'tone');
+      const tickNoise = preset.events.suddenDeathTick.voices.find((v) => v.type === 'noise');
+      expect(tickTone && tickTone.type === 'tone' && (tickTone.q ?? 0)).toBeGreaterThanOrEqual(2.5);
+      expect(tickNoise && tickNoise.type === 'noise' && tickNoise.filterType).toBe('highpass');
+
       const finish = preset.events.suddenDeathFinish;
-      expect(finish.voices).toHaveLength(2);
+      expect(finish.voices).toHaveLength(3);
       for (const v of finish.voices) {
         expect(v.type).toBe('tone');
         expect(v.gain).toBeLessThan(revealGain * 0.6);
@@ -464,9 +509,43 @@ describe('SoloGameSession sound event classification', () => {
         tickGainScale: 0.8,
         highTensionTick: false,
       });
-      expect(grooveMock.oscCount).toBeGreaterThanOrEqual(4);
-      expect(grooveMock.noiseCount).toBe(1);
+      expect(grooveMock.oscCount).toBe(6);
+      expect(grooveMock.noiseCount).toBe(3);
+      expect(grooveMock.filterTypes).toContain('highpass');
     }
+
+    // Beat 1 accent is stronger than off-beats, and rng introduces gentle micro-variation.
+    expect(SUDDEN_DEATH_GROOVE_STEPS[0]!.bass!.gain).toBeGreaterThan(
+      SUDDEN_DEATH_GROOVE_STEPS[2]!.bass!.gain,
+    );
+    expect(SUDDEN_DEATH_GROOVE_STEPS[0]!.accent!.gain).toBeGreaterThan(
+      SUDDEN_DEATH_GROOVE_STEPS[3]!.accent!.gain,
+    );
+    const stepCallsLow: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
+    const stepCallsHigh: Array<{ event: string; opts?: { gainScale?: number; pitchScale?: number } }> = [];
+    const mockSoundLow = {
+      play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
+        stepCallsLow.push({ event, opts });
+        return true;
+      },
+    } as unknown as SoundEngine;
+    const mockSoundHigh = {
+      play: (event: string, opts?: { gainScale?: number; pitchScale?: number }) => {
+        stepCallsHigh.push({ event, opts });
+        return true;
+      },
+    } as unknown as SoundEngine;
+    const baseParams: SuddenDeathGrooveParams = {
+      stepMs: 220,
+      gainScale: 0.9,
+      filterScale: 1.0,
+      tickGainScale: 0.8,
+      highTensionTick: false,
+    };
+    playSuddenDeathGrooveStep(mockSoundLow, 1, baseParams, () => 0.05);
+    playSuddenDeathGrooveStep(mockSoundHigh, 1, baseParams, () => 0.95);
+    expect(stepCallsHigh[0]!.opts!.gainScale!).toBeGreaterThan(stepCallsLow[0]!.opts!.gainScale!);
+    expect(stepCallsHigh[0]!.opts!.pitchScale!).toBeGreaterThan(stepCallsLow[0]!.opts!.pitchScale!);
 
     // 8-step scheduler updates params mid-cycle without resetting timer, stops silently or with finish chime.
     const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];

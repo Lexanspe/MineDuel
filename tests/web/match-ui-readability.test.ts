@@ -797,9 +797,12 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).toMatch(/\.match-danger-vignette\s*\{[^}]*pointer-events:\s*none;[^}]*transition:\s*opacity\s+500ms\s+ease;/);
     expect(css).toMatch(/\.clean-play-header\.is-match-header::after\s*\{/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.match-danger-vignette\.is-sudden-death::after/);
-    expect(css).toMatch(/\.match-danger-vignette\.is-sudden-death::after\s*\{[^}]*var\(--sd-period/);
-    expect(css).toMatch(/\.clean-play-header\.is-match-header\.is-sudden-death::after\s*\{[^}]*var\(--sd-line-height/);
-    expect(css).toMatch(/\.clean-progress-pill\.is-sudden-death\s*\{[^}]*var\(--sd-period/);
+    expect(css).toMatch(/\.match-danger-vignette\.is-sudden-death::after\s*\{[^}]*var\(--sd-period[^}]*linear\s+infinite/);
+    expect(css).toMatch(/\.clean-play-header\.is-match-header\.is-sudden-death::after\s*\{[^}]*var\(--sd-line-height[^}]*linear\s+infinite/);
+    expect(css).toMatch(/\.clean-progress-pill\.is-sudden-death\s*\{[^}]*var\(--sd-period[^}]*linear\s+infinite/);
+    expect(css).toMatch(/@keyframes match-vignette-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
+    expect(css).toMatch(/@keyframes match-alarm-line-sd\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
+    expect(css).toMatch(/@keyframes match-pill-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
     expect(css).toMatch(/\.clean-progress-pill\.pill-warn-50\s*\{/);
     expect(css).toMatch(/\.clean-progress-pill\.pill-warn-70\s*\{/);
   });

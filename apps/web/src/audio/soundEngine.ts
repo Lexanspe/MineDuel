@@ -48,6 +48,34 @@ function createWarmNoiseBuffer(ctx: AudioContext, rng: () => number): AudioBuffe
   return buffer;
 }
 
+function isAlertSoundEvent(event: GameplaySoundEvent): boolean {
+  return (
+    event === 'warn50' ||
+    event === 'warn70' ||
+    event === 'suddenDeathEntry' ||
+    event === 'suddenDeathBass' ||
+    event === 'suddenDeathTick' ||
+    event === 'suddenDeathAccent' ||
+    event === 'suddenDeathFinish'
+  );
+}
+
+function createTightRoomImpulse(ctx: AudioContext, rng: () => number): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * 0.11));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const channel = buffer.getChannelData(0);
+  // Short, exponentially damped, warm 1-pole low-passed wooden room impulse (~110ms).
+  let prev = 0;
+  for (let i = 0; i < length; i++) {
+    const t = i / length;
+    const env = Math.pow(1 - t, 2.8);
+    const white = rng() * 2 - 1;
+    prev = prev * 0.62 + white * 0.38;
+    channel[i] = prev * env;
+  }
+  return buffer;
+}
+
 /**
  * Lightweight, zero-latency Web Audio API synthesizer strictly scoped to
  * in-game Minesweeper events with global low-pass roll-off, soft limiting,
@@ -66,6 +94,10 @@ export class SoundEngine {
   private preGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
+  private alertBusInput: GainNode | null = null;
+  private alertCompressor: DynamicsCompressorNode | null = null;
+  private alertConvolver: ConvolverNode | null = null;
+  private alertReverbGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private readonly lastPlayedAtMs = new Map<GameplaySoundEvent, number>();
 
@@ -149,6 +181,46 @@ export class SoundEngine {
     return ctx;
   }
 
+  private ensureAlertBus(ctx: AudioContext): AudioNode {
+    if (this.alertBusInput) return this.alertBusInput;
+    if (!this.masterFilter) {
+      throw new Error('masterFilter must be initialized before alert bus');
+    }
+
+    const input = ctx.createGain();
+    input.gain.value = 1.0;
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -14;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 3.5;
+    compressor.attack.value = 0.008;
+    compressor.release.value = 0.12;
+
+    input.connect(compressor);
+    compressor.connect(this.masterFilter);
+
+    if (typeof ctx.createConvolver === 'function') {
+      try {
+        const convolver = ctx.createConvolver();
+        convolver.buffer = createTightRoomImpulse(ctx, this.rng);
+        const reverbGain = ctx.createGain();
+        reverbGain.gain.value = 0.13;
+        input.connect(convolver);
+        convolver.connect(reverbGain);
+        reverbGain.connect(compressor);
+        this.alertConvolver = convolver;
+        this.alertReverbGain = reverbGain;
+      } catch {
+        // Fallback cleanly to dry glue compressor if convolver is unavailable.
+      }
+    }
+
+    this.alertBusInput = input;
+    this.alertCompressor = compressor;
+    return input;
+  }
+
   unlock(): boolean {
     const ctx = this.ensureContext();
     if (!ctx) return false;
@@ -218,11 +290,12 @@ export class SoundEngine {
     const gainMul = baseGainMul * extraScale;
 
     const baseTime = ctx.currentTime;
+    const dest = isAlertSoundEvent(event) ? this.ensureAlertBus(ctx) : this.masterFilter;
     for (const voice of recipe.voices) {
       if (voice.type === 'tone') {
         this.scheduleTone(
           ctx,
-          this.masterFilter,
+          dest,
           voice,
           def.masterLowpassHz,
           baseTime,
@@ -233,7 +306,7 @@ export class SoundEngine {
       } else {
         this.scheduleNoise(
           ctx,
-          this.masterFilter,
+          dest,
           voice,
           def.masterLowpassHz,
           baseTime,
