@@ -94,6 +94,7 @@ export const C2S_EVENTS = Object.freeze({
   QUEUE_LEAVE: 'queue.leave',
   ROOM_CREATE: 'room.create',
   ROOM_JOIN: 'room.join',
+  ROOM_RECLAIM: 'room.reclaim',
   ROOM_LEAVE: 'room.leave',
   ROOM_UPDATE_CONFIG: 'room.update_config',
   ROOM_READY: 'room.ready',
@@ -115,6 +116,8 @@ export const S2C_EVENTS = Object.freeze({
   PRESENCE_COUNT: 'presence.count',
   QUEUE_STATUS: 'queue.status',
   ROOM_STATE: 'room.state',
+  ROOM_MEMBERSHIP: 'room.membership',
+  ROOM_REPLACED: 'room.replaced',
   ROOM_CLOSED: 'room.closed',
   MATCH_FOUND: 'match.found',
   MATCH_COUNTDOWN: 'match.countdown',
@@ -191,6 +194,14 @@ export interface MatchPlayerInfo {
   /** Present only in Ranked matches; omitted in Unranked and Custom matches. */
   readonly elo?: number;
   readonly connected: boolean;
+}
+
+export interface ActiveRoomSummary {
+  readonly roomCode: string;
+  readonly role: 'host' | 'guest';
+  readonly memberCount: number;
+  readonly maxMembers: number;
+  readonly status: 'LOBBY' | 'IN_MATCH';
 }
 
 export interface RoomMemberInfo {
@@ -379,6 +390,10 @@ export interface RoomJoinPayload {
   readonly roomCode: string;
 }
 
+export interface RoomReclaimPayload {
+  readonly roomCode?: string;
+}
+
 export interface RoomLeavePayload {}
 
 export interface RoomUpdateConfigPayload {
@@ -440,6 +455,7 @@ export interface C2SPayloadMap {
   [C2S_EVENTS.QUEUE_LEAVE]: QueueLeavePayload;
   [C2S_EVENTS.ROOM_CREATE]: RoomCreatePayload;
   [C2S_EVENTS.ROOM_JOIN]: RoomJoinPayload;
+  [C2S_EVENTS.ROOM_RECLAIM]: RoomReclaimPayload;
   [C2S_EVENTS.ROOM_LEAVE]: RoomLeavePayload;
   [C2S_EVENTS.ROOM_UPDATE_CONFIG]: RoomUpdateConfigPayload;
   [C2S_EVENTS.ROOM_READY]: RoomReadyPayload;
@@ -462,6 +478,7 @@ export interface AuthOkPayload {
   readonly protocolVersion: number;
   readonly serverNowMs: number;
   readonly activeRoomCode: string | null;
+  readonly activeRoom?: ActiveRoomSummary | null;
   readonly activeMatchId: string | null;
   readonly queueMode: GameMode | null;
   readonly queueRanked: boolean | null;
@@ -496,6 +513,15 @@ export interface QueueStatusPayload {
 
 export interface RoomStatePayload {
   readonly room: RoomSnapshot;
+}
+
+export interface RoomMembershipPayload {
+  readonly activeRoom: ActiveRoomSummary | null;
+}
+
+export interface RoomReplacedPayload {
+  readonly roomCode: string;
+  readonly reason: string;
 }
 
 export interface RoomClosedPayload {
@@ -669,6 +695,8 @@ export interface S2CPayloadMap {
   [S2C_EVENTS.PRESENCE_COUNT]: PresenceCountPayload;
   [S2C_EVENTS.QUEUE_STATUS]: QueueStatusPayload;
   [S2C_EVENTS.ROOM_STATE]: RoomStatePayload;
+  [S2C_EVENTS.ROOM_MEMBERSHIP]: RoomMembershipPayload;
+  [S2C_EVENTS.ROOM_REPLACED]: RoomReplacedPayload;
   [S2C_EVENTS.ROOM_CLOSED]: RoomClosedPayload;
   [S2C_EVENTS.MATCH_FOUND]: MatchFoundPayload;
   [S2C_EVENTS.MATCH_COUNTDOWN]: MatchCountdownPayload;

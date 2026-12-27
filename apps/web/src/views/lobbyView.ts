@@ -1,6 +1,7 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import {
   RANKED_BOARD_CONFIG,
+  type ActiveRoomSummary,
   type GameMode,
   type LeaderboardEntry,
   type MatchSummaryRecord,
@@ -63,7 +64,23 @@ export class LobbyViewController {
       lastLobbyMode?: GameMode;
       lastLobbyRanked?: boolean | null;
     }) => void,
+    private readonly onReturnToRoom?: (roomCode: string) => void,
+    private readonly onLeaveActiveRoom?: () => void,
   ) {}
+
+  private resolveActiveRoom(snap: ClientSnapshot): ActiveRoomSummary | null {
+    if (snap.activeRoom) return snap.activeRoom;
+    if (!snap.room) return null;
+    const myId = snap.user?.userId;
+    const me = myId ? snap.room.members.find((m) => m.userId === myId) : undefined;
+    return {
+      roomCode: snap.room.roomCode,
+      role: me?.isHost ? 'host' : 'guest',
+      memberCount: snap.room.members.length,
+      maxMembers: 2,
+      status: snap.room.status,
+    };
+  }
 
   applySyncedSelections(patch: {
     lastLobbyMode?: GameMode;
@@ -127,12 +144,14 @@ export class LobbyViewController {
 
   getRenderKey(snap: ClientSnapshot): string {
     const savedSolo = this.getSavedSoloRun?.() ?? null;
+    const activeRoom = this.resolveActiveRoom(snap);
     return [
       this.activeTab,
       this.selectedMode,
       this.selectedRanked === null ? 'auto' : this.selectedRanked ? '1' : '0',
       this.getSoloBestSummary?.() ?? '',
       savedSolo ? `${savedSolo.runId}:${Math.floor(savedSolo.elapsedMs / 1000)}` : '',
+      activeRoom ? `${activeRoom.roomCode}:${activeRoom.role}:${activeRoom.memberCount}:${activeRoom.status}` : '',
       snap.user?.userId ?? '',
       snap.user?.isGuest ? '1' : '0',
       snap.user?.noGuessElo ?? '',
@@ -332,6 +351,7 @@ export class LobbyViewController {
     const cta = this.getFindMatchButtonState(snap);
     const soloBest = this.getSoloBestSummary?.() ?? null;
     const savedSolo = this.getSavedSoloRun?.() ?? null;
+    const activeRoom = this.resolveActiveRoom(snap);
     const savedSoloClock = savedSolo ? formatSavedRunClock(savedSolo.elapsedMs) : '';
     const savedSoloMeta = savedSolo
       ? `Paused: ${savedSolo.mode === 'no_guess' ? 'No-Guess' : 'Classic'} · ${savedSolo.boardConfig.width}×${savedSolo.boardConfig.height} · ${savedSoloClock}`
@@ -420,15 +440,39 @@ export class LobbyViewController {
         <section class="play-card private-room-card${offline ? ' is-offline-card' : ''}" aria-labelledby="play-private-title">
           <div class="play-card-head">
             <h2 class="play-card-title" id="play-private-title">Private Room</h2>
-            <span class="play-card-meta">${offline ? 'Offline — connect to play online' : 'Unranked · Shareable link'}</span>
+            <span class="play-card-meta">${
+              offline
+                ? 'Offline — connect to play online'
+                : activeRoom
+                  ? `${activeRoom.role === 'host' ? 'Host' : 'Guest'} · ${activeRoom.memberCount}/${activeRoom.maxMembers} players${activeRoom.status === 'IN_MATCH' ? ' · In match' : ''}`
+                  : 'Unranked · Shareable link'
+            }</span>
           </div>
-          <div class="private-room-bar">
-            <button type="button" class="btn" id="btn-create-room" ${disabledAttr}>Create Room</button>
-            <div class="private-room-join">
-              <input class="input mono" type="text" id="join-room-code" placeholder="Room code" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" ${disabledAttr} />
-              <button type="button" class="btn" id="btn-join-room" ${disabledAttr}>Join</button>
-            </div>
-          </div>
+          ${
+            activeRoom
+              ? `
+                <div class="private-room-active-bar" id="active-room-card">
+                  <div class="private-room-active-info">
+                    <span class="private-room-active-dot" aria-hidden="true"></span>
+                    <span class="private-room-active-text">Active room: <strong class="mono" id="active-room-code">${escapeHtml(activeRoom.roomCode)}</strong></span>
+                    <span class="private-room-active-role">${activeRoom.role === 'host' ? 'Host' : 'Guest'}</span>
+                  </div>
+                  <div class="private-room-active-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-rejoin-room" ${disabledAttr}>Return to Room</button>
+                    <button type="button" class="btn btn-sm" id="btn-leave-active-room" ${disabledAttr}>Leave</button>
+                  </div>
+                </div>
+              `
+              : `
+                <div class="private-room-bar">
+                  <button type="button" class="btn" id="btn-create-room" ${disabledAttr}>Create Room</button>
+                  <div class="private-room-join">
+                    <input class="input mono" type="text" id="join-room-code" placeholder="Room code" maxlength="10" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${escapeHtml(this.joinCode)}" ${disabledAttr} />
+                    <button type="button" class="btn" id="btn-join-room" ${disabledAttr}>Join</button>
+                  </div>
+                </div>
+              `
+          }
         </section>
       </div>
     `;
@@ -652,6 +696,24 @@ export class LobbyViewController {
     root.querySelector('#btn-join-room')?.addEventListener('click', () => {
       if (this.joinCode.trim()) {
         this.client.joinRoom(this.joinCode.trim());
+      }
+    });
+
+    root.querySelector('#btn-rejoin-room')?.addEventListener('click', () => {
+      const activeRoom = this.resolveActiveRoom(this.client.getSnapshot());
+      if (!activeRoom) return;
+      if (this.onReturnToRoom) {
+        this.onReturnToRoom(activeRoom.roomCode);
+      } else {
+        this.client.reclaimRoom(activeRoom.roomCode);
+      }
+    });
+
+    root.querySelector('#btn-leave-active-room')?.addEventListener('click', () => {
+      if (this.onLeaveActiveRoom) {
+        this.onLeaveActiveRoom();
+      } else {
+        this.client.leaveRoom();
       }
     });
 

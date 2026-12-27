@@ -240,6 +240,20 @@ export function validateC2SPayload<E extends C2SEventName>(
       return { ok: true, value: { roomCode: code } as C2SPayloadMap[E] };
     }
 
+    case C2S_EVENTS.ROOM_RECLAIM: {
+      if (payload.roomCode === undefined) {
+        return { ok: true, value: {} as C2SPayloadMap[E] };
+      }
+      if (!isNonEmptyString(payload.roomCode, 16)) {
+        return fail('room.reclaim roomCode must be a string');
+      }
+      const code = payload.roomCode.trim().toUpperCase();
+      if (!/^[A-Z0-9]{4,12}$/.test(code)) {
+        return fail('Invalid room code format');
+      }
+      return { ok: true, value: { roomCode: code } as C2SPayloadMap[E] };
+    }
+
     case C2S_EVENTS.ROOM_READY:
       if (typeof payload.ready !== 'boolean') {
         return fail('room.ready requires boolean ready');

@@ -9572,3 +9572,77 @@ body.replay-inspect-open {
     transition: opacity 75ms ease;
   }
 }
+
+/* ---- Active Private Room Lobby Banner & Non-Fatal Room Notice ---- */
+.private-room-active-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-strong);
+}
+
+.private-room-active-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.private-room-active-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.private-room-active-text {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.private-room-active-role {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 1px 6px;
+}
+
+.private-room-active-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.toast-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  color: var(--text);
+  font-size: 13px;
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+
+.toast-info.is-leaving {
+  opacity: 0;
+  transform: translateY(-4px);
+}

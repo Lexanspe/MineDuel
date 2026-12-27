@@ -61,7 +61,7 @@ describe('decideBrandNavigation', () => {
     ).toEqual({ action: 'confirm_leave_queue' });
   });
 
-  it('leaves room and returns to lobby from custom room lobby', () => {
+  it('returns to lobby without leaving room from custom room lobby', () => {
     expect(
       decideBrandNavigation({
         viewingReplay: false,
@@ -74,7 +74,7 @@ describe('decideBrandNavigation', () => {
       action: 'return_to_lobby',
       closeReplay: false,
       clearMatch: false,
-      leaveRoom: true,
+      leaveRoom: false,
     });
   });
 
@@ -146,7 +146,7 @@ describe('decideBrandNavigation', () => {
     });
   });
 
-  it('closes replay, clears match, and leaves room when opened from finished custom match', () => {
+  it('closes replay and clears match without leaving room when opened from finished custom match', () => {
     expect(
       decideBrandNavigation({
         viewingReplay: true,
@@ -159,7 +159,7 @@ describe('decideBrandNavigation', () => {
       action: 'return_to_lobby',
       closeReplay: true,
       clearMatch: true,
-      leaveRoom: true,
+      leaveRoom: false,
     });
   });
 

@@ -2,6 +2,7 @@ import {
   C2S_EVENTS,
   PROTOCOL_VERSION,
   S2C_EVENTS,
+  type ActiveRoomSummary,
   type AuthResponse,
   type BoardConfig,
   type C2SEventName,
@@ -94,6 +95,8 @@ export interface ClientSnapshot {
   queueSize: number;
   queueEstimatedWaitMs: number | null;
   room: RoomSnapshot | null;
+  activeRoom?: ActiveRoomSummary | null;
+  roomNotice?: { message: string; atMs: number } | null;
   match: ActiveMatchView | null;
   pendingMatchFound?: PendingMatchFoundView | null;
   lastError: { code: string; message: string; atMs: number } | null;
@@ -159,6 +162,8 @@ export class GameClient {
     queueSize: 0,
     queueEstimatedWaitMs: null,
     room: null,
+    activeRoom: null,
+    roomNotice: null,
     match: null,
     pendingMatchFound: null,
     lastError: null,
@@ -400,6 +405,8 @@ export class GameClient {
       queueSize: 0,
       queueEstimatedWaitMs: null,
       room: null,
+      activeRoom: null,
+      roomNotice: null,
       match: null,
       connectionStatus: 'DISCONNECTED',
       onlineCount: null,
@@ -784,7 +791,22 @@ export class GameClient {
 
   leaveRoom(): void {
     this.send(C2S_EVENTS.ROOM_LEAVE, {});
-    this.state = { ...this.state, room: null };
+    this.state = { ...this.state, room: null, activeRoom: null, roomNotice: null };
+    this.emit();
+  }
+
+  reclaimRoom(roomCode?: string): void {
+    if (this.state.roomNotice !== null) {
+      this.state = { ...this.state, roomNotice: null };
+      this.emit();
+    }
+    const trimmed = roomCode?.trim().toUpperCase();
+    this.send(C2S_EVENTS.ROOM_RECLAIM, trimmed ? { roomCode: trimmed } : {});
+  }
+
+  clearRoomNotice(): void {
+    if (this.state.roomNotice === null) return;
+    this.state = { ...this.state, roomNotice: null };
     this.emit();
   }
 
@@ -920,6 +942,7 @@ export class GameClient {
           user: p.user,
           queueMode: p.queueMode,
           queueRanked: p.queueRanked ?? null,
+          activeRoom: p.activeRoom ?? null,
           serverClockOffsetMs: p.serverNowMs - Date.now(),
           onlineCount: nextOnlineCount,
         };
@@ -986,7 +1009,42 @@ export class GameClient {
 
       case S2C_EVENTS.ROOM_STATE: {
         const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROOM_STATE>['payload'];
-        this.state = { ...this.state, room: p.room };
+        const myId = this.state.user?.userId;
+        const me = myId ? p.room.members.find((m) => m.userId === myId) : undefined;
+        const activeRoom: ActiveRoomSummary = {
+          roomCode: p.room.roomCode,
+          role: me?.isHost ? 'host' : 'guest',
+          memberCount: p.room.members.length,
+          maxMembers: 2,
+          status: p.room.status,
+        };
+        this.state = { ...this.state, room: p.room, activeRoom, roomNotice: null };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.ROOM_MEMBERSHIP: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROOM_MEMBERSHIP>['payload'];
+        this.state = {
+          ...this.state,
+          activeRoom: p.activeRoom,
+          ...(p.activeRoom === null ? { room: null } : {}),
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.ROOM_REPLACED: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROOM_REPLACED>['payload'];
+        const reason =
+          typeof p?.reason === 'string' && p.reason.trim()
+            ? p.reason.trim()
+            : 'Room opened on another device.';
+        this.state = {
+          ...this.state,
+          room: null,
+          roomNotice: { message: reason, atMs: Date.now() },
+        };
         this.emit();
         return;
       }
@@ -997,6 +1055,7 @@ export class GameClient {
         this.state = {
           ...this.state,
           room: null,
+          activeRoom: null,
           ...(reason
             ? {
                 lastError: {

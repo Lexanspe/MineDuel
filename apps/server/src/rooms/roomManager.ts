@@ -6,6 +6,7 @@ import {
   S2C_EVENTS,
   getMineCountBounds,
   validateCustomBoardConfig,
+  type ActiveRoomSummary,
   type BoardConfig,
   type GameMode,
   type RoomConfig,
@@ -60,6 +61,7 @@ export class RoomManager {
     private readonly matchManager: MatchManager,
     private readonly sendToUser: SendToUserFn,
     private readonly isUserQueued?: (userId: string) => boolean,
+    private readonly onMembershipChanged?: (userId: string, activeRoom: ActiveRoomSummary | null) => void,
   ) {}
 
   get activeCount(): number {
@@ -73,6 +75,26 @@ export class RoomManager {
   getRoomSnapshot(roomCode: string): RoomSnapshot | null {
     const room = this.rooms.get(roomCode.toUpperCase());
     return room ? this.toSnapshot(room) : null;
+  }
+
+  private toSummary(room: RoomStateInternal, member: RoomMember): ActiveRoomSummary {
+    return {
+      roomCode: room.roomCode,
+      role: member.isHost ? 'host' : 'guest',
+      memberCount: room.members.length,
+      maxMembers: 2,
+      status: room.status,
+    };
+  }
+
+  getActiveRoomSummaryForUser(userId: string): ActiveRoomSummary | null {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) return null;
+    const room = this.rooms.get(roomCode);
+    if (!room) return null;
+    const member = room.members.find((m) => m.userId === userId);
+    if (!member) return null;
+    return this.toSummary(room, member);
   }
 
   private toSnapshot(room: RoomStateInternal): RoomSnapshot {
@@ -104,6 +126,7 @@ export class RoomManager {
     const snapshot = this.toSnapshot(room);
     for (const m of room.members) {
       this.sendToUser(m.userId, S2C_EVENTS.ROOM_STATE, { room: snapshot });
+      this.onMembershipChanged?.(m.userId, this.toSummary(room, m));
     }
   }
 
@@ -219,10 +242,43 @@ export class RoomManager {
     return { ok: true, room: this.toSnapshot(room) };
   }
 
+  reclaimRoom(
+    userId: string,
+    requestedCode?: string,
+    opts?: { resetReady?: boolean },
+  ): { ok: true; room: RoomSnapshot } | { ok: false; code: string; message: string } {
+    const roomCode = this.userToRoom.get(userId);
+    if (!roomCode) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+    if (requestedCode !== undefined && requestedCode.trim().toUpperCase() !== roomCode) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+    const room = this.rooms.get(roomCode);
+    if (!room) {
+      this.userToRoom.delete(userId);
+      this.onMembershipChanged?.(userId, null);
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+    const member = room.members.find((m) => m.userId === userId);
+    if (!member) {
+      this.userToRoom.delete(userId);
+      this.onMembershipChanged?.(userId, null);
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+    if ((opts?.resetReady || !member.connected) && room.status === 'LOBBY' && !member.isHost) {
+      member.ready = false;
+    }
+    member.connected = true;
+    this.broadcastRoom(room);
+    return { ok: true, room: this.toSnapshot(room) };
+  }
+
   leaveRoom(userId: string): void {
     const roomCode = this.userToRoom.get(userId);
     if (!roomCode) return;
     this.userToRoom.delete(userId);
+    this.onMembershipChanged?.(userId, null);
 
     const room = this.rooms.get(roomCode);
     if (!room) return;
@@ -332,6 +388,7 @@ export class RoomManager {
       roomCode: room.roomCode,
       reason: 'You were removed from the room by the host.',
     });
+    this.onMembershipChanged?.(targetUserId, null);
     this.broadcastRoom(room);
     return { ok: true };
   }

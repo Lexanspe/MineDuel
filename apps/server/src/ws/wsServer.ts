@@ -7,6 +7,7 @@ import {
   RANKED_BOARD_CONFIG,
   S2C_EVENTS,
   validateC2SPayload,
+  type ActiveRoomSummary,
   type C2SEventName,
   type S2CEventName,
   type S2CPayloadMap,
@@ -88,6 +89,21 @@ export class WsHub {
     if (!st || st.ws.readyState !== WebSocket.OPEN) return;
     st.ws.send(JSON.stringify({ event, payload }));
   };
+
+  broadcastRoomMembership = (userId: string, activeRoom: ActiveRoomSummary | null): void => {
+    this.sendToUser(userId, S2C_EVENTS.ROOM_MEMBERSHIP, { activeRoom });
+  };
+
+  private handoffRoomController(userId: string, nextSocket: SocketState, roomCode: string): void {
+    const prev = this.roomSockets.get(userId);
+    this.roomSockets.set(userId, nextSocket);
+    if (prev && prev !== nextSocket && prev.ws.readyState === WebSocket.OPEN) {
+      this.sendRaw(prev.ws, S2C_EVENTS.ROOM_REPLACED, {
+        roomCode,
+        reason: 'Room opened on another device.',
+      });
+    }
+  }
 
   sendToMatchUser = <E extends S2CEventName>(userId: string, event: E, payload: S2CPayloadMap[E]): void => {
     const st = this.matchSockets.get(userId);
@@ -272,6 +288,7 @@ export class WsHub {
 
       const activeMatch = matchManager.getMatchForUser(user.userId);
       const activeRoomCode = roomManager.getRoomCodeForUser(user.userId);
+      const activeRoom = roomManager.getActiveRoomSummaryForUser(user.userId);
       const queueState = queueManager.getQueueState(user.userId);
 
       const matchOwnedElsewhere = this.isOtherOpenSocket(this.matchSockets.get(user.userId), state);
@@ -297,6 +314,7 @@ export class WsHub {
         protocolVersion: PROTOCOL_VERSION,
         serverNowMs: this.config.clockNowMs(),
         activeRoomCode: resumedRoomCode,
+        activeRoom,
         activeMatchId: resumedMatch?.matchId ?? null,
         queueMode: resumedQueue?.mode ?? null,
         queueRanked: resumedQueue?.isRanked ?? null,
@@ -477,6 +495,29 @@ export class WsHub {
           });
           return;
         }
+        const p = payload as { roomCode: string };
+        const targetCode = p.roomCode.trim().toUpperCase();
+        const currentRoomCode = roomManager.getRoomCodeForUser(userId);
+        if (currentRoomCode === targetCode) {
+          this.handoffRoomController(userId, state, targetCode);
+          const res = roomManager.reclaimRoom(userId, targetCode, { resetReady: true });
+          if (!res.ok) {
+            this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+              code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+              message: res.message,
+              event,
+            });
+          }
+          return;
+        }
+        if (currentRoomCode !== null) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_ROOM,
+            message: 'Leave your current room before joining another room.',
+            event,
+          });
+          return;
+        }
         if (queueManager.getQueueState(userId)) {
           const qSock = this.queueSockets.get(userId);
           if (this.isOtherOpenSocket(qSock, state)) {
@@ -499,20 +540,11 @@ export class WsHub {
             return;
           }
         }
-        const prevRoomSock = this.roomSockets.get(userId);
-        if (roomManager.getRoomCodeForUser(userId) && this.isOtherOpenSocket(prevRoomSock, state)) {
-          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
-            code: ERROR_CODES.ALREADY_IN_ROOM,
-            message: "You're already in a private room on another device.",
-            event,
-          });
-          return;
-        }
         const user = await this.authService.getStoredUser(userId);
         if (!user) return;
-        const p = payload as { roomCode: string };
+        const prevRoomSock = this.roomSockets.get(userId);
         this.roomSockets.set(userId, state);
-        const res = roomManager.joinRoom(user, p.roomCode);
+        const res = roomManager.joinRoom(user, targetCode);
         if (!res.ok) {
           if (prevRoomSock) {
             this.roomSockets.set(userId, prevRoomSock);
@@ -528,22 +560,50 @@ export class WsHub {
         return;
       }
 
-      case C2S_EVENTS.ROOM_LEAVE: {
-        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
+      case C2S_EVENTS.ROOM_RECLAIM: {
+        const p = payload as { roomCode?: string };
+        const activeCode = roomManager.getRoomCodeForUser(userId);
+        const requested = p.roomCode?.trim().toUpperCase();
+        if (!activeCode || (requested !== undefined && requested !== activeCode)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ROOM_NOT_FOUND,
+            message: 'Room not found',
+            event,
+          });
+          this.broadcastRoomMembership(
+            userId,
+            activeCode ? roomManager.getActiveRoomSummaryForUser(userId) : null,
+          );
           return;
         }
-        roomManager.leaveRoom(userId);
+        this.handoffRoomController(userId, state, activeCode);
+        const res = roomManager.reclaimRoom(userId, requested);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.ROOM_LEAVE: {
+        const activeCode = roomManager.getRoomCodeForUser(userId);
+        const prevCtrl = this.roomSockets.get(userId);
         this.roomSockets.delete(userId);
+        if (activeCode && prevCtrl && prevCtrl !== state && prevCtrl.ws.readyState === WebSocket.OPEN) {
+          this.sendRaw(prevCtrl.ws, S2C_EVENTS.ROOM_CLOSED, {
+            roomCode: activeCode,
+            reason: '',
+          });
+        }
+        roomManager.leaveRoom(userId);
         return;
       }
 
       case C2S_EVENTS.ROOM_UPDATE_CONFIG: {
-        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
-          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
-            code: ERROR_CODES.ALREADY_IN_ROOM,
-            message: "You're already in a private room on another device.",
-            event,
-          });
+        if (this.roomSockets.get(userId) !== state) {
           return;
         }
         const p = payload as { mode?: 'no_guess' | 'classic'; boardConfig?: { width: number; height: number; mines: number }; bestOf?: 1 | 3 | 5 };
@@ -559,12 +619,7 @@ export class WsHub {
       }
 
       case C2S_EVENTS.ROOM_READY: {
-        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
-          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
-            code: ERROR_CODES.ALREADY_IN_ROOM,
-            message: "You're already in a private room on another device.",
-            event,
-          });
+        if (this.roomSockets.get(userId) !== state) {
           return;
         }
         const p = payload as { ready: boolean };
@@ -573,12 +628,7 @@ export class WsHub {
       }
 
       case C2S_EVENTS.ROOM_KICK: {
-        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
-          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
-            code: ERROR_CODES.ALREADY_IN_ROOM,
-            message: "You're already in a private room on another device.",
-            event,
-          });
+        if (this.roomSockets.get(userId) !== state) {
           return;
         }
         const p = payload as { targetUserId: string };
@@ -597,12 +647,7 @@ export class WsHub {
 
       case C2S_EVENTS.ROOM_START:
       case C2S_EVENTS.ROOM_REMATCH: {
-        if (this.isOtherOpenSocket(this.roomSockets.get(userId), state)) {
-          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
-            code: ERROR_CODES.ALREADY_IN_ROOM,
-            message: "You're already in a private room on another device.",
-            event,
-          });
+        if (this.roomSockets.get(userId) !== state) {
           return;
         }
         const res = await roomManager.startMatch(userId);

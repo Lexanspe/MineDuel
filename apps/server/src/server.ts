@@ -69,6 +69,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     matchManager,
     wsHub.sendToRoomUser,
     (uid) => queueManager.getQueueState(uid) !== null,
+    wsHub.broadcastRoomMembership,
   );
 
   matchManager.setOnBeforeMatchCreateHook((userIds, roomCode) => {

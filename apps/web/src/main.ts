@@ -183,6 +183,7 @@ client.hydrateCachedSession();
 const router = new HistoryRouter();
 const initialRoute = parseUrlToRoute(window.location.pathname, window.location.search);
 let pendingRoomCode = initialRoute.view === 'room' ? initialRoute.roomCode : null;
+let viewingRoom = initialRoute.view === 'room';
 let viewingReplay = initialRoute.view === 'replay';
 let viewingProfile = initialRoute.view === 'profile';
 let viewingSolo = initialRoute.view === 'solo';
@@ -791,7 +792,7 @@ const render = (): void => {
         ? 'replay'
         : snap.match
           ? 'match'
-          : snap.room
+          : viewingRoom && snap.room
             ? 'room'
             : viewingSolo
               ? 'solo'
@@ -910,13 +911,18 @@ const render = (): void => {
     }
   }
 
-  // 2. Update error banner only when error changes (smooth exit when cleared).
+  // 2. Update error banner or non-fatal room notice banner.
   const suppressOfflineToast =
     networkStatus.isOffline() &&
     snap.lastError !== null &&
     snap.lastError.code !== 'ROOM_KICKED';
   const visibleError = suppressOfflineToast ? null : snap.lastError;
-  const errorKey = visibleError ? `${visibleError.code}:${visibleError.atMs}` : '';
+  const visibleNotice = !visibleError && snap.roomNotice ? snap.roomNotice : null;
+  const errorKey = visibleError
+    ? `err:${visibleError.code}:${visibleError.atMs}`
+    : visibleNotice
+      ? `notice:${visibleNotice.atMs}:${visibleNotice.message}`
+      : '';
   if (errorKey !== lastErrorKey) {
     lastErrorKey = errorKey;
     if (errorExitTimer) {
@@ -951,8 +957,16 @@ const render = (): void => {
         client.clearError();
       });
       errorSlot.querySelector('#btn-dismiss-error')?.addEventListener('click', () => client.clearError());
+    } else if (visibleNotice) {
+      errorSlot.innerHTML = `
+        <div class="toast-info" role="status">
+          <span>${escapeHtml(visibleNotice.message)}</span>
+          <button class="btn btn-sm" id="btn-dismiss-room-notice">Dismiss</button>
+        </div>
+      `;
+      errorSlot.querySelector('#btn-dismiss-room-notice')?.addEventListener('click', () => client.clearRoomNotice());
     } else {
-      const existingToast = errorSlot.querySelector('.toast-error');
+      const existingToast = errorSlot.querySelector('.toast-error, .toast-info');
       if (enableAnimations && existingToast) {
         existingToast.classList.add('is-leaving');
         errorExitTimer = setTimeout(() => {
@@ -1240,6 +1254,7 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
           client.forfeitMatch();
           if (cur.room) client.leaveRoom();
           client.clearMatchView();
+          viewingRoom = false;
           viewingReplay = false;
           viewingProfile = false;
           viewingSolo = false;
@@ -1293,21 +1308,13 @@ const applyRoute = (route: AppRoute): void => {
       route.view !== 'replay' &&
       route.view !== 'settings',
   );
-  const leavingRoom = Boolean(
-    snap.room &&
-      route.view !== 'room' &&
-      route.view !== 'match' &&
-      route.view !== 'settings',
-  );
-  if (leavingRoom && snap.room) {
-    client.leaveRoom();
-  }
   if (leavingEndedMatch) {
     client.clearMatchView();
   }
 
   switch (route.view) {
     case 'lobby':
+      viewingRoom = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1329,6 +1336,7 @@ const applyRoute = (route: AppRoute): void => {
       render();
       return;
     case 'profile':
+      viewingRoom = false;
       viewingReplay = false;
       viewingSolo = false;
       viewingSettings = false;
@@ -1343,6 +1351,7 @@ const applyRoute = (route: AppRoute): void => {
       }
       return;
     case 'solo':
+      viewingRoom = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSettings = false;
@@ -1379,18 +1388,24 @@ const applyRoute = (route: AppRoute): void => {
       }
       return;
     case 'room':
+      viewingRoom = true;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
       viewingSettings = false;
       viewingDebugLab = false;
       if (!snap.room || snap.room.roomCode !== route.roomCode) {
-        pendingRoomCode = route.roomCode;
-        tryJoinPendingRoom(snap);
+        if (snap.activeRoom?.roomCode === route.roomCode) {
+          client.reclaimRoom(route.roomCode);
+        } else {
+          pendingRoomCode = route.roomCode;
+          tryJoinPendingRoom(snap);
+        }
       }
       render();
       return;
     case 'match':
+      viewingRoom = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1404,6 +1419,7 @@ const applyRoute = (route: AppRoute): void => {
       render();
       return;
     case 'debug_lab':
+      viewingRoom = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1464,10 +1480,9 @@ const openSolo = (pushUrl = true): void => {
   if (snap.match && snap.match.matchEnded !== null) {
     if (snap.room) client.leaveRoom();
     client.clearMatchView();
-  } else if (snap.room) {
-    client.leaveRoom();
   }
   closeAllOverlaysSilently();
+  viewingRoom = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingSettings = false;
@@ -1489,10 +1504,9 @@ const resumeSolo = (pushUrl = true): void => {
   if (snap.match && snap.match.matchEnded !== null) {
     if (snap.room) client.leaveRoom();
     client.clearMatchView();
-  } else if (snap.room) {
-    client.leaveRoom();
   }
   closeAllOverlaysSilently();
+  viewingRoom = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingSettings = false;
@@ -1548,10 +1562,9 @@ const openProfile = (username?: string, pushUrl = true): void => {
   if (snap.match && snap.match.matchEnded !== null) {
     if (snap.room) client.leaveRoom();
     client.clearMatchView();
-  } else if (snap.room) {
-    client.leaveRoom();
   }
   closeAllOverlaysSilently();
+  viewingRoom = false;
   viewingReplay = false;
   viewingSolo = false;
   viewingSettings = false;
@@ -1629,6 +1642,7 @@ const selectTab = (tab: PrimaryTab): void => {
     return;
   }
   closeAllOverlaysSilently();
+  viewingRoom = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
@@ -1637,8 +1651,6 @@ const selectTab = (tab: PrimaryTab): void => {
   if (snap.match && snap.match.matchEnded !== null) {
     if (snap.room) client.leaveRoom();
     client.clearMatchView();
-  } else if (snap.room) {
-    client.leaveRoom();
   }
   activeTab = tab;
   lobbyView.setActiveTab(tab);
@@ -1677,7 +1689,7 @@ const goHome = (): void => {
     viewingDebugLab,
     hasActiveMatch: Boolean(snap.match && snap.match.matchEnded === null),
     hasEndedMatch: Boolean(snap.match && snap.match.matchEnded !== null),
-    hasRoom: Boolean(snap.room),
+    hasRoom: viewingRoom && Boolean(snap.room),
     inQueue: snap.queueMode !== null,
   });
 
@@ -1695,6 +1707,7 @@ const goHome = (): void => {
 
   const finishGoHome = () => {
     closeAllOverlaysSilently();
+    viewingRoom = false;
     if (decision.closeReplay) viewingReplay = false;
     if (decision.closeProfile) viewingProfile = false;
     if (decision.closeSolo) viewingSolo = false;
@@ -2086,13 +2099,38 @@ const lobbyView = new LobbyViewController(
   (patch) => {
     scheduleSettingsSync(patch, 0);
   },
+  (roomCode) => {
+    client.clearRoomNotice();
+    const cur = client.getSnapshot();
+    if (cur.room?.roomCode === roomCode) {
+      closeAllOverlaysSilently();
+      viewingRoom = true;
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      viewingDebugLab = false;
+      router.push({ view: 'room', roomCode });
+      render();
+      return;
+    }
+    client.reclaimRoom(roomCode);
+  },
+  () => {
+    viewingRoom = false;
+    client.leaveRoom();
+    clearRoomQueryParam();
+    render();
+  },
 );
 const roomView = new RoomViewController(
   client,
   render,
   () => enableAnimations,
   () => {
+    viewingRoom = false;
     client.leaveRoom();
+    clearRoomQueryParam();
     navigateBackOrFallback({ view: 'lobby', tab: 'play' });
   },
 );
@@ -2106,6 +2144,7 @@ const matchView = new MatchViewController(
     runCoreWipe({
       onCovered: () => {
         closeAllOverlaysSilently();
+        viewingRoom = false;
         viewingReplay = false;
         viewingProfile = false;
         const cur = client.getSnapshot();
@@ -2125,6 +2164,7 @@ const matchView = new MatchViewController(
     runCoreWipe({
       onCovered: () => {
         closeAllOverlaysSilently();
+        viewingRoom = false;
         viewingReplay = false;
         viewingProfile = false;
         viewingSettings = false;
@@ -2309,6 +2349,8 @@ const isLivePatchOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): bool
   prev.queueJoinedAtMs === next.queueJoinedAtMs &&
   prev.queueSize === next.queueSize &&
   prev.room === next.room &&
+  prev.activeRoom === next.activeRoom &&
+  prev.roomNotice === next.roomNotice &&
   prev.match === next.match &&
   prev.pendingMatchFound === next.pendingMatchFound &&
   prev.lastError === next.lastError &&
@@ -2381,6 +2423,12 @@ client.subscribe((snap) => {
     viewingSolo = false;
   }
   if (nextRoomCode !== null && nextRoomCode !== prevSubRoomCode && nextMatchId === null) {
+    viewingRoom = true;
+    viewingReplay = false;
+    viewingProfile = false;
+    viewingSolo = false;
+    viewingSettings = false;
+    viewingDebugLab = false;
     if (router.getCurrentRoute().view === 'room') {
       router.replace({ view: 'room', roomCode: nextRoomCode });
     } else {
@@ -2389,10 +2437,18 @@ client.subscribe((snap) => {
   } else if (
     nextRoomCode === null &&
     prevSubRoomCode !== null &&
-    nextMatchId === null &&
-    router.getCurrentRoute().view === 'room'
+    nextMatchId === null
   ) {
-    router.replace({ view: 'lobby', tab: activeTab });
+    viewingRoom = false;
+    clearRoomQueryParam();
+    if (router.getCurrentRoute().view === 'room') {
+      router.replace({ view: 'lobby', tab: activeTab });
+    }
+  } else if (nextMatchId === null && prevSubMatchId !== null && snap.room !== null) {
+    viewingRoom = true;
+    if (router.getCurrentRoute().view !== 'room') {
+      router.push({ view: 'room', roomCode: snap.room.roomCode });
+    }
   }
   if (nextMatchId !== null && nextMatchId !== prevSubMatchId) {
     closeAllOverlaysSilently();

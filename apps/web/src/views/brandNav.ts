@@ -40,7 +40,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
-      leaveRoom: ctx.hasRoom,
+      leaveRoom: false,
     };
   }
   if (ctx.viewingProfile) {
@@ -52,7 +52,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
-      leaveRoom: ctx.hasRoom,
+      leaveRoom: false,
     };
   }
   if (ctx.viewingSolo) {
@@ -63,7 +63,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
-      leaveRoom: ctx.hasRoom,
+      leaveRoom: false,
     };
   }
   if (ctx.viewingSettings) {
@@ -73,7 +73,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeSettings: true,
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
-      leaveRoom: ctx.hasRoom,
+      leaveRoom: false,
     };
   }
   if (ctx.viewingDebugLab) {
@@ -82,7 +82,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeReplay: false,
       closeDebugLab: true,
       clearMatch: ctx.hasEndedMatch,
-      leaveRoom: ctx.hasRoom,
+      leaveRoom: false,
     };
   }
   if (ctx.hasEndedMatch) {
@@ -98,7 +98,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       action: 'return_to_lobby',
       closeReplay: false,
       clearMatch: false,
-      leaveRoom: true,
+      leaveRoom: false,
     };
   }
   if (ctx.inQueue) {

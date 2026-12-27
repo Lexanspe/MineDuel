@@ -863,4 +863,81 @@ describe('Queue ETA display & online count roll animation', () => {
     lobby.patchOnlineCount(fakeRoot, { ...queuedWithEta, queueMode: null, onlineCount: 5 });
     expect(playIndicator.classList.contains('is-queued-pulse')).toBe(false);
   });
+
+  it('shows active private room card with Return to Room and Leave buttons in Lobby and updates render key', () => {
+    const fakeClient = {
+      getServerNowMs: () => 0,
+      reclaimRoom: vi.fn(),
+      leaveRoom: vi.fn(),
+    } as unknown as GameClient;
+    const onReturnToRoom = vi.fn();
+    const onLeaveActiveRoom = vi.fn();
+    const lobby = new LobbyViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      onReturnToRoom,
+      onLeaveActiveRoom,
+    );
+
+    const idleSnap = makeSnapshot('u_host');
+    const activeSnap: ClientSnapshot = {
+      ...idleSnap,
+      activeRoom: {
+        roomCode: 'XYZ789',
+        role: 'host',
+        memberCount: 2,
+        maxMembers: 2,
+        status: 'LOBBY',
+      },
+    };
+    expect(lobby.getRenderKey(activeSnap)).not.toBe(lobby.getRenderKey(idleSnap));
+
+    const html = lobby.render(activeSnap);
+    expect(html).toContain('id="active-room-card"');
+    expect(html).toContain('Active room:');
+    expect(html).toContain('XYZ789');
+    expect(html).toContain('Host');
+    expect(html).toContain('2/2 players');
+    expect(html).toContain('id="btn-rejoin-room"');
+    expect(html).toContain('>Return to Room</button>');
+    expect(html).toContain('id="btn-leave-active-room"');
+    expect(html).toContain('>Leave</button>');
+    expect(html).not.toContain('id="btn-create-room"');
+
+    const listeners = new Map<string, () => void>();
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#btn-rejoin-room' || sel === '#btn-leave-active-room'
+          ? {
+              addEventListener: (ev: string, fn: () => void) => {
+                if (ev === 'click') listeners.set(sel, fn);
+              },
+            }
+          : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+    const origGetSnap = fakeClient.getSnapshot;
+    (fakeClient as unknown as { getSnapshot: () => ClientSnapshot }).getSnapshot = () => activeSnap;
+    lobby.bind(fakeRoot);
+    listeners.get('#btn-rejoin-room')?.();
+    listeners.get('#btn-leave-active-room')?.();
+    expect(onReturnToRoom).toHaveBeenCalledWith('XYZ789');
+    expect(onLeaveActiveRoom).toHaveBeenCalledTimes(1);
+    (fakeClient as unknown as { getSnapshot: typeof origGetSnap }).getSnapshot = origGetSnap;
+  });
 });

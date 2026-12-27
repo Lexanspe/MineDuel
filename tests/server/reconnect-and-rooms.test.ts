@@ -702,4 +702,160 @@ describe('Disconnect/Reconnect, dual Elo pools, and custom Bo3 rooms', () => {
       await guest.close();
     }
   });
+
+  it('exposes activeRoom membership across devices and hands off room control via room.reclaim without kicking global session', async () => {
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+    });
+    const host = await createTestClient(server.url, server.wsUrl, 'HandoffHost');
+    const guestA = await createTestClient(server.url, server.wsUrl, 'HandoffGuest');
+    const guestBWs = new WebSocket(server.wsUrl);
+    const guestBMessages: Array<{ event: string; payload: unknown }> = [];
+    const waitB = <T = Record<string, unknown>>(
+      event: string,
+      pred?: (p: T) => boolean,
+      timeoutMs = 3000,
+      fromIndex = 0,
+    ) =>
+      new Promise<T>((resolve, reject) => {
+        const check = (startIdx: number) => {
+          for (let i = startIdx; i < guestBMessages.length; i++) {
+            const m = guestBMessages[i]!;
+            if (m.event === event && (!pred || pred(m.payload as T))) {
+              clearTimeout(timer);
+              guestBWs.off('message', onMsg);
+              resolve(m.payload as T);
+              return true;
+            }
+          }
+          return false;
+        };
+        const timer = setTimeout(() => {
+          guestBWs.off('message', onMsg);
+          reject(new Error(`Timed out waiting for ${event} on guestB`));
+        }, timeoutMs);
+        const onMsg = () => {
+          check(fromIndex);
+        };
+        guestBWs.on('message', onMsg);
+        check(fromIndex);
+      });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        guestBWs.once('open', () => resolve());
+        guestBWs.once('error', reject);
+      });
+      guestBWs.on('message', (data) => {
+        guestBMessages.push(JSON.parse(data.toString('utf8')));
+      });
+
+      host.send(C2S_EVENTS.ROOM_CREATE, {
+        mode: 'no_guess',
+        boardConfig: { width: 9, height: 9, mines: 10 },
+        bestOf: 3,
+      });
+      const r1 = await host.waitFor<{ room: { roomCode: string } }>(S2C_EVENTS.ROOM_STATE);
+      const roomCode = r1.room.roomCode;
+
+      guestA.send(C2S_EVENTS.ROOM_JOIN, { roomCode });
+      await guestA.waitFor(S2C_EVENTS.ROOM_STATE);
+      guestA.send(C2S_EVENTS.ROOM_READY, { ready: true });
+      await guestA.waitFor<{ room: { members: Array<{ userId: string; ready: boolean }> } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (x) => x.room.members.some((m) => m.userId === guestA.user.userId && m.ready),
+      );
+
+      // Device B authenticates -> receives activeRoom summary on AUTH_OK without stealing control.
+      const authIdx = guestBMessages.length;
+      guestBWs.send(
+        JSON.stringify({
+          event: C2S_EVENTS.AUTH_HELLO,
+          payload: { token: guestA.token, protocolVersion: PROTOCOL_VERSION },
+        }),
+      );
+      const authOk = await waitB<{
+        activeRoomCode: string | null;
+        activeRoom: { roomCode: string; role: string; memberCount: number; maxMembers: number; status: string } | null;
+      }>(S2C_EVENTS.AUTH_OK, undefined, 3000, authIdx);
+      expect(authOk.activeRoomCode).toBeNull();
+      expect(authOk.activeRoom).toEqual({
+        roomCode,
+        role: 'guest',
+        memberCount: 2,
+        maxMembers: 2,
+        status: 'LOBBY',
+      });
+
+      // Non-controlling Device B sending ROOM_READY is ignored.
+      guestBWs.send(JSON.stringify({ event: C2S_EVENTS.ROOM_READY, payload: { ready: false } }));
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        server.managers.roomManager
+          .getRoomSnapshot(roomCode)
+          ?.members.find((m) => m.userId === guestA.user.userId)?.ready,
+      ).toBe(true);
+
+      // Device B reclaims control -> Device B receives ROOM_STATE, Device A receives ROOM_REPLACED and stays connected.
+      const bStateIdx = guestBMessages.length;
+      guestBWs.send(JSON.stringify({ event: C2S_EVENTS.ROOM_RECLAIM, payload: { roomCode } }));
+
+      const bState = await waitB<{ room: { roomCode: string } }>(
+        S2C_EVENTS.ROOM_STATE,
+        (p) => p.room.roomCode === roomCode,
+        3000,
+        bStateIdx,
+      );
+      expect(bState.room.roomCode).toBe(roomCode);
+
+      const replaced = await guestA.waitFor<{ roomCode: string; reason: string }>(
+        S2C_EVENTS.ROOM_REPLACED,
+      );
+      expect(replaced.roomCode).toBe(roomCode);
+      expect(replaced.reason).toBe('Room opened on another device.');
+
+      // Device A's global account session remains open and can ping normally.
+      guestA.send(C2S_EVENTS.PING, { clientTimeMs: 1234 });
+      const pong = await guestA.waitFor<{ clientTimeMs: number }>(S2C_EVENTS.PONG);
+      expect(pong.clientTimeMs).toBe(1234);
+
+      // Non-controlling Device A sending ROOM_READY is now ignored.
+      guestA.send(C2S_EVENTS.ROOM_READY, { ready: false });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        server.managers.roomManager
+          .getRoomSnapshot(roomCode)
+          ?.members.find((m) => m.userId === guestA.user.userId)?.ready,
+      ).toBe(true);
+
+      // Closing non-controlling Device A leaves Device B in control of the room.
+      await guestA.close();
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        server.managers.roomManager
+          .getRoomSnapshot(roomCode)
+          ?.members.find((m) => m.userId === guestA.user.userId)?.connected,
+      ).toBe(true);
+
+      // Explicit ROOM_LEAVE from Device B removes membership and broadcasts ROOM_MEMBERSHIP: null.
+      const mIdx = guestBMessages.length;
+      guestBWs.send(JSON.stringify({ event: C2S_EVENTS.ROOM_LEAVE, payload: {} }));
+      const cleared = await waitB<{ activeRoom: null }>(
+        S2C_EVENTS.ROOM_MEMBERSHIP,
+        (p) => p.activeRoom === null,
+        3000,
+        mIdx,
+      );
+      expect(cleared.activeRoom).toBeNull();
+      expect(server.managers.roomManager.getRoomCodeForUser(guestA.user.userId)).toBeNull();
+    } finally {
+      if (guestBWs.readyState === WebSocket.OPEN || guestBWs.readyState === WebSocket.CONNECTING) {
+        guestBWs.close();
+      }
+      await host.close();
+      await guestA.close();
+    }
+  });
 });
