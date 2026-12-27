@@ -267,6 +267,10 @@ export class ReplayViewController {
     return this.replay !== null;
   }
 
+  isInspectOpen(): boolean {
+    return this.inspectPlayerIdx !== null;
+  }
+
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
     for (const r of this.renderers) {
       r.setUiTheme(theme);
@@ -328,18 +332,29 @@ export class ReplayViewController {
     }
   }
 
-  private closeInspect(root: HTMLElement, fromHistory = false): void {
+  private closeInspect(root: HTMLElement, fromHistory = false, removeOverlay = false): void {
     const wasOpen = this.inspectPlayerIdx !== null;
-    this.closeInspectState();
+    // Hide or remove the overlay DOM BEFORE destroying the renderer so its chrome never flashes
+    // with a blank/cleared canvas during teardown or match-start transitions.
     const overlay = root.querySelector('#replay-inspect-overlay') as HTMLElement | null;
-    if (overlay) overlay.hidden = true;
+    if (overlay) {
+      overlay.hidden = true;
+      if (removeOverlay && typeof overlay.remove === 'function') {
+        overlay.remove();
+      }
+    }
+    this.closeInspectState();
     if (wasOpen && !fromHistory) {
       this.onInspectClose?.();
     }
   }
 
   closeInspectFromHistory(root: HTMLElement): void {
-    this.closeInspect(root, true);
+    this.closeInspect(root, true, false);
+  }
+
+  dismissInspectForTransition(root: HTMLElement): void {
+    this.closeInspect(root, true, true);
   }
 
   private syncInspectZoomLabel(root: HTMLElement): void {
@@ -1186,7 +1201,7 @@ export class ReplayViewController {
     this.unbindReplayKeydown();
     this.renderers.forEach((r) => r.destroy());
     this.renderers = [];
-    this.closeInspectState();
+    this.closeInspect(root, true, false);
 
     root.querySelector('#btn-replay-back')?.addEventListener('click', () => {
       this.stop();

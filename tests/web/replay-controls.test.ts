@@ -548,4 +548,53 @@ describe('Replay speed slider, icons, and Space shortcut', () => {
     expect(css).toMatch(/\.replay-tab-dot\.is-loss\s*\{\s*background:\s*var\(--result-loss\);\s*\}/);
     expect(css).toMatch(/\.replay-tab-dot\.is-draw\s*\{\s*background:\s*var\(--result-draw\);\s*\}/);
   });
+
+  it('hides and removes the Inspect overlay synchronously before destroying the renderer on match-start transition', () => {
+    const ctrl = new ReplayViewController(
+      {} as GameClient,
+      () => {},
+      () => {},
+      () => true,
+    );
+    const events: string[] = [];
+    const overlay = {
+      hidden: false,
+      remove: () => {
+        events.push('remove');
+      },
+    };
+    const fakeRenderer = {
+      setCameraInputLocked: () => {},
+      destroy: () => {
+        events.push(`destroy:hidden=${String(overlay.hidden)}`);
+      },
+    };
+    const internals = ctrl as unknown as {
+      inspectPlayerIdx: number | null;
+      inspectRenderer: typeof fakeRenderer | null;
+    };
+    internals.inspectPlayerIdx = 0;
+    internals.inspectRenderer = fakeRenderer;
+
+    const fakeRoot = {
+      querySelector: (sel: string) => (sel === '#replay-inspect-overlay' ? overlay : null),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    expect(ctrl.isInspectOpen()).toBe(true);
+    ctrl.dismissInspectForTransition(fakeRoot);
+    expect(ctrl.isInspectOpen()).toBe(false);
+    expect(overlay.hidden).toBe(true);
+    expect(events).toEqual(['remove', 'destroy:hidden=true']);
+
+    // Re-binding Replay also hides any stale overlay before tearing down its renderer.
+    events.length = 0;
+    overlay.hidden = false;
+    internals.inspectPlayerIdx = 0;
+    internals.inspectRenderer = fakeRenderer;
+    ctrl.bind(fakeRoot);
+    expect(ctrl.isInspectOpen()).toBe(false);
+    expect(overlay.hidden).toBe(true);
+    expect(events).toEqual(['destroy:hidden=true']);
+  });
 });

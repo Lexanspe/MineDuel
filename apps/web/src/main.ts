@@ -801,6 +801,9 @@ const render = (): void => {
   }
 
   if (activeView === 'replay') {
+    if (!viewChanged && replayView.isInspectOpen() && mainSlot.querySelector('#replay-inspect-overlay')) {
+      return;
+    }
     mainSlot.innerHTML = replayView.render();
     replayView.bind(mainSlot);
     if (viewChanged) triggerMainEnter();
@@ -2102,6 +2105,7 @@ client.subscribe((snap) => {
     router.replace({ view: 'lobby', tab: activeTab });
   }
   if (nextMatchId !== null && nextMatchId !== prevSubMatchId) {
+    replayView.dismissInspectForTransition(mainSlot);
     closeAllOverlaysSilently();
     viewingReplay = false;
     viewingDebugLab = false;
