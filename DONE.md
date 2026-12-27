@@ -4,6 +4,10 @@ Concise archive of completed feedback items and polish passes (closed-issues sty
 
 ## Completed
 
+- [x] **BO3/BO5 replay round selector layout** — Overrode `.filter-chip` full-width styling on `.replay-round-tab` (`width: auto; flex: 0 0 auto`), centered tabs with collapsible auto margins, and hid native horizontal scrollbars on `.replay-round-tabs`.
+- [x] **Semantic online indicator color** — Decoupled topbar/play online dots, `.topbar-conn-pill.online`, and queue pulse glows from `--accent` using fixed `:root` `--online-green*` tokens outside `SITE_THEME_CSS_VARS`.
+- [x] **Profile offline status color** — Replaced `.pill.online`/`.pill.offline` in `ProfileViewController` with `.profile-presence-pill` (`is-online` semantic green, `is-offline` muted neutral grey).
+
 - [x] **Wider Replay Speed Slider (up to 10x)** — Widened `.replay-speed-slider` and switched to 13 discrete speed stops (`0.25x–10x`, index-mapped) with clean float-free labels.
 - [x] **Inspect mode top speed slider** — Added `#replay-inspect-speed-slider` and live readout to `.replay-inspect-topbar`, kept synchronized with the main replay speed control across Inspect open/close.
 - [x] **Replay endgame animations** — Kept replay animations active after reaching `durationMs` to play win auto-flag and loss explosion/shake/mine-sweep FX (static board in normal view, full camera settle with input lock in Inspect mode).
