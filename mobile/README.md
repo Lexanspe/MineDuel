@@ -65,3 +65,29 @@ cd android
 When the four `ANDROID_KEYSTORE_*` / `ANDROID_KEY_*` environment variables are unset locally, Gradle falls back cleanly to the default debug signing config and `versionCode 1` / `versionName "1.0"`. You can override version values with `-PversionCode=12 -PversionName=1.0.12`.
 
 The debug APK is written to `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Self-Hosted In-App APK Updates
+
+The server exposes two public read-only endpoints backed by `<DATA_DIR>/releases/` (override via `APP_RELEASE_DIR`; `data/` is already ignored by git):
+
+- `GET /api/app-version` (alias `/api/mobile/version`): returns `{ available: false }` when no release is uploaded, or `{ available: true, versionCode, versionName, downloadUrl, apkSizeBytes, minSupportedVersionCode, changelog? }`.
+- `GET /api/app-download` (alias `/downloads/mineduel-latest.apk`): streams the APK with `Content-Type: application/vnd.android.package-archive` and `Content-Disposition: attachment; filename="MineDuel-latest.apk"`.
+
+Each **Build Android APK** workflow run automatically bumps `versionCode` (`10 + github.run_number`) and `versionName` (`1.0.<versionCode>`), and bundles a matching `version.json` alongside the APK in the uploaded artifact.
+
+To publish a new release on the server:
+
+1. Download the `mineduel-release-v1.0.<versionCode>` artifact from GitHub Actions.
+2. Upload both `app-release.apk` and `version.json` into `<DATA_DIR>/releases/` on the server (or set `APP_RELEASE_DIR` to another non-git directory).
+   - Example `version.json`:
+     ```json
+     {
+       "versionCode": 15,
+       "versionName": "1.0.15",
+       "apkFileName": "app-release.apk",
+       "downloadUrl": "/api/app-download",
+       "minSupportedVersionCode": 1,
+       "changelog": "Bug fixes and stability improvements."
+     }
+     ```
+3. Players running an older Android APK see a non-intrusive `Update available (vX.Y)` banner (or a blocking modal only if their `versionCode` is below `minSupportedVersionCode`). Tapping **Update** opens `/api/app-download` in the system browser so Android downloads and prompts the standard installer. Desktop and mobile web browsers never show APK update prompts.

@@ -9263,3 +9263,54 @@ body.replay-inspect-open {
     flex: 1 1 0;
   }
 }
+
+.app-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid rgba(129, 182, 76, 0.45);
+}
+
+.app-shell.in-match .app-update-banner {
+  display: none;
+}
+
+.app-update-banner-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.app-update-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.app-update-banner-changelog {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.app-update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.settings-app-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

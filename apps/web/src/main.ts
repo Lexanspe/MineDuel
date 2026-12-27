@@ -71,6 +71,15 @@ import { RoomViewController } from './views/roomView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
 import { SoloRunStore } from './solo/soloStorage';
 import {
+  evaluateAppUpdate,
+  fetchLatestAppVersion,
+  getInstalledAndroidAppInfo,
+  loadDismissedUpdateVersionCode,
+  openAppUpdateDownload,
+  saveDismissedUpdateVersionCode,
+  type AppUpdateCheckResult,
+} from './offline/appUpdate';
+import {
   formatOfflineAwareError,
   isLikelyNetworkError,
   NetworkStatusTracker,
@@ -92,6 +101,7 @@ if (!root) throw new Error('Missing #app root element');
 root.innerHTML = `
   <div class="app-shell">
     <div id="slot-topbar"></div>
+    <div id="slot-app-update"></div>
     <div id="slot-error"></div>
     <main id="slot-main"></main>
     <nav id="slot-bottom-nav" class="bottom-nav" aria-label="Primary navigation" hidden></nav>
@@ -102,6 +112,7 @@ root.innerHTML = `
 `;
 const appShell = root.querySelector('.app-shell') as HTMLElement;
 const topbarSlot = root.querySelector('#slot-topbar') as HTMLElement;
+const appUpdateSlot = root.querySelector('#slot-app-update') as HTMLElement;
 const errorSlot = root.querySelector('#slot-error') as HTMLElement;
 const mainSlot = root.querySelector('#slot-main') as HTMLElement;
 const bottomNavSlot = root.querySelector('#slot-bottom-nav') as HTMLElement;
@@ -168,6 +179,125 @@ let toastExitTimer: ReturnType<typeof setTimeout> | null = null;
 let offlineExitTimer: ReturnType<typeof setTimeout> | null = null;
 let wasOffline = networkStatus.isOffline();
 let offlineBarLeaving = false;
+
+const installedAndroidApp = getInstalledAndroidAppInfo();
+let appUpdateResult: AppUpdateCheckResult | null = null;
+let appUpdateChecking = false;
+let appUpdateStatusText = '';
+let hasCheckedAppUpdate = false;
+let dismissedUpdateVersionCode = loadDismissedUpdateVersionCode();
+let lastAppUpdateKey = '';
+
+const renderAppUpdateBanner = (inGameplay: boolean): void => {
+  if (!installedAndroidApp || !appUpdateResult || !appUpdateResult.updateAvailable) {
+    if (lastAppUpdateKey !== '') {
+      lastAppUpdateKey = '';
+      appUpdateSlot.innerHTML = '';
+    }
+    return;
+  }
+  const { latest, required } = appUpdateResult;
+  if (!required && (dismissedUpdateVersionCode === latest.versionCode || inGameplay)) {
+    if (lastAppUpdateKey !== '') {
+      lastAppUpdateKey = '';
+      appUpdateSlot.innerHTML = '';
+    }
+    return;
+  }
+  const key = `${required ? 'req' : 'opt'}:${latest.versionCode}:${latest.versionName}:${latest.changelog ?? ''}`;
+  if (key === lastAppUpdateKey) return;
+  lastAppUpdateKey = key;
+
+  const changelogHtml = latest.changelog
+    ? `<div class="muted app-update-banner-changelog">${escapeHtml(latest.changelog)}</div>`
+    : '';
+  if (required) {
+    appUpdateSlot.innerHTML = `
+      <div class="modal-backdrop" id="app-update-modal-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="app-update-modal-title">
+          <div class="card-title">
+            <span id="app-update-modal-title">Update required (v${escapeHtml(latest.versionName)})</span>
+          </div>
+          <p class="muted" style="margin:0 0 12px;font-size:13px">A newer version of MineDuel is required to continue playing online.</p>
+          ${changelogHtml}
+          <div class="row" style="justify-content:flex-end;margin-top:14px">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-app-update-install">Update</button>
+          </div>
+        </div>
+      </div>
+    `;
+    appUpdateSlot.querySelector('#btn-app-update-install')?.addEventListener('click', () => {
+      openAppUpdateDownload(latest.downloadUrl, apiBaseUrl);
+    });
+    return;
+  }
+
+  appUpdateSlot.innerHTML = `
+    <div class="app-update-banner" role="status" aria-live="polite">
+      <div class="app-update-banner-meta">
+        <span class="app-update-banner-title">Update available (v${escapeHtml(latest.versionName)})</span>
+        ${changelogHtml}
+      </div>
+      <div class="app-update-banner-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-app-update-install">Update</button>
+        <button type="button" class="btn btn-sm" id="btn-app-update-later">Later</button>
+      </div>
+    </div>
+  `;
+  appUpdateSlot.querySelector('#btn-app-update-install')?.addEventListener('click', () => {
+    openAppUpdateDownload(latest.downloadUrl, apiBaseUrl);
+  });
+  appUpdateSlot.querySelector('#btn-app-update-later')?.addEventListener('click', () => {
+    dismissedUpdateVersionCode = latest.versionCode;
+    saveDismissedUpdateVersionCode(latest.versionCode);
+    renderAppUpdateBanner(inGameplay);
+  });
+};
+
+const checkForAppUpdate = async (manual = false): Promise<void> => {
+  if (!installedAndroidApp || appUpdateChecking) return;
+  if (networkStatus.isOffline()) {
+    if (manual) {
+      appUpdateStatusText = "You're offline. Connect to check for updates.";
+      if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+        settingsView.patch(mainSlot, client.getSnapshot());
+      }
+    }
+    return;
+  }
+  appUpdateChecking = true;
+  appUpdateStatusText = '';
+  if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  }
+  try {
+    const latest = await fetchLatestAppVersion(apiBaseUrl);
+    hasCheckedAppUpdate = true;
+    appUpdateResult = evaluateAppUpdate(installedAndroidApp, latest);
+    if (!latest.available) {
+      appUpdateStatusText = manual ? 'No release published yet' : '';
+    } else if (appUpdateResult?.updateAvailable) {
+      appUpdateStatusText = `Update available (v${latest.versionName})`;
+    } else {
+      appUpdateStatusText = manual ? "You're up to date" : '';
+    }
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+      if (manual) appUpdateStatusText = "You're offline. Connect to check for updates.";
+    } else if (manual) {
+      appUpdateStatusText = 'Could not check for updates';
+    }
+  } finally {
+    appUpdateChecking = false;
+    const inGameplay =
+      lastRenderedView === 'match' || (lastRenderedView === 'solo' && soloView.isPlaying());
+    renderAppUpdateBanner(inGameplay);
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  }
+};
 
 const prefersReducedMotion = (): boolean =>
   typeof window !== 'undefined' &&
@@ -523,6 +653,7 @@ const render = (): void => {
   appShell.classList.toggle('in-match', inGameplay);
   appShell.classList.toggle('in-replay', activeView === 'replay');
   appShell.classList.toggle('has-offline-bar', networkStatus.isOffline() || offlineBarLeaving);
+  renderAppUpdateBanner(inGameplay);
   if (activeView !== 'match') appShell.classList.remove('focus-mode');
   if (!inGameplay) {
     appShell.classList.remove('has-result', 'result-transitioning');
@@ -1620,6 +1751,21 @@ const settingsView = new SettingsViewController({
   },
   onLogout: performLogout,
   onOpenFeedback: () => feedbackModal.open(),
+  getInstalledAppInfo: () => installedAndroidApp,
+  getAppUpdateState: () => ({
+    checking: appUpdateChecking,
+    statusText: appUpdateStatusText,
+    updateAvailable: Boolean(appUpdateResult?.updateAvailable),
+    latestVersionName: appUpdateResult?.latest.versionName ?? null,
+  }),
+  onCheckForAppUpdate: () => {
+    void checkForAppUpdate(true);
+  },
+  onOpenAppUpdate: () => {
+    if (appUpdateResult?.latest) {
+      openAppUpdateDownload(appUpdateResult.latest.downloadUrl, apiBaseUrl);
+    }
+  },
 });
 const getSoloBestSummary = (): string | null => {
   const scope = client.getSnapshot().user?.userId ?? 'guest_local';
@@ -1988,6 +2134,9 @@ const handleReconnectOnline = async (): Promise<void> => {
   }
   void flushSettingsSync();
   void soloView.syncCloud();
+  if (installedAndroidApp && !hasCheckedAppUpdate) {
+    void checkForAppUpdate(false);
+  }
   if (lastRenderedView === 'lobby' && (activeTab === 'leaderboard' || activeTab === 'history')) {
     void lobbyView.refreshData();
   }
@@ -2113,6 +2262,9 @@ async function bootstrap(): Promise<void> {
   }
   if (!networkStatus.isOffline()) {
     void soloView.syncCloud();
+    if (installedAndroidApp) {
+      void checkForAppUpdate(false);
+    }
   }
   render();
 }

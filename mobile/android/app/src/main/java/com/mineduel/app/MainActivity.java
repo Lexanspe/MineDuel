@@ -1,8 +1,13 @@
 package com.mineduel.app;
 
 import android.app.ActivityManager;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -154,6 +159,28 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private int getInstalledVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return (int) info.getLongVersionCode();
+            }
+            return info.versionCode;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return 1;
+        }
+    }
+
+    private String getInstalledVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName != null && !info.versionName.isEmpty() ? info.versionName : "1.0";
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return "1.0";
+        }
+    }
+
     private final class ThemeBridge {
         @JavascriptInterface
         public void setSystemBarsColor(String bgHex, String navHex, boolean isLight) {
@@ -166,6 +193,34 @@ public class MainActivity extends BridgeActivity {
                 .putBoolean(KEY_IS_LIGHT, isLight)
                 .apply();
             runOnUiThread(() -> applyThemeColors(parsedBg, parsedNav, isLight));
+        }
+
+        @JavascriptInterface
+        public int getAppVersionCode() {
+            return getInstalledVersionCode();
+        }
+
+        @JavascriptInterface
+        public String getAppVersionName() {
+            return getInstalledVersionName();
+        }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(String rawUrl) {
+            if (rawUrl == null || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
+                return false;
+            }
+            final Uri uri = Uri.parse(rawUrl);
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (ActivityNotFoundException ignored) {
+                    // No external browser available to handle URL.
+                }
+            });
+            return true;
         }
     }
 

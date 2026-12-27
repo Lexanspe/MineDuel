@@ -8,6 +8,16 @@ on:
         required: false
         default: ''
         type: string
+      changelog:
+        description: 'Optional short release note written into version.json'
+        required: false
+        default: ''
+        type: string
+      min_supported_version_code:
+        description: 'Optional minimum supported versionCode (defaults to 1)'
+        required: false
+        default: '1'
+        type: string
 
 permissions:
   contents: read
@@ -132,6 +142,32 @@ jobs:
             ./gradlew assembleDebug --no-daemon -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}"
           fi
 
+      - name: Generate version.json release metadata
+        env:
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
+          INPUT_MIN_VERSION_CODE: ${{ inputs.min_supported_version_code }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const versionCode = Number(process.env.VERSION_CODE);
+            const versionName = process.env.VERSION_NAME;
+            const apkFileName = path.basename(process.env.APK_PATH);
+            const minRaw = Number(process.env.INPUT_MIN_VERSION_CODE || 1);
+            const minSupportedVersionCode =
+              Number.isInteger(minRaw) && minRaw > 0 ? Math.min(minRaw, versionCode) : 1;
+            const changelog = (process.env.INPUT_CHANGELOG || "").trim().slice(0, 300);
+            const meta = {
+              versionCode,
+              versionName,
+              apkFileName,
+              downloadUrl: "/api/app-download",
+              minSupportedVersionCode,
+              ...(changelog ? { changelog } : {}),
+            };
+            fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "version.json"), JSON.stringify(meta, null, 2) + "\n");
+          '
+
       - name: Clean up temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/mineduel-release.keystore"
@@ -140,6 +176,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mineduel-${{ env.BUILD_VARIANT }}-v${{ env.VERSION_NAME }}
-          path: ${{ env.APK_PATH }}
+          path: |
+            ${{ env.APK_PATH }}
+            ${{ runner.temp }}/version.json
           if-no-files-found: error
           retention-days: 30

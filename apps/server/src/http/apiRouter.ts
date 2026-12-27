@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import {
@@ -150,6 +150,122 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 32768): Promise<Rec
   }
 }
 
+interface ResolvedAndroidRelease {
+  readonly versionCode: number;
+  readonly versionName: string;
+  readonly downloadUrl: string;
+  readonly minSupportedVersionCode: number;
+  readonly changelog?: string;
+  readonly apkFileName: string;
+  readonly apkPath: string;
+  readonly apkSizeBytes: number;
+}
+
+const SAFE_APK_FILENAME_RE = /^[a-zA-Z0-9._-]+\.apk$/i;
+
+function resolveSafeApkPath(releaseDir: string, rawFileName: string): string | null {
+  if (!rawFileName || rawFileName.includes('..') || rawFileName.includes('/') || rawFileName.includes('\\')) {
+    return null;
+  }
+  if (!SAFE_APK_FILENAME_RE.test(rawFileName)) {
+    return null;
+  }
+  const baseDir = path.resolve(releaseDir);
+  const candidate = path.resolve(baseDir, rawFileName);
+  if (!candidate.startsWith(baseDir + path.sep)) {
+    return null;
+  }
+  return candidate;
+}
+
+async function readAndroidRelease(appReleaseDir: string): Promise<ResolvedAndroidRelease | null> {
+  const metaPath = path.join(appReleaseDir, 'version.json');
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = await fs.readFile(metaPath, 'utf8');
+    const obj = JSON.parse(raw);
+    if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return null;
+    parsed = obj as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const versionCode =
+    typeof parsed.versionCode === 'number' && Number.isInteger(parsed.versionCode) && parsed.versionCode > 0
+      ? parsed.versionCode
+      : null;
+  const versionName =
+    typeof parsed.versionName === 'string' && parsed.versionName.trim().length > 0
+      ? parsed.versionName.trim().slice(0, 32)
+      : null;
+  if (versionCode === null || versionName === null) {
+    return null;
+  }
+
+  const apkFileName =
+    typeof parsed.apkFileName === 'string' && parsed.apkFileName.trim().length > 0
+      ? parsed.apkFileName.trim()
+      : 'app-release.apk';
+  const apkPath = resolveSafeApkPath(appReleaseDir, apkFileName);
+  if (!apkPath) return null;
+
+  let apkSizeBytes: number;
+  try {
+    const stat = await fs.stat(apkPath);
+    if (!stat.isFile()) return null;
+    apkSizeBytes = stat.size;
+  } catch {
+    return null;
+  }
+
+  const rawMin =
+    typeof parsed.minSupportedVersionCode === 'number' &&
+    Number.isInteger(parsed.minSupportedVersionCode) &&
+    parsed.minSupportedVersionCode > 0
+      ? parsed.minSupportedVersionCode
+      : 1;
+  const minSupportedVersionCode = Math.min(rawMin, versionCode);
+
+  const rawDownloadUrl =
+    typeof parsed.downloadUrl === 'string' && parsed.downloadUrl.trim().length > 0
+      ? parsed.downloadUrl.trim()
+      : '/api/app-download';
+  const downloadUrl =
+    rawDownloadUrl.startsWith('/') ||
+    rawDownloadUrl.startsWith('https://') ||
+    rawDownloadUrl.startsWith('http://')
+      ? rawDownloadUrl
+      : '/api/app-download';
+
+  const changelog =
+    typeof parsed.changelog === 'string' && parsed.changelog.trim().length > 0
+      ? parsed.changelog.trim().slice(0, 300)
+      : undefined;
+
+  return {
+    versionCode,
+    versionName,
+    downloadUrl,
+    minSupportedVersionCode,
+    ...(changelog ? { changelog } : {}),
+    apkFileName,
+    apkPath,
+    apkSizeBytes,
+  };
+}
+
+async function resolveFallbackApkFile(appReleaseDir: string): Promise<{ apkPath: string; apkSizeBytes: number } | null> {
+  const apkPath = resolveSafeApkPath(appReleaseDir, 'app-release.apk');
+  if (!apkPath) return null;
+  try {
+    const stat = await fs.stat(apkPath);
+    if (!stat.isFile()) return null;
+    return { apkPath, apkSizeBytes: stat.size };
+  } catch {
+    return null;
+  }
+}
+
 export interface ApiDeps {
   readonly config: ServerConfig;
   readonly storage: StorageRepository;
@@ -222,6 +338,64 @@ export function createApiHandler(deps: ApiDeps) {
           activeRooms: deps.roomManager.activeCount,
           onlinePlayers: deps.getOnlineCount?.() ?? 0,
         });
+        return;
+      }
+
+      if (method === 'GET' && (pathname === '/api/app-version' || pathname === '/api/mobile/version')) {
+        const release = await readAndroidRelease(deps.config.appReleaseDir);
+        if (!release) {
+          sendJson(res, 200, { available: false });
+          return;
+        }
+        sendJson(res, 200, {
+          available: true,
+          versionCode: release.versionCode,
+          versionName: release.versionName,
+          downloadUrl: release.downloadUrl,
+          apkSizeBytes: release.apkSizeBytes,
+          minSupportedVersionCode: release.minSupportedVersionCode,
+          ...(release.changelog ? { changelog: release.changelog } : {}),
+        });
+        return;
+      }
+
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        (pathname === '/api/app-download' || pathname === '/downloads/mineduel-latest.apk')
+      ) {
+        const release = await readAndroidRelease(deps.config.appReleaseDir);
+        const fallback = release ? null : await resolveFallbackApkFile(deps.config.appReleaseDir);
+        const apkPath = release?.apkPath ?? fallback?.apkPath ?? null;
+        const apkSizeBytes = release?.apkSizeBytes ?? fallback?.apkSizeBytes ?? null;
+        if (!apkPath || apkSizeBytes === null) {
+          sendJson(res, 404, {
+            code: 'NOT_FOUND',
+            message: 'No Android APK release is currently available.',
+          });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Disposition': 'attachment; filename="MineDuel-latest.apk"',
+          'Content-Length': String(apkSizeBytes),
+          'Cache-Control': 'no-store',
+        });
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = createReadStream(apkPath);
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            sendJson(res, 500, { code: 'INTERNAL_ERROR', message: 'Failed to stream APK file.' });
+          } else {
+            res.destroy();
+          }
+        });
+        res.on('close', () => {
+          stream.destroy();
+        });
+        stream.pipe(res);
         return;
       }
 

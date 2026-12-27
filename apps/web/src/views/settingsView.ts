@@ -8,6 +8,7 @@ import {
   formatSoloCurveSummary,
 } from '../canvas/boardAnimations';
 import { BoardRenderer, type BoardRenderData } from '../canvas/boardRenderer';
+import type { InstalledAndroidAppInfo } from '../offline/appUpdate';
 import {
   BOARD_COLOR_PRESETS,
   DEFAULT_BOARD_COLORS,
@@ -219,6 +220,15 @@ export interface SettingsViewOptions {
   readonly isDebugModeEnabled?: () => boolean;
   readonly isOffline?: () => boolean;
   readonly hasPendingSettingsSync?: () => boolean;
+  readonly getInstalledAppInfo?: () => InstalledAndroidAppInfo | null;
+  readonly getAppUpdateState?: () => {
+    readonly checking: boolean;
+    readonly statusText: string;
+    readonly updateAvailable: boolean;
+    readonly latestVersionName: string | null;
+  };
+  readonly onCheckForAppUpdate?: () => void;
+  readonly onOpenAppUpdate?: () => void;
   readonly getSoloWinCurve?: () => SoloWinCurveConfig;
   readonly getSoloOpeningCurve?: () => SoloAnimationCurveConfig;
   readonly onChangeSoundPreset: (preset: SoundPresetId) => void;
@@ -413,6 +423,43 @@ export class SettingsViewController {
       `;
     }
     return `<div class="muted settings-toggle-desc">Not signed in — settings are saved locally on this device.</div>${offlineNote}`;
+  }
+
+  private renderAppUpdateDesc(installed: InstalledAndroidAppInfo): string {
+    const state = this.opts.getAppUpdateState?.();
+    const base = `Installed v${installed.versionName} (build ${installed.versionCode})`;
+    if (state?.checking) return `${base} · Checking...`;
+    if (state?.statusText) return `${base} · ${state.statusText}`;
+    if (state?.updateAvailable && state.latestVersionName) {
+      return `${base} · Update available (v${state.latestVersionName})`;
+    }
+    return base;
+  }
+
+  private renderAppUpdateActions(): string {
+    const state = this.opts.getAppUpdateState?.();
+    const offline = Boolean(this.opts.isOffline?.());
+    const checking = Boolean(state?.checking);
+    const checkBtn = `<button type="button" class="btn btn-sm" id="btn-settings-check-update"${checking || offline ? ' disabled' : ''}${offline ? ' title="Offline — connect to check for updates"' : ''}>${checking ? 'Checking...' : 'Check for updates'}</button>`;
+    const installBtn = state?.updateAvailable
+      ? `<button type="button" class="btn btn-primary btn-sm" id="btn-settings-install-update">Update</button>`
+      : '';
+    return `${checkBtn}${installBtn}`;
+  }
+
+  private renderAppUpdateRow(): string {
+    const installed = this.opts.getInstalledAppInfo?.() ?? null;
+    if (!installed) return '';
+    return `
+            <div class="settings-toggle-row" id="settings-app-update-row">
+              <div class="settings-toggle-meta">
+                <div class="settings-toggle-title">App Updates</div>
+                <div class="muted settings-toggle-desc" id="settings-app-update-desc">${escapeHtml(this.renderAppUpdateDesc(installed))}</div>
+              </div>
+              <div class="settings-app-update-actions" id="settings-app-update-actions">
+                ${this.renderAppUpdateActions()}
+              </div>
+            </div>`;
   }
 
   private getThemeDescription(theme: UiTheme): string {
@@ -965,6 +1012,7 @@ export class SettingsViewController {
               </div>
               <button type="button" class="btn btn-sm settings-feedback-btn" id="btn-settings-feedback"${this.opts.isOffline?.() ? ' disabled title="Offline — connect to send feedback"' : ''}>${FEEDBACK_ICON_SVG}<span>Send Feedback</span></button>
             </div>
+            ${this.renderAppUpdateRow()}
           </div>
         </section>
       </div>
@@ -1192,6 +1240,22 @@ export class SettingsViewController {
         feedbackBtn.setAttribute('title', 'Offline — connect to send feedback');
       } else {
         feedbackBtn.removeAttribute('title');
+      }
+    }
+
+    const installed = this.opts.getInstalledAppInfo?.() ?? null;
+    if (installed) {
+      const updateDesc = root.querySelector('#settings-app-update-desc');
+      if (updateDesc) updateDesc.textContent = this.renderAppUpdateDesc(installed);
+      const updateActions = root.querySelector('#settings-app-update-actions');
+      if (updateActions) {
+        updateActions.innerHTML = this.renderAppUpdateActions();
+        updateActions.querySelector('#btn-settings-check-update')?.addEventListener('click', () => {
+          this.opts.onCheckForAppUpdate?.();
+        });
+        updateActions.querySelector('#btn-settings-install-update')?.addEventListener('click', () => {
+          this.opts.onOpenAppUpdate?.();
+        });
       }
     }
 
@@ -1453,6 +1517,13 @@ export class SettingsViewController {
 
     root.querySelector('#btn-settings-feedback')?.addEventListener('click', () => {
       this.opts.onOpenFeedback?.();
+    });
+
+    root.querySelector('#btn-settings-check-update')?.addEventListener('click', () => {
+      this.opts.onCheckForAppUpdate?.();
+    });
+    root.querySelector('#btn-settings-install-update')?.addEventListener('click', () => {
+      this.opts.onOpenAppUpdate?.();
     });
   }
 
