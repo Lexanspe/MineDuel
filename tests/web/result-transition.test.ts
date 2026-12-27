@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeWipeTimings,
   MatchWipeTransitionController,
+  registerCoreWipeTransition,
+  runWipeTransition,
   WIPE_ENTER_MS,
   WIPE_EXIT_MS,
   WIPE_HOLD_MS,
@@ -193,6 +195,35 @@ describe('MatchWipeTransitionController', () => {
     expect(onCovered).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(fast.holdMs + fast.exitMs);
     expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards against overlapping transitions via run() / runWipeTransition() and supports force override', () => {
+    vi.useFakeTimers();
+    const container = createFakeContainer();
+    const controller = new MatchWipeTransitionController(container);
+    registerCoreWipeTransition(controller);
+
+    const firstCovered = vi.fn();
+    const secondCovered = vi.fn();
+    const forcedCovered = vi.fn();
+
+    try {
+      expect(runWipeTransition({ animate: true, onCovered: firstCovered })).toBe(true);
+      expect(runWipeTransition({ animate: true, onCovered: secondCovered })).toBe(false);
+
+      vi.advanceTimersByTime(WIPE_ENTER_MS);
+      expect(firstCovered).toHaveBeenCalledTimes(1);
+      expect(secondCovered).not.toHaveBeenCalled();
+
+      expect(runWipeTransition({ animate: true, force: true, onCovered: forcedCovered })).toBe(true);
+      vi.advanceTimersByTime(WIPE_ENTER_MS);
+      expect(forcedCovered).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(WIPE_HOLD_MS + WIPE_EXIT_MS);
+      expect(controller.isActive()).toBe(false);
+    } finally {
+      registerCoreWipeTransition(null);
+    }
   });
 });
 

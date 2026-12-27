@@ -77,7 +77,7 @@ describe('Bo3 inter-round countdown and Ready sync', () => {
     expect(defaults.matchFoundDelayMs).toBe(3000);
   });
 
-  it('separates MATCH_FOUND join delay from MATCH_COUNTDOWN and starts round timer at exact 0.00s', async () => {
+  it('keeps MATCH_FOUND join delay for queue matches and skips it for Private Room starts', async () => {
     server = await createGameServer({
       port: 0,
       storage: new InMemoryStorage(),
@@ -88,6 +88,7 @@ describe('Bo3 inter-round countdown and Ready sync', () => {
     const guest = await createTestClient(server.url, server.wsUrl, 'SepGuest');
 
     try {
+      // 1. Private Room match: skips MATCH_FOUND join delay and starts MATCH_COUNTDOWN immediately.
       host.send(C2S_EVENTS.ROOM_CREATE, {
         mode: 'no_guess',
         boardConfig: { width: 9, height: 9, mines: 10 },
@@ -103,29 +104,64 @@ describe('Bo3 inter-round countdown and Ready sync', () => {
       );
       host.send(C2S_EVENTS.ROOM_START, {});
 
-      const found = await host.waitFor<MatchFoundPayload>(S2C_EVENTS.MATCH_FOUND);
-      expect(typeof found.joinAtMs).toBe('number');
-      expect(typeof found.serverNowMs).toBe('number');
-      expect(found.joinAtMs! - found.serverNowMs!).toBe(200);
+      const roomFound = await host.waitFor<MatchFoundPayload>(S2C_EVENTS.MATCH_FOUND);
+      expect(roomFound.roomCode).toBe(rs.room.roomCode);
+      expect(roomFound.joinAtMs).toBe(roomFound.serverNowMs);
 
-      // MATCH_COUNTDOWN must not arrive before the MATCH_FOUND join window elapses.
+      const roomCd = await host.waitFor<MatchCountdownPayload>(
+        S2C_EVENTS.MATCH_COUNTDOWN,
+        (c) => c.matchId === roomFound.matchId && c.roundNumber === 1,
+        150,
+      );
+      expect(roomCd.playStartMs - roomCd.countdownStartMs).toBe(200);
+
+      const roomStarted = await host.waitFor<MatchStartedPayload>(
+        S2C_EVENTS.MATCH_STARTED,
+        (s) => s.matchId === roomFound.matchId && s.roundNumber === 1,
+        1000,
+      );
+      expect(roomStarted.playStartMs).toBe(roomStarted.serverNowMs);
+
+      host.send(C2S_EVENTS.GAME_FORFEIT, { matchId: roomFound.matchId });
+      await host.waitFor(S2C_EVENTS.MATCH_ENDED, (e: { matchId: string }) => e.matchId === roomFound.matchId);
+      host.send(C2S_EVENTS.ROOM_LEAVE, {});
+      guest.send(C2S_EVENTS.ROOM_LEAVE, {});
+      await new Promise((r) => setTimeout(r, 40));
+
+      // 2. Matchmaking queue match: keeps MATCH_FOUND join delay before MATCH_COUNTDOWN.
+      host.send(C2S_EVENTS.QUEUE_JOIN, { mode: 'no_guess', ranked: false });
+      guest.send(C2S_EVENTS.QUEUE_JOIN, { mode: 'no_guess', ranked: false });
+
+      const qFound = await host.waitFor<MatchFoundPayload>(
+        S2C_EVENTS.MATCH_FOUND,
+        (f) => f.matchId !== roomFound.matchId,
+      );
+      expect(qFound.roomCode).toBeNull();
+      expect(typeof qFound.joinAtMs).toBe('number');
+      expect(typeof qFound.serverNowMs).toBe('number');
+      expect(qFound.joinAtMs! - qFound.serverNowMs!).toBe(200);
+
       await expect(
-        host.waitFor<MatchCountdownPayload>(S2C_EVENTS.MATCH_COUNTDOWN, (c) => c.roundNumber === 1, 100),
+        host.waitFor<MatchCountdownPayload>(
+          S2C_EVENTS.MATCH_COUNTDOWN,
+          (c) => c.matchId === qFound.matchId && c.roundNumber === 1,
+          100,
+        ),
       ).rejects.toThrow();
 
-      const cd = await host.waitFor<MatchCountdownPayload>(
+      const qCd = await host.waitFor<MatchCountdownPayload>(
         S2C_EVENTS.MATCH_COUNTDOWN,
-        (c) => c.roundNumber === 1,
+        (c) => c.matchId === qFound.matchId && c.roundNumber === 1,
         1000,
       );
-      expect(cd.playStartMs - cd.countdownStartMs).toBe(200);
+      expect(qCd.playStartMs - qCd.countdownStartMs).toBe(200);
 
-      const started = await host.waitFor<MatchStartedPayload>(
+      const qStarted = await host.waitFor<MatchStartedPayload>(
         S2C_EVENTS.MATCH_STARTED,
-        (s) => s.roundNumber === 1,
+        (s) => s.matchId === qFound.matchId && s.roundNumber === 1,
         1000,
       );
-      expect(started.playStartMs).toBe(started.serverNowMs);
+      expect(qStarted.playStartMs).toBe(qStarted.serverNowMs);
     } finally {
       await host.close();
       await guest.close();

@@ -1014,6 +1014,7 @@ export class GameClient {
       case S2C_EVENTS.MATCH_FOUND: {
         const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_FOUND>['payload'];
         const hasDelay =
+          p.roomCode === null &&
           typeof p.joinAtMs === 'number' &&
           typeof p.serverNowMs === 'number' &&
           p.joinAtMs > p.serverNowMs;

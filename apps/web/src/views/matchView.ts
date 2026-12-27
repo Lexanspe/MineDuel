@@ -1013,7 +1013,9 @@ export class MatchViewController {
     this.clearPenaltyToastTimer();
     this.clearResultRevealTimer();
     this.clearIntermissionCountdownTimer();
-    this.wipeTransition?.cancel();
+    if (this.pendingRoundSwap) {
+      this.wipeTransition?.cancel();
+    }
     this.wipedRoundKey = null;
     this.hiddenCountdownRoundKey = null;
     this.pendingRoundSwap = false;
@@ -1581,9 +1583,10 @@ export class MatchViewController {
       this.pendingRoundSwap = true;
       this.clearIntermissionCountdownTimer();
       this.clearResultRevealTimer();
-      this.wipeTransition.play({
+      this.wipeTransition.run({
         animate: shouldAnimateResultTransition(this.isAnimationsEnabled()),
         subtitle: `ROUND ${m.roundNumber}`,
+        force: true,
         onCovered: () => {
           this.pendingRoundSwap = false;
           const latest = this.client.getSnapshot();

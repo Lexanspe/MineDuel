@@ -158,3 +158,10 @@ export function playResultTransition(options: {
   timer = setTimeout(cleanup, dur + 40);
   return cleanup;
 }
+
+export {
+  MatchWipeTransitionController,
+  registerCoreWipeTransition,
+  runWipeTransition,
+  type MatchWipeTransitionOptions,
+} from './matchWipeTransition';

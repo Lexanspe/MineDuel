@@ -222,7 +222,8 @@ export class MatchSession {
 
   start(): void {
     const nowMs = this.opts.config.clockNowMs();
-    const joinDelayMs = Math.max(0, this.opts.config.matchFoundDelayMs);
+    const isPrivateRoom = this.roomCode !== null;
+    const joinDelayMs = isPrivateRoom ? 0 : Math.max(0, this.opts.config.matchFoundDelayMs);
     const joinAtMs = nowMs + joinDelayMs;
     this.matchFoundJoinAtMs = joinDelayMs > 0 ? joinAtMs : null;
 

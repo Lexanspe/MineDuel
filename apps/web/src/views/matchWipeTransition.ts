@@ -37,6 +37,7 @@ export interface MatchWipeTransitionOptions {
   readonly animate: boolean;
   readonly subtitle?: string;
   readonly speed?: number;
+  readonly force?: boolean;
   readonly onCovered?: () => void;
   readonly onComplete?: () => void;
 }
@@ -57,6 +58,14 @@ export class MatchWipeTransitionController {
 
   getPhase(): MatchWipePhase {
     return this.phase;
+  }
+
+  run(options: MatchWipeTransitionOptions): boolean {
+    if (this.isActive() && !options.force) {
+      return false;
+    }
+    this.play(options);
+    return true;
   }
 
   play(options: MatchWipeTransitionOptions): void {
@@ -152,4 +161,19 @@ export class MatchWipeTransitionController {
     this.container.style?.removeProperty('--wipe-layer-ms');
     this.container.style?.removeProperty('--wipe-stagger-ms');
   }
+}
+
+let coreWipeController: MatchWipeTransitionController | null = null;
+
+export function registerCoreWipeTransition(controller: MatchWipeTransitionController | null): void {
+  coreWipeController = controller;
+}
+
+export function runWipeTransition(options: MatchWipeTransitionOptions): boolean {
+  if (!coreWipeController) {
+    options.onCovered?.();
+    options.onComplete?.();
+    return false;
+  }
+  return coreWipeController.run(options);
 }

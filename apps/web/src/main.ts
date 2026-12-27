@@ -69,7 +69,12 @@ import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
 import { isEditableEventTarget, isImeComposingKeyEvent } from './views/inputGuard';
 import { LobbyViewController } from './views/lobbyView';
 import { MatchViewController } from './views/matchView';
-import { computeWipeTimings, MatchWipeTransitionController } from './views/matchWipeTransition';
+import {
+  computeWipeTimings,
+  MatchWipeTransitionController,
+  registerCoreWipeTransition,
+  runWipeTransition,
+} from './views/matchWipeTransition';
 import { ProfileViewController } from './views/profileView';
 import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
@@ -140,6 +145,19 @@ if (!transitionLayer) {
 const matchFoundBannerSlot = transitionLayer.querySelector('#slot-match-found-banner') as HTMLElement;
 const matchWipeSlot = transitionLayer.querySelector('#slot-match-wipe') as HTMLElement;
 const matchWipe = new MatchWipeTransitionController(matchWipeSlot, () => matchWipeSpeed);
+registerCoreWipeTransition(matchWipe);
+
+const runCoreWipe = (opts: {
+  onCovered: () => void;
+  subtitle?: string;
+  force?: boolean;
+  onComplete?: () => void;
+}): boolean =>
+  runWipeTransition({
+    animate: enableAnimations && !prefersReducedMotion(),
+    speed: matchWipeSpeed,
+    ...opts,
+  });
 
 const apiBaseUrl = window.location.origin;
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -228,9 +246,8 @@ const triggerPreMatchWipe = (targetMatchId: string, bestOf: number): void => {
     clearInterval(preMatchBannerTimer);
     preMatchBannerTimer = null;
   }
-  matchWipe.play({
-    animate: enableAnimations && !prefersReducedMotion(),
-    speed: matchWipeSpeed,
+  runCoreWipe({
+    force: true,
     subtitle: bestOf > 1 ? 'ROUND 1' : undefined,
     onCovered: () => {
       if (activePreMatchId !== targetMatchId) return;
@@ -1011,7 +1028,7 @@ const render = (): void => {
     mainSlot.innerHTML = lobbyView.render(snap);
     lobbyView.bind(mainSlot);
     lobbyView.syncQueueTicker(snap, mainSlot);
-    if (viewChanged) triggerMainEnter();
+    if (viewChanged && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -1216,24 +1233,29 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
   modalSlot.querySelector('#btn-confirm-accept')?.addEventListener('click', () => {
     if (confirmModal === 'leave_match') {
       confirmModal = null;
-      const cur = client.getSnapshot();
-      client.forfeitMatch();
-      if (cur.room) client.leaveRoom();
-      client.clearMatchView();
-      viewingReplay = false;
-      viewingProfile = false;
-      viewingSolo = false;
-      viewingSettings = false;
-      activeTab = 'play';
-      lobbyView.setActiveTab('play');
-      clearRoomQueryParam();
-      router.push({ view: 'lobby', tab: 'play' });
-      void lobbyView.refreshData();
-      render();
-      setTimeout(() => {
-        void client.refreshProfile();
-        void lobbyView.refreshData();
-      }, 300);
+      renderConfirmModal(client.getSnapshot());
+      runCoreWipe({
+        onCovered: () => {
+          const cur = client.getSnapshot();
+          client.forfeitMatch();
+          if (cur.room) client.leaveRoom();
+          client.clearMatchView();
+          viewingReplay = false;
+          viewingProfile = false;
+          viewingSolo = false;
+          viewingSettings = false;
+          activeTab = 'play';
+          lobbyView.setActiveTab('play');
+          clearRoomQueryParam();
+          router.push({ view: 'lobby', tab: 'play' });
+          void lobbyView.refreshData();
+          render();
+          setTimeout(() => {
+            void client.refreshProfile();
+            void lobbyView.refreshData();
+          }, 300);
+        },
+      });
       return;
     }
 
@@ -1671,20 +1693,29 @@ const goHome = (): void => {
     return;
   }
 
-  closeAllOverlaysSilently();
-  if (decision.closeReplay) viewingReplay = false;
-  if (decision.closeProfile) viewingProfile = false;
-  if (decision.closeSolo) viewingSolo = false;
-  if (decision.closeSettings) viewingSettings = false;
-  if (decision.closeDebugLab) viewingDebugLab = false;
-  if (decision.leaveRoom) client.leaveRoom();
-  if (decision.clearMatch) client.clearMatchView();
-  activeTab = 'play';
-  lobbyView.setActiveTab('play');
-  clearRoomQueryParam();
-  router.push({ view: 'lobby', tab: 'play' });
-  void lobbyView.refreshData();
-  render();
+  const finishGoHome = () => {
+    closeAllOverlaysSilently();
+    if (decision.closeReplay) viewingReplay = false;
+    if (decision.closeProfile) viewingProfile = false;
+    if (decision.closeSolo) viewingSolo = false;
+    if (decision.closeSettings) viewingSettings = false;
+    if (decision.closeDebugLab) viewingDebugLab = false;
+    if (decision.leaveRoom) client.leaveRoom();
+    if (decision.clearMatch) client.clearMatchView();
+    activeTab = 'play';
+    lobbyView.setActiveTab('play');
+    clearRoomQueryParam();
+    router.push({ view: 'lobby', tab: 'play' });
+    void lobbyView.refreshData();
+    render();
+  };
+
+  if (decision.clearMatch) {
+    runCoreWipe({ onCovered: finishGoHome });
+    return;
+  }
+
+  finishGoHome();
 };
 
 const handleLogout = (): void => {
@@ -2072,36 +2103,44 @@ const matchView = new MatchViewController(
   client,
   openReplay,
   () => {
-    closeAllOverlaysSilently();
-    viewingReplay = false;
-    viewingProfile = false;
-    const cur = client.getSnapshot();
-    if (cur.room) client.leaveRoom();
-    client.clearMatchView();
-    clearRoomQueryParam();
-    router.push({ view: 'lobby', tab: 'play' });
-    void lobbyView.refreshData();
-    render();
+    runCoreWipe({
+      onCovered: () => {
+        closeAllOverlaysSilently();
+        viewingReplay = false;
+        viewingProfile = false;
+        const cur = client.getSnapshot();
+        if (cur.room) client.leaveRoom();
+        client.clearMatchView();
+        clearRoomQueryParam();
+        router.push({ view: 'lobby', tab: 'play' });
+        void lobbyView.refreshData();
+        render();
+      },
+    });
   },
   () => enableAnimations,
   (username) => openProfile(username),
   soundEngine,
   (mode, isRanked) => {
-    closeAllOverlaysSilently();
-    viewingReplay = false;
-    viewingProfile = false;
-    viewingSettings = false;
-    const cur = client.getSnapshot();
-    if (cur.room) client.leaveRoom();
-    client.clearMatchView();
-    clearRoomQueryParam();
-    router.push({ view: 'lobby', tab: 'play' });
-    void lobbyView.refreshData();
-    const after = client.getSnapshot();
-    if (after.user && (!isRanked || !after.user.isGuest)) {
-      client.joinQueue(mode, isRanked);
-    }
-    render();
+    runCoreWipe({
+      onCovered: () => {
+        closeAllOverlaysSilently();
+        viewingReplay = false;
+        viewingProfile = false;
+        viewingSettings = false;
+        const cur = client.getSnapshot();
+        if (cur.room) client.leaveRoom();
+        client.clearMatchView();
+        clearRoomQueryParam();
+        router.push({ view: 'lobby', tab: 'play' });
+        void lobbyView.refreshData();
+        const after = client.getSnapshot();
+        if (after.user && (!isRanked || !after.user.isGuest)) {
+          client.joinQueue(mode, isRanked);
+        }
+        render();
+      },
+    });
   },
   () => uiTheme,
   () => openSettings(),
