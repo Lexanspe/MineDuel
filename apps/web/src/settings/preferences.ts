@@ -273,21 +273,44 @@ export function saveColorsSynced(synced: boolean): void {
   }
 }
 
+export function syncNativeThemeChrome(bgHex: string, navHex: string, isLight: boolean): void {
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+    if (!meta && document.head && typeof document.createElement === 'function') {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    if (meta) {
+      meta.content = bgHex;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const bridge = (
+      window as unknown as {
+        MineDuelAndroid?: { setSystemBarsColor?: (bg: string, nav: string, light: boolean) => void };
+      }
+    ).MineDuelAndroid;
+    bridge?.setSystemBarsColor?.(bgHex, navHex, isLight);
+  }
+}
+
 export function applySiteColorPreset(presetId: string): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const rootEl = document.documentElement;
   const valid = isSiteColorPresetId(presetId) ? presetId : DEFAULT_SITE_COLOR_PRESET;
+  const palette = getSiteThemePalette(valid);
   rootEl.setAttribute('data-site-theme', valid);
   if (valid === 'default') {
     for (const key of SITE_THEME_CSS_VARS) {
       rootEl.style.removeProperty(key);
     }
-    return;
+  } else {
+    for (const key of SITE_THEME_CSS_VARS) {
+      rootEl.style.setProperty(key, palette[key]);
+    }
   }
-  const palette = getSiteThemePalette(valid);
-  for (const key of SITE_THEME_CSS_VARS) {
-    rootEl.style.setProperty(key, palette[key]);
-  }
+  syncNativeThemeChrome(palette['--bg'], palette['--bg'], valid === 'parchment');
 }
 
 export function matchBoardColorPreset(colors: BoardColors): string | null {

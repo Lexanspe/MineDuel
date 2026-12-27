@@ -1,5 +1,7 @@
 package com.mineduel.app;
 
+import android.app.ActivityManager;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -7,6 +9,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -19,12 +22,21 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
-    private static final int APP_BG_COLOR = Color.parseColor("#262522");
+    private static final int DEFAULT_BG_COLOR = Color.parseColor("#262522");
+    private static final String THEME_PREFS_NAME = "mineduel_theme";
+    private static final String KEY_BG_COLOR = "bg_color";
+    private static final String KEY_NAV_COLOR = "nav_color";
+    private static final String KEY_IS_LIGHT = "is_light";
+
+    private int currentBgColor = DEFAULT_BG_COLOR;
+    private int currentNavColor = DEFAULT_BG_COLOR;
+    private boolean currentIsLight = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
+        loadSavedThemeColors();
         configureSystemBarsAndEdgeToEdge();
         configureBackNavigation();
     }
@@ -33,15 +45,20 @@ public class MainActivity extends BridgeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            applyLightSystemBarIcons(getWindow());
+            applySystemBarIconContrast(getWindow(), currentIsLight);
         }
+    }
+
+    private void loadSavedThemeColors() {
+        SharedPreferences prefs = getSharedPreferences(THEME_PREFS_NAME, MODE_PRIVATE);
+        currentBgColor = prefs.getInt(KEY_BG_COLOR, DEFAULT_BG_COLOR);
+        currentNavColor = prefs.getInt(KEY_NAV_COLOR, DEFAULT_BG_COLOR);
+        currentIsLight = prefs.getBoolean(KEY_IS_LIGHT, false);
     }
 
     private void configureSystemBarsAndEdgeToEdge() {
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
-        window.getDecorView().setBackgroundColor(APP_BG_COLOR);
-        setLegacySystemBarColors(window, APP_BG_COLOR);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = window.getAttributes();
@@ -54,49 +71,102 @@ public class MainActivity extends BridgeActivity {
             window.setNavigationBarContrastEnforced(false);
         }
 
-        applyLightSystemBarIcons(window);
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView != null) {
+            webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            webView.addJavascriptInterface(new ThemeBridge(), "MineDuelAndroid");
+            ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+
+                ViewGroup.LayoutParams params = view.getLayoutParams();
+                if (params instanceof ViewGroup.MarginLayoutParams mlp) {
+                    mlp.leftMargin = bars.left;
+                    mlp.topMargin = bars.top;
+                    mlp.rightMargin = bars.right;
+                    mlp.bottomMargin = Math.max(bars.bottom, ime.bottom);
+                    view.setLayoutParams(mlp);
+                }
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(webView);
+        }
+
+        applyThemeColors(currentBgColor, currentNavColor, currentIsLight);
+    }
+
+    private void applyThemeColors(int bgColor, int navColor, boolean isLight) {
+        currentBgColor = bgColor;
+        currentNavColor = navColor;
+        currentIsLight = isLight;
+
+        Window window = getWindow();
+        window.getDecorView().setBackgroundColor(bgColor);
+        setLegacySystemBarColors(window, bgColor, navColor);
+        applySystemBarIconContrast(window, isLight);
+        applyTaskDescription(bgColor);
 
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-        if (webView == null) {
-            return;
-        }
-
-        webView.setBackgroundColor(APP_BG_COLOR);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        if (webView.getParent() instanceof View parentView) {
-            parentView.setBackgroundColor(APP_BG_COLOR);
-        }
-
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
-            Insets bars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-            );
-            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-
-            ViewGroup.LayoutParams params = view.getLayoutParams();
-            if (params instanceof ViewGroup.MarginLayoutParams mlp) {
-                mlp.leftMargin = bars.left;
-                mlp.topMargin = bars.top;
-                mlp.rightMargin = bars.right;
-                mlp.bottomMargin = Math.max(bars.bottom, ime.bottom);
-                view.setLayoutParams(mlp);
+        if (webView != null) {
+            webView.setBackgroundColor(bgColor);
+            if (webView.getParent() instanceof View parentView) {
+                parentView.setBackgroundColor(bgColor);
             }
-            return WindowInsetsCompat.CONSUMED;
-        });
-        ViewCompat.requestApplyInsets(webView);
+        }
+    }
+
+    private void applyTaskDescription(int bgColor) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setTaskDescription(new ActivityManager.TaskDescription.Builder().setPrimaryColor(bgColor).build());
+        } else {
+            setTaskDescriptionDeprecated(bgColor);
+        }
     }
 
     @SuppressWarnings("deprecation")
-    private void setLegacySystemBarColors(Window window, int color) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(color);
-        window.setNavigationBarColor(color);
+    private void setTaskDescriptionDeprecated(int bgColor) {
+        setTaskDescription(new ActivityManager.TaskDescription(null, null, bgColor));
     }
 
-    private void applyLightSystemBarIcons(Window window) {
+    @SuppressWarnings("deprecation")
+    private void setLegacySystemBarColors(Window window, int statusColor, int navColor) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(statusColor);
+        window.setNavigationBarColor(navColor);
+    }
+
+    private void applySystemBarIconContrast(Window window, boolean isLight) {
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
-        controller.setAppearanceLightStatusBars(false);
-        controller.setAppearanceLightNavigationBars(false);
+        controller.setAppearanceLightStatusBars(isLight);
+        controller.setAppearanceLightNavigationBars(isLight);
+    }
+
+    private static int parseHexColor(String hex, int fallback) {
+        if (hex == null || !hex.matches("^#[0-9a-fA-F]{6}$")) {
+            return fallback;
+        }
+        try {
+            return Color.parseColor(hex);
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
+    }
+
+    private final class ThemeBridge {
+        @JavascriptInterface
+        public void setSystemBarsColor(String bgHex, String navHex, boolean isLight) {
+            int parsedBg = parseHexColor(bgHex, DEFAULT_BG_COLOR);
+            int parsedNav = parseHexColor(navHex, parsedBg);
+            SharedPreferences prefs = getSharedPreferences(THEME_PREFS_NAME, MODE_PRIVATE);
+            prefs.edit()
+                .putInt(KEY_BG_COLOR, parsedBg)
+                .putInt(KEY_NAV_COLOR, parsedNav)
+                .putBoolean(KEY_IS_LIGHT, isLight)
+                .apply();
+            runOnUiThread(() -> applyThemeColors(parsedBg, parsedNav, isLight));
+        }
     }
 
     private void configureBackNavigation() {

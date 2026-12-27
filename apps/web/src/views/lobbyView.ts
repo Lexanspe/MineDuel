@@ -51,6 +51,8 @@ export class LobbyViewController {
     private readonly isOffline?: () => boolean,
     private readonly onNetworkFailure?: (err: unknown) => void,
     private readonly onNetworkSuccess?: () => void,
+    private readonly isReconnecting?: () => boolean,
+    private readonly onReconnect?: () => void,
   ) {}
 
   setActiveTab(tab: PrimaryTab): void {
@@ -115,6 +117,7 @@ export class LobbyViewController {
       snap.queueRanked === null ? '' : snap.queueRanked ? '1' : '0',
       snap.connectionStatus,
       this.isOffline?.() ? '1' : '0',
+      this.isReconnecting?.() ? '1' : '0',
       this.lbMode,
       this.loadedForUserId ?? '',
       this.leaderboard.map((e) => `${e.userId}:${e.elo}`).join(','),
@@ -360,7 +363,7 @@ export class LobbyViewController {
 
           ${
             offline
-              ? `<div class="play-offline-note">Offline — connect to play online</div>`
+              ? `<div class="play-offline-note"><span>Offline — connect to play online</span>${this.onReconnect ? `<button type="button" class="btn btn-sm" id="btn-lobby-reconnect"${this.isReconnecting?.() ? ' disabled' : ''}>${this.isReconnecting?.() ? 'Connecting...' : 'Reconnect'}</button>` : ''}</div>`
               : isGuest && effectiveRanked
                 ? `<div class="play-guest-note">
                     <span>Ranked matchmaking requires a free account.</span>
@@ -547,6 +550,9 @@ export class LobbyViewController {
     root.querySelector('#btn-hero-guest')?.addEventListener('click', () => {
       if (this.isOffline?.()) return;
       void this.client.loginAsGuest().catch((err) => this.onNetworkFailure?.(err));
+    });
+    root.querySelector('#btn-lobby-reconnect')?.addEventListener('click', () => {
+      this.onReconnect?.();
     });
     root.querySelector('#btn-hero-register')?.addEventListener('click', () => {
       this.onOpenAuth('register');

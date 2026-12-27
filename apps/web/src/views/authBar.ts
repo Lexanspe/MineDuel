@@ -12,6 +12,9 @@ const TOPBAR_ICON_SETTINGS =
 const TOPBAR_ICON_USER =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
 
+const TOPBAR_ICON_RETRY =
+  '<svg class="topbar-retry-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+
 const NAV_ICON_PLAY =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
 
@@ -58,6 +61,8 @@ export class AuthBarController {
     private readonly isViewingDebugLab?: () => boolean,
     private readonly onOpenDebugLab?: () => void,
     private readonly isOffline?: () => boolean,
+    private readonly isReconnecting?: () => boolean,
+    private readonly onReconnect?: () => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
@@ -96,6 +101,7 @@ export class AuthBarController {
       this.isDebugModeEnabled?.() ? '1' : '0',
       this.isViewingDebugLab?.() ? '1' : '0',
       this.isOffline?.() ? '1' : '0',
+      this.isReconnecting?.() ? '1' : '0',
       this.getActiveTab?.() ?? '',
       this.modalMode ?? '',
       this.modalError,
@@ -167,6 +173,7 @@ export class AuthBarController {
 
   render(snap: ClientSnapshot): string {
     const offline = Boolean(this.isOffline?.());
+    const reconnecting = Boolean(this.isReconnecting?.());
     const showConnWarning = offline || Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
     const connClass =
       !offline && (snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING')
@@ -179,6 +186,10 @@ export class AuthBarController {
         : snap.connectionStatus === 'CONNECTING'
           ? 'Connecting'
           : 'Offline';
+    const offlineRetryBtnHtml =
+      offline && this.onReconnect
+        ? `<button type="button" class="topbar-offline-retry-btn${reconnecting ? ' is-spinning' : ''}" id="btn-offline-reconnect"${reconnecting ? ' disabled' : ''} aria-label="${reconnecting ? 'Connecting' : 'Reconnect'}">${TOPBAR_ICON_RETRY}<span>${reconnecting ? 'Connecting...' : 'Reconnect'}</span></button>`
+        : '';
 
     const hasOnline = !offline && snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
@@ -286,7 +297,7 @@ export class AuthBarController {
               title="${escapeHtml(onlineAria)}"
               ${hasOnline ? '' : 'hidden'}
             ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
-            ${showConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
+            ${showConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>${offlineRetryBtnHtml}` : ''}
           </div>
           ${feedbackBtnHtml}
           <div class="topbar-right">
@@ -316,6 +327,10 @@ export class AuthBarController {
     });
     root.querySelector('#btn-topbar-feedback')?.addEventListener('click', () => this.onOpenFeedback?.());
     root.querySelector('#btn-open-settings')?.addEventListener('click', () => this.onOpenSettings?.());
+    root.querySelector('#btn-offline-reconnect')?.addEventListener('click', () => {
+      this.client.clearError();
+      this.onReconnect?.();
+    });
     root.querySelector('#btn-reconnect')?.addEventListener('click', () => {
       this.client.clearError();
       this.client.connectSocket();

@@ -120,6 +120,7 @@ export class GameClient {
   private readonly storage: KeyValueStorage;
   private readonly fetchImpl: typeof fetch;
   private readonly tokenKey: string;
+  private readonly cachedUserKey: string;
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
   private readonly stableConnectionMs: number;
@@ -160,7 +161,9 @@ export class GameClient {
     this.socketFactory = options.socketFactory;
     this.storage = options.storage;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.tokenKey = `${options.storageKeyPrefix ?? 'ms_comp'}_token`;
+    const prefix = options.storageKeyPrefix ?? 'ms_comp';
+    this.tokenKey = `${prefix}_token`;
+    this.cachedUserKey = `${prefix}_user`;
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 400;
     this.reconnectMaxDelayMs = options.reconnectMaxDelayMs ?? 8000;
     this.stableConnectionMs = options.stableConnectionMs ?? 3000;
@@ -212,18 +215,77 @@ export class GameClient {
 
   // ---- Auth HTTP Helpers ----
 
+  private saveCachedUser(user: UserProfile): void {
+    try {
+      this.storage.setItem(this.cachedUserKey, JSON.stringify(user));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private loadCachedUser(): UserProfile | null {
+    try {
+      const raw = this.storage.getItem(this.cachedUserKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<UserProfile> | null;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.userId !== 'string' ||
+        typeof parsed.username !== 'string' ||
+        typeof parsed.isGuest !== 'boolean'
+      ) {
+        return null;
+      }
+      return parsed as UserProfile;
+    } catch {
+      return null;
+    }
+  }
+
+  private clearStoredAuth(): void {
+    this.storage.removeItem(this.tokenKey);
+    this.storage.removeItem(this.cachedUserKey);
+  }
+
+  hydrateCachedSession(): boolean {
+    if (this.state.token && this.state.user) return true;
+    const token = this.storage.getItem(this.tokenKey);
+    const cachedUser = this.loadCachedUser();
+    if (!token || !cachedUser) return false;
+    this.state = { ...this.state, token, user: cachedUser };
+    this.emit();
+    return true;
+  }
+
   async restoreSession(): Promise<boolean> {
     const token = this.storage.getItem(this.tokenKey);
-    if (!token) return false;
+    if (!token) {
+      this.storage.removeItem(this.cachedUserKey);
+      return false;
+    }
+    if (!this.state.user) {
+      const cachedUser = this.loadCachedUser();
+      if (cachedUser) {
+        this.state = { ...this.state, token, user: cachedUser };
+        this.emit();
+      }
+    }
     try {
       const res = await this.fetchImpl(`${this.apiBaseUrl}/api/auth/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (res.status === 401 || res.status === 403) {
+        this.clearStoredAuth();
+        this.state = { ...this.state, token: null, user: null };
+        this.emit();
+        return false;
+      }
       if (!res.ok) {
-        this.storage.removeItem(this.tokenKey);
         return false;
       }
       const data = (await res.json()) as { user: UserProfile };
+      this.saveCachedUser(data.user);
       this.state = { ...this.state, token, user: data.user };
       this.emit();
       this.connectSocket();
@@ -283,6 +345,7 @@ export class GameClient {
       });
       if (!res.ok) return;
       const data = (await res.json()) as { user: UserProfile };
+      this.saveCachedUser(data.user);
       this.state = { ...this.state, user: data.user };
       this.emit();
     } catch {
@@ -312,7 +375,7 @@ export class GameClient {
   }
 
   logout(): void {
-    this.storage.removeItem(this.tokenKey);
+    this.clearStoredAuth();
     this.disconnect();
     this.pendingFlags.clear();
     this.recentlyEndedMatchIds.clear();
@@ -335,6 +398,7 @@ export class GameClient {
 
   private applyAuth(auth: AuthResponse): void {
     this.storage.setItem(this.tokenKey, auth.token);
+    this.saveCachedUser(auth.user);
     this.state = { ...this.state, token: auth.token, user: auth.user, lastError: null };
     this.emit();
     this.connectSocket();
@@ -428,6 +492,7 @@ export class GameClient {
       throw new Error((data as { message?: string }).message ?? 'Failed to update visibility');
     }
     const typed = data as ProfileVisibilityResponse;
+    this.saveCachedUser(typed.user);
     this.state = { ...this.state, user: typed.user };
     this.emit();
     return typed;
@@ -467,6 +532,7 @@ export class GameClient {
     }
     const typed = data as { settings: UserSettings; user?: UserProfile };
     if (typed.user) {
+      this.saveCachedUser(typed.user);
       this.state = { ...this.state, user: typed.user };
       this.emit();
     }
@@ -860,6 +926,7 @@ export class GameClient {
           typeof p.onlineCount === 'number' && Number.isFinite(p.onlineCount)
             ? Math.max(0, Math.floor(p.onlineCount))
             : this.state.onlineCount;
+        this.saveCachedUser(p.user);
         this.state = {
           ...this.state,
           connectionStatus: 'CONNECTED',
@@ -1399,6 +1466,9 @@ export class GameClient {
           }
         }
 
+        if (nextUser) {
+          this.saveCachedUser(nextUser);
+        }
         this.state = {
           ...this.state,
           user: nextUser,

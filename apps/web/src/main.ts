@@ -70,7 +70,11 @@ import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
 import { SoloRunStore } from './solo/soloStorage';
-import { isLikelyNetworkError, NetworkStatusTracker } from './offline/networkStatus';
+import {
+  isLikelyNetworkError,
+  NetworkStatusTracker,
+  probeServerHealth,
+} from './offline/networkStatus';
 import { registerServiceWorker } from './offline/registerSw';
 import { attachGlobalBreadcrumbListeners, BreadcrumbTracker } from './telemetry/breadcrumbs';
 import { SoloViewController } from './views/soloView';
@@ -1332,6 +1336,10 @@ const authBar = new AuthBarController(
   () => viewingDebugLab,
   () => openDebugLab(),
   () => networkStatus.isOffline(),
+  () => networkStatus.isReconnecting(),
+  () => {
+    void networkStatus.attemptReconnect();
+  },
 );
 const openDebugLab = (pushUrl = true): void => {
   if (!debugModeEnabled) return;
@@ -1560,6 +1568,10 @@ const lobbyView = new LobbyViewController(
     }
   },
   () => networkStatus.reportNetworkSuccess(),
+  () => networkStatus.isReconnecting(),
+  () => {
+    void networkStatus.attemptReconnect();
+  },
 );
 const roomView = new RoomViewController(
   client,
@@ -1851,32 +1863,12 @@ client.subscribe((snap) => {
   render();
 });
 
-networkStatus.subscribe((offline) => {
-  if (offline) {
-    render();
-    return;
-  }
-  const snap = client.getSnapshot();
-  if (!snap.user) {
-    void client
-      .restoreSession()
-      .then((restored) => {
-        if (!restored && !client.getSnapshot().token) {
-          client.connectPresence();
-        }
-        void flushSettingsSync();
-        void soloView.syncCloud();
-        if (lastRenderedView === 'lobby' && (activeTab === 'leaderboard' || activeTab === 'history')) {
-          void lobbyView.refreshData();
-        }
-        render();
-      })
-      .catch(() => {
-        render();
-      });
-    return;
-  }
-  if (snap.connectionStatus === 'DISCONNECTED') {
+const handleReconnectOnline = async (): Promise<void> => {
+  const restored = await client.restoreSession();
+  const after = client.getSnapshot();
+  if (!restored && !after.token) {
+    client.connectPresence();
+  } else if (after.token && after.connectionStatus === 'DISCONNECTED') {
     client.connectSocket();
   }
   void flushSettingsSync();
@@ -1885,13 +1877,30 @@ networkStatus.subscribe((offline) => {
     void lobbyView.refreshData();
   }
   render();
+};
+
+networkStatus.configureReconnect({
+  probe: () => probeServerHealth(apiBaseUrl),
+  onReconnected: () => {
+    void handleReconnectOnline();
+  },
+});
+
+networkStatus.subscribe((offline, _reconnecting) => {
+  if (offline) {
+    render();
+    return;
+  }
+  render();
 });
 
 async function bootstrap(): Promise<void> {
+  // Hydrate cached signed-in user immediately so offline launch never flashes logged-out UI.
+  client.hydrateCachedSession();
   if (!networkStatus.isOffline()) {
     const restored = await client.restoreSession();
     // Deep-link support: if opening /?room=CODE while signed out, jump straight in as Guest!
-    if (!restored && pendingRoomCode) {
+    if (!restored && !client.getSnapshot().token && pendingRoomCode) {
       try {
         await client.loginAsGuest();
       } catch (err) {
@@ -1901,9 +1910,16 @@ async function bootstrap(): Promise<void> {
         // Leave on landing screen if guest creation fails
       }
     }
-    if (!client.getSnapshot().token && !networkStatus.isOffline()) {
+    if (!restored && client.getSnapshot().token) {
+      const reachable = await probeServerHealth(apiBaseUrl);
+      if (!reachable) {
+        networkStatus.reportNetworkFailure();
+      }
+    } else if (!client.getSnapshot().token && !networkStatus.isOffline()) {
       client.connectPresence();
     }
+  } else {
+    networkStatus.ensureProbeScheduled();
   }
   if (initialRoute.view === 'lobby' && initialRoute.tab !== 'play') {
     lobbyView.setActiveTab(initialRoute.tab);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import { createMemoryStorage, GameClient, type ClientSnapshot } from '@minesweeper/client-sdk';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import { isLikelyNetworkError, NetworkStatusTracker } from '../../apps/web/src/offline/networkStatus';
 import { canRegisterServiceWorker } from '../../apps/web/src/offline/registerSw';
@@ -9,6 +9,7 @@ import {
   generateServiceWorkerScript,
 } from '../../apps/web/src/offline/swRules';
 import {
+  applySiteColorPreset,
   clearPendingSettingsSync,
   loadPendingSettingsSync,
   PENDING_SETTINGS_SYNC_KEY,
@@ -342,5 +343,274 @@ describe('Offline Mode & Service Worker', () => {
     const playOnlineHtml = lobby.render(makeSnap({ connectionStatus: 'CONNECTED', user: { userId: 'u1', username: 'Alice', isGuest: false, noGuessElo: 1200, classicElo: 1200, noGuessWins: 0, noGuessLosses: 0, noGuessDraws: 0, classicWins: 0, classicLosses: 0, classicDraws: 0, isProfilePublic: true, createdAtMs: 0 } }));
     expect(playOnlineHtml).not.toContain('Offline — connect to play online');
     expect(playOnlineHtml).not.toMatch(/id="btn-play-find-match"[^>]*disabled/);
+  });
+
+  it('syncs meta theme-color and Android native system bar bridge for site theme presets', () => {
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const attrs = new Map<string, string>();
+    const styles = new Map<string, string>();
+    const metaEl = { name: 'theme-color', content: '' };
+    const bridgeSpy = vi.fn();
+
+    (globalThis as { document?: unknown }).document = {
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        style: {
+          setProperty: (k: string, v: string) => styles.set(k, v),
+          removeProperty: (k: string) => styles.delete(k),
+        },
+      },
+      querySelector: (sel: string) => (sel === 'meta[name="theme-color"]' ? metaEl : null),
+      createElement: () => metaEl,
+      head: { appendChild: () => {} },
+    };
+    (globalThis as { window?: unknown }).window = {
+      MineDuelAndroid: { setSystemBarsColor: bridgeSpy },
+    };
+
+    try {
+      applySiteColorPreset('midnight');
+      expect(metaEl.content).toBe('#171c26');
+      expect(bridgeSpy).toHaveBeenLastCalledWith('#171c26', '#171c26', false);
+
+      applySiteColorPreset('slate');
+      expect(metaEl.content).toBe('#1f242b');
+      expect(bridgeSpy).toHaveBeenLastCalledWith('#1f242b', '#1f242b', false);
+
+      applySiteColorPreset('default');
+      expect(metaEl.content).toBe('#262522');
+      expect(bridgeSpy).toHaveBeenLastCalledWith('#262522', '#262522', false);
+
+      applySiteColorPreset('parchment');
+      expect(metaEl.content).toBe('#e8e2d5');
+      expect(bridgeSpy).toHaveBeenLastCalledWith('#e8e2d5', '#e8e2d5', true);
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+      (globalThis as { window?: unknown }).window = prevWin;
+    }
+  });
+
+  it('preserves cached signed-in user offline and clears only on 401/403 or logout', async () => {
+    const storage = createMemoryStorage();
+    const user = {
+      userId: 'u_cached',
+      username: 'Lexanspe',
+      isGuest: false,
+      noGuessElo: 1300,
+      classicElo: 1200,
+      noGuessWins: 5,
+      noGuessLosses: 2,
+      noGuessDraws: 0,
+      classicWins: 0,
+      classicLosses: 0,
+      classicDraws: 0,
+      isProfilePublic: true,
+      createdAtMs: 1,
+    };
+    const fakeSocket = () => ({
+      isOpen: false,
+      send: () => {},
+      close: () => {},
+      onOpen: () => {},
+      onMessage: () => {},
+      onClose: () => {},
+      onError: () => {},
+    });
+
+    const fetchMock = vi.fn<typeof fetch>();
+    const client = new GameClient({
+      apiBaseUrl: 'https://mineduel.example',
+      wsBaseUrl: 'wss://mineduel.example/ws',
+      socketFactory: fakeSocket,
+      storage,
+      fetchImpl: fetchMock,
+    });
+
+    // Successful login saves both token and cached user profile.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ token: 'tok_123', user }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await client.login('Lexanspe', 'secret123');
+    expect(storage.getItem('ms_comp_token')).toBe('tok_123');
+    expect(JSON.parse(storage.getItem('ms_comp_user') ?? 'null')).toMatchObject({
+      userId: 'u_cached',
+      username: 'Lexanspe',
+    });
+
+    // Offline client hydrates cached user immediately without calling fetch.
+    const offlineFetch = vi.fn<typeof fetch>();
+    const offlineClient = new GameClient({
+      apiBaseUrl: 'https://mineduel.example',
+      wsBaseUrl: 'wss://mineduel.example/ws',
+      socketFactory: fakeSocket,
+      storage,
+      fetchImpl: offlineFetch,
+    });
+    expect(offlineClient.hydrateCachedSession()).toBe(true);
+    expect(offlineClient.getSnapshot().user?.username).toBe('Lexanspe');
+    expect(offlineFetch).not.toHaveBeenCalled();
+
+    // Network error during restoreSession preserves cached user & token.
+    offlineFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await offlineClient.restoreSession()).toBe(false);
+    expect(offlineClient.getSnapshot().user?.username).toBe('Lexanspe');
+    expect(storage.getItem('ms_comp_token')).toBe('tok_123');
+
+    // Transient 503 preserves cached user & token.
+    offlineFetch.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    expect(await offlineClient.restoreSession()).toBe(false);
+    expect(offlineClient.getSnapshot().user?.username).toBe('Lexanspe');
+    expect(storage.getItem('ms_comp_token')).toBe('tok_123');
+
+    // Real 401 clears stored token, cached user, and active user state.
+    offlineFetch.mockResolvedValueOnce(new Response('unauthorized', { status: 401 }));
+    expect(await offlineClient.restoreSession()).toBe(false);
+    expect(offlineClient.getSnapshot().user).toBeNull();
+    expect(offlineClient.getSnapshot().token).toBeNull();
+    expect(storage.getItem('ms_comp_token')).toBeNull();
+    expect(storage.getItem('ms_comp_user')).toBeNull();
+
+    // Explicit logout clears both token and cached user.
+    storage.setItem('ms_comp_token', 'tok_456');
+    storage.setItem('ms_comp_user', JSON.stringify(user));
+    offlineClient.hydrateCachedSession();
+    offlineClient.logout();
+    expect(storage.getItem('ms_comp_token')).toBeNull();
+    expect(storage.getItem('ms_comp_user')).toBeNull();
+    expect(offlineClient.getSnapshot().user).toBeNull();
+  });
+
+  it('supports manual Reconnect, periodic backoff probing, and preserves signed-in offline UI', async () => {
+    vi.useFakeTimers();
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    let visState: 'visible' | 'hidden' = 'visible';
+    (globalThis as { document?: unknown }).document = {
+      get visibilityState() {
+        return visState;
+      },
+    };
+    try {
+      const tracker = new NetworkStatusTracker(false);
+      const probe = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const onReconnected = vi.fn();
+      const states: Array<{ offline: boolean; reconnecting: boolean }> = [];
+      tracker.subscribe((offline, reconnecting) => states.push({ offline, reconnecting }));
+      tracker.configureReconnect({ probe, onReconnected, delaysMs: [5000, 7500] });
+
+      // Manual attempt while server still unreachable stays offline and schedules retry.
+      expect(await tracker.attemptReconnect()).toBe(false);
+      expect(tracker.isOffline()).toBe(true);
+      expect(tracker.isReconnecting()).toBe(false);
+      expect(onReconnected).not.toHaveBeenCalled();
+
+      // When hidden, scheduled timer pauses without probing.
+      visState = 'hidden';
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(probe).toHaveBeenCalledTimes(1);
+
+      // Next visible manual/auto probe succeeds -> exits offline mode & calls onReconnected.
+      visState = 'visible';
+      expect(await tracker.attemptReconnect()).toBe(true);
+      expect(tracker.isOffline()).toBe(false);
+      expect(tracker.isReconnecting()).toBe(false);
+      expect(onReconnected).toHaveBeenCalledTimes(1);
+      expect(states.some((s) => s.reconnecting)).toBe(true);
+      tracker.destroy();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+      vi.useRealTimers();
+    }
+
+    // Signed-in cached user stays visible offline without guest/sign-in prompts, with Reconnect button.
+    const onRetry = vi.fn();
+    let reconnecting = false;
+    const cachedUserSnap = makeSnap({
+      token: 'tok',
+      connectionStatus: 'DISCONNECTED',
+      user: {
+        userId: 'u1',
+        username: 'Lexanspe',
+        isGuest: false,
+        noGuessElo: 1200,
+        classicElo: 1200,
+        noGuessWins: 0,
+        noGuessLosses: 0,
+        noGuessDraws: 0,
+        classicWins: 0,
+        classicLosses: 0,
+        classicDraws: 0,
+        isProfilePublic: true,
+        createdAtMs: 0,
+      },
+    });
+    const fakeClient = {
+      getSnapshot: () => cachedUserSnap,
+      getServerNowMs: () => Date.now(),
+      clearError: vi.fn(),
+    } as unknown as GameClient;
+
+    const authBar = new AuthBarController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => 'play',
+      () => {},
+      undefined,
+      undefined,
+      () => false,
+      () => false,
+      () => {},
+      () => true,
+      () => reconnecting,
+      onRetry,
+    );
+    const barHtml = authBar.render(cachedUserSnap);
+    expect(barHtml).toContain('Lexanspe');
+    expect(barHtml).not.toContain('id="btn-open-login"');
+    expect(barHtml).toContain('id="topbar-conn-status"');
+    expect(barHtml).toContain('id="btn-offline-reconnect"');
+    expect(barHtml).toContain('Reconnect');
+
+    reconnecting = true;
+    const barSpinHtml = authBar.render(cachedUserSnap);
+    expect(barSpinHtml).toContain('Connecting...');
+    expect(barSpinHtml).toMatch(/id="btn-offline-reconnect"[^>]*disabled/);
+
+    reconnecting = false;
+    const lobby = new LobbyViewController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => {},
+      () => true,
+      undefined,
+      () => {},
+      () => null,
+      () => {},
+      () => null,
+      () => {},
+      () => true,
+      undefined,
+      undefined,
+      () => reconnecting,
+      onRetry,
+    );
+    const lobbyHtml = lobby.render(cachedUserSnap);
+    expect(lobbyHtml).not.toContain('id="btn-hero-guest"');
+    expect(lobbyHtml).not.toContain('id="btn-hero-register"');
+    expect(lobbyHtml).toContain('id="btn-lobby-reconnect"');
+    expect(lobbyHtml).toContain('Offline — connect to play online');
   });
 });
