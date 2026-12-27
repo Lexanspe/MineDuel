@@ -2191,6 +2191,30 @@ const matchView = new MatchViewController(
   () => matchProgressDisplay,
   () => dangerAlertEnabled,
   matchWipe,
+  () => {
+    runCoreWipe({
+      onCovered: () => {
+        const cur = client.getSnapshot();
+        closeAllOverlaysSilently();
+        viewingReplay = false;
+        viewingProfile = false;
+        viewingSolo = false;
+        viewingSettings = false;
+        viewingDebugLab = false;
+        client.clearMatchView();
+        if (cur.room) {
+          viewingRoom = true;
+          router.push({ view: 'room', roomCode: cur.room.roomCode });
+        } else {
+          viewingRoom = false;
+          clearRoomQueryParam();
+          router.push({ view: 'lobby', tab: 'play' });
+          void lobbyView.refreshData();
+        }
+        render();
+      },
+    });
+  },
 );
 const profileView = new ProfileViewController(
   client,

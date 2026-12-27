@@ -814,6 +814,7 @@ export class MatchViewController {
     private readonly getMatchProgressDisplay?: () => MatchProgressDisplay,
     private readonly isDangerAlertEnabled?: () => boolean,
     private readonly wipeTransition?: MatchWipeTransitionController,
+    private readonly onReturnToRoom?: () => void,
   ) {}
 
   private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
@@ -1548,7 +1549,11 @@ export class MatchViewController {
       }
     });
     slot.querySelector('#btn-rematch')?.addEventListener('click', () => {
-      this.client.clearMatchView();
+      if (this.onReturnToRoom) {
+        this.onReturnToRoom();
+      } else {
+        this.client.clearMatchView();
+      }
     });
     slot.querySelector('#btn-back-lobby')?.addEventListener('click', () => {
       this.onBackToLobby();
