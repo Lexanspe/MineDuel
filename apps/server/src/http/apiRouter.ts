@@ -8,6 +8,7 @@ import {
   validateCustomBoardConfig,
   type GameMode,
   type LeaderboardEntry,
+  type MatchProgressDisplay,
   type SoloPresetId,
   type SoloRunRecord,
   type UserSettings,
@@ -387,6 +388,8 @@ export function createApiHandler(deps: ApiDeps) {
         let soundVolume = current.soundVolume;
         let enableAnimations = current.enableAnimations;
         let leftClickChord = current.leftClickChord;
+        let matchProgressDisplay = current.matchProgressDisplay;
+        let dangerAlertEnabled = current.dangerAlertEnabled;
         let isProfilePublic = current.isProfilePublic;
 
         if ('soundPreset' in body) {
@@ -417,6 +420,24 @@ export function createApiHandler(deps: ApiDeps) {
           }
           leftClickChord = body.leftClickChord;
         }
+        if ('matchProgressDisplay' in body) {
+          if (
+            body.matchProgressDisplay !== 'both' &&
+            body.matchProgressDisplay !== 'opponent' &&
+            body.matchProgressDisplay !== 'self'
+          ) {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'Invalid matchProgressDisplay' });
+            return;
+          }
+          matchProgressDisplay = body.matchProgressDisplay as MatchProgressDisplay;
+        }
+        if ('dangerAlertEnabled' in body) {
+          if (typeof body.dangerAlertEnabled !== 'boolean') {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'dangerAlertEnabled must be a boolean' });
+            return;
+          }
+          dangerAlertEnabled = body.dangerAlertEnabled;
+        }
         if ('isProfilePublic' in body) {
           if (typeof body.isProfilePublic !== 'boolean') {
             sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'isProfilePublic must be a boolean' });
@@ -430,6 +451,8 @@ export function createApiHandler(deps: ApiDeps) {
           soundVolume,
           enableAnimations,
           leftClickChord,
+          matchProgressDisplay,
+          dangerAlertEnabled,
           isProfilePublic,
         };
         const updated = {

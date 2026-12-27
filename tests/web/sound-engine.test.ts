@@ -330,9 +330,22 @@ describe('SoloGameSession sound event classification', () => {
     expect(hitNg.fatalMineHit).toBe(true);
   });
 
-  it('plays danger90 and danger95 cues across active presets and respects mute/volume', () => {
+  it('plays soft-attack low-frequency danger90 and danger95 tension cues across presets and respects mute/volume', () => {
     const presetIds: ActiveSoundPresetId[] = ['mat_tok', 'thock', 'soft_drop', 'muted_retro'];
     for (const id of presetIds) {
+      const preset = SOUND_PRESETS[id];
+      for (const key of ['danger90', 'danger95'] as const) {
+        const recipe = preset.events[key];
+        expect(recipe.voices.length).toBeGreaterThanOrEqual(2);
+        for (const v of recipe.voices) {
+          expect(v.type).toBe('tone');
+          expect(v.attackMs).toBeGreaterThanOrEqual(20);
+          if (v.type === 'tone') {
+            expect(v.lowpassHz ?? 0).toBeLessThanOrEqual(1000);
+          }
+        }
+      }
+
       const mock = createMockAudioContext();
       const engine = new SoundEngine({
         preset: id,
@@ -341,7 +354,8 @@ describe('SoloGameSession sound event classification', () => {
       });
       expect(engine.play('danger90', { force: true })).toBe(true);
       expect(engine.play('danger95', { force: true })).toBe(true);
-      expect(mock.oscCount).toBeGreaterThanOrEqual(5);
+      expect(mock.oscCount).toBeGreaterThanOrEqual(6);
+      expect(mock.noiseCount).toBe(0);
     }
 
     const mutedMock = createMockAudioContext();

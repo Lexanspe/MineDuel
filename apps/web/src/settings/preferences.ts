@@ -1,6 +1,9 @@
+import type { MatchProgressDisplay } from '@minesweeper/protocol';
 import { isSoundPresetId } from '../audio/presets';
 import { DEFAULT_SOUND_PRESET, DEFAULT_SOUND_VOLUME } from '../audio/soundEngine';
 import type { SoundPresetId } from '../audio/types';
+
+export type { MatchProgressDisplay };
 
 const ANIM_STORAGE_KEY = 'ms_comp_anim';
 const INPUT_MODE_STORAGE_KEY = 'ms_comp_input_mode';
@@ -23,7 +26,6 @@ const SOLO_OPENING_CURVE_STORAGE_KEY = 'ms_comp_solo_opening_curve';
 export type BoardInputMode = 'reveal' | 'flag';
 export type UiTheme = 'classic' | 'clean';
 export type NumberColorMode = 'colored' | 'monochrome';
-export type MatchProgressDisplay = 'both' | 'opponent' | 'self';
 
 export interface BoardColors {
   readonly unrevealed: string | null;

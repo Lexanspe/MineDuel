@@ -1,5 +1,6 @@
 import type {
   EloHistoryPoint,
+  MatchProgressDisplay,
   MatchSummaryRecord,
   SoloRunRecord,
   StoredReplay,
@@ -7,11 +8,15 @@ import type {
   UserSettings,
 } from '@minesweeper/protocol';
 
+const VALID_MATCH_PROGRESS_DISPLAYS = new Set<MatchProgressDisplay>(['both', 'opponent', 'self']);
+
 export const DEFAULT_USER_SETTINGS: UserSettings = Object.freeze({
   soundPreset: 'mat_tok',
   soundVolume: 0.5,
   enableAnimations: true,
   leftClickChord: true,
+  matchProgressDisplay: 'both',
+  dangerAlertEnabled: true,
   isProfilePublic: true,
 });
 
@@ -31,6 +36,15 @@ export function resolveUserSettings(user: StoredUser): UserSettings {
       typeof s?.leftClickChord === 'boolean'
         ? s.leftClickChord
         : DEFAULT_USER_SETTINGS.leftClickChord,
+    matchProgressDisplay:
+      typeof s?.matchProgressDisplay === 'string' &&
+      VALID_MATCH_PROGRESS_DISPLAYS.has(s.matchProgressDisplay)
+        ? s.matchProgressDisplay
+        : DEFAULT_USER_SETTINGS.matchProgressDisplay,
+    dangerAlertEnabled:
+      typeof s?.dangerAlertEnabled === 'boolean'
+        ? s.dangerAlertEnabled
+        : DEFAULT_USER_SETTINGS.dangerAlertEnabled,
     isProfilePublic: user.isProfilePublic !== false,
   };
 }

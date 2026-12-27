@@ -222,6 +222,32 @@ const applyLocalLeftClickChord = (enabled: boolean, syncRemote: boolean): void =
   }
 };
 
+const applyLocalMatchProgressDisplay = (mode: MatchProgressDisplay, syncRemote: boolean): void => {
+  matchProgressDisplay = mode;
+  saveMatchProgressDisplay(mode);
+  if (syncRemote) {
+    scheduleSettingsSync({ matchProgressDisplay: mode }, 0);
+  }
+  if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  } else if (lastRenderedView === 'match') {
+    matchView.syncProgressPreferences(mainSlot);
+  }
+};
+
+const applyLocalDangerAlertEnabled = (enabled: boolean, syncRemote: boolean): void => {
+  dangerAlertEnabled = enabled;
+  saveDangerAlertEnabled(enabled);
+  if (syncRemote) {
+    scheduleSettingsSync({ dangerAlertEnabled: enabled }, 0);
+  }
+  if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  } else if (lastRenderedView === 'match') {
+    matchView.syncProgressPreferences(mainSlot);
+  }
+};
+
 const hydrateServerSettings = async (userId: string): Promise<void> => {
   const reqId = ++settingsHydrateReqId;
   try {
@@ -240,6 +266,8 @@ const hydrateServerSettings = async (userId: string): Promise<void> => {
     document.documentElement.classList.toggle('no-animations', !enableAnimations);
 
     applyLocalLeftClickChord(settings.leftClickChord, false);
+    applyLocalMatchProgressDisplay(settings.matchProgressDisplay, false);
+    applyLocalDangerAlertEnabled(settings.dangerAlertEnabled, false);
 
     if (lastRenderedView === 'match') {
       matchView.setAnimationsEnabled(enableAnimations, mainSlot);
@@ -1264,25 +1292,9 @@ const settingsView = new SettingsViewController({
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
   onToggleTouchHover: toggleTouchHover,
   getMatchProgressDisplay: () => matchProgressDisplay,
-  onChangeMatchProgressDisplay: (mode) => {
-    matchProgressDisplay = mode;
-    saveMatchProgressDisplay(mode);
-    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
-      settingsView.patch(mainSlot, client.getSnapshot());
-    } else if (lastRenderedView === 'match') {
-      matchView.syncProgressPreferences(mainSlot);
-    }
-  },
+  onChangeMatchProgressDisplay: (mode) => applyLocalMatchProgressDisplay(mode, true),
   isDangerAlertEnabled: () => dangerAlertEnabled,
-  onToggleDangerAlert: () => {
-    dangerAlertEnabled = !dangerAlertEnabled;
-    saveDangerAlertEnabled(dangerAlertEnabled);
-    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
-      settingsView.patch(mainSlot, client.getSnapshot());
-    } else if (lastRenderedView === 'match') {
-      matchView.syncProgressPreferences(mainSlot);
-    }
-  },
+  onToggleDangerAlert: () => applyLocalDangerAlertEnabled(!dangerAlertEnabled, true),
   onToggleDebugMode: () => {
     debugModeEnabled = !debugModeEnabled;
     saveDebugMode(debugModeEnabled);

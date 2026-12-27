@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import { DEFAULT_SOUND_VOLUME, SoundEngine } from '../../apps/web/src/audio/soundEngine';
@@ -679,13 +681,24 @@ describe('SettingsViewController', () => {
     const gameplayHtml = html.slice(idxGameplay, idxDebug);
     const debugHtml = html.slice(idxDebug);
 
+    expect(gameplayHtml).toContain('seg-control seg-control-3');
     expect(gameplayHtml).toContain('data-settings-progress-display="both"');
     expect(gameplayHtml).toContain('data-settings-progress-display="opponent"');
     expect(gameplayHtml).toContain('data-settings-progress-display="self"');
     expect(gameplayHtml).toContain('id="btn-settings-danger-alert"');
     expect(gameplayHtml).toContain('90% / 95% Danger Alert');
+    expect(gameplayHtml).toMatch(/id="settings-progress-scope">Synced</);
+    expect(gameplayHtml).toMatch(/id="settings-danger-alert-scope">Synced</);
     expect(debugHtml).not.toContain('btn-settings-danger-alert');
     expect(debugHtml).not.toContain('data-settings-progress-display');
+
+    // Guest sessions fall back to Device scope badge.
+    const guestHtml = ctrl.render(makeSnapshot({ isGuest: true }));
+    expect(guestHtml).toMatch(/id="settings-progress-scope">Device</);
+    expect(guestHtml).toMatch(/id="settings-danger-alert-scope">Device</);
+
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.seg-control-3\s*\{\s*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);\s*\}/);
 
     // Verify bind wires callbacks cleanly.
     const listeners = new Map<string, () => void>();

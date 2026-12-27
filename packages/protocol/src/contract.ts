@@ -846,12 +846,15 @@ export interface SoloRunsResponse {
 }
 
 export type UserSoundPresetId = 'off' | 'mat_tok' | 'thock' | 'soft_drop' | 'muted_retro';
+export type MatchProgressDisplay = 'both' | 'opponent' | 'self';
 
 export interface UserSettings {
   readonly soundPreset: UserSoundPresetId;
   readonly soundVolume: number;
   readonly enableAnimations: boolean;
   readonly leftClickChord: boolean;
+  readonly matchProgressDisplay: MatchProgressDisplay;
+  readonly dangerAlertEnabled: boolean;
   readonly isProfilePublic: boolean;
 }
 

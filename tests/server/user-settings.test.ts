@@ -84,6 +84,8 @@ describe('User Settings API & persistence', () => {
         soundVolume: 0.5,
         enableAnimations: true,
         leftClickChord: true,
+        matchProgressDisplay: 'both',
+        dangerAlertEnabled: true,
         isProfilePublic: true,
       });
 
@@ -95,6 +97,8 @@ describe('User Settings API & persistence', () => {
         { soundVolume: 'loud' },
         { enableAnimations: 'yes' },
         { leftClickChord: 1 },
+        { matchProgressDisplay: 'everyone' },
+        { dangerAlertEnabled: 'yes' },
         { isProfilePublic: 'false' },
       ];
       for (const body of badPayloads) {
@@ -139,6 +143,8 @@ describe('User Settings API & persistence', () => {
           soundVolume: 0.35,
           enableAnimations: false,
           leftClickChord: false,
+          matchProgressDisplay: 'opponent',
+          dangerAlertEnabled: false,
           isProfilePublic: false,
         }),
       });
@@ -149,6 +155,8 @@ describe('User Settings API & persistence', () => {
         soundVolume: 0.35,
         enableAnimations: false,
         leftClickChord: false,
+        matchProgressDisplay: 'opponent',
+        dangerAlertEnabled: false,
         isProfilePublic: false,
       });
       expect(patched.user.isProfilePublic).toBe(false);
@@ -200,6 +208,8 @@ describe('User Settings API & persistence', () => {
         soundVolume: 0.8,
         enableAnimations: false,
         leftClickChord: false,
+        matchProgressDisplay: 'opponent',
+        dangerAlertEnabled: false,
         isProfilePublic: true,
       });
     } finally {
@@ -225,7 +235,13 @@ describe('User Settings API & persistence', () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${auth.token}`,
       },
-      body: JSON.stringify({ soundPreset: 'thock', soundVolume: 0.4, leftClickChord: false }),
+      body: JSON.stringify({
+        soundPreset: 'thock',
+        soundVolume: 0.4,
+        leftClickChord: false,
+        matchProgressDisplay: 'self',
+        dangerAlertEnabled: false,
+      }),
     });
     await server1.close();
     servers.pop();
@@ -241,6 +257,8 @@ describe('User Settings API & persistence', () => {
       soundVolume: 0.4,
       enableAnimations: true,
       leftClickChord: false,
+      matchProgressDisplay: 'self',
+      dangerAlertEnabled: false,
       isProfilePublic: true,
     });
   });

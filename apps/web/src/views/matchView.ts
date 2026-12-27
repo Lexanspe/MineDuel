@@ -268,6 +268,8 @@ export interface MatchProgressEvaluation {
   readonly leader: 'self' | 'opponent' | 'none';
   readonly selfLeaderHighlight: boolean;
   readonly oppLeaderHighlight: boolean;
+  readonly selfTrailing: boolean;
+  readonly oppTrailing: boolean;
   readonly dangerLevel: MatchDangerLevel;
 }
 
@@ -303,6 +305,8 @@ export function evaluateMatchProgressState(params: {
     leader,
     selfLeaderHighlight: leader === 'self',
     oppLeaderHighlight: leader === 'opponent' && dangerLevel === 'none',
+    selfTrailing: leader === 'opponent',
+    oppTrailing: leader === 'self',
     dangerLevel,
   };
 }
@@ -1491,7 +1495,8 @@ export class MatchViewController {
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
 
     return `
-      <div class="clean-play-header is-match-header" id="match-clean-header">
+      <div class="match-danger-vignette${dangerCls}" id="match-danger-vignette" aria-hidden="true"></div>
+      <div class="clean-play-header is-match-header${dangerCls}" id="match-clean-header">
         <div class="clean-header-left">
           ${
             showForfeit
@@ -1507,13 +1512,13 @@ export class MatchViewController {
             <span class="clean-score-pill mono" id="match-clean-score" aria-label="Series score">${myScore}:${oppScore}</span>
           </div>
           <div class="clean-progress-pills" id="match-clean-progress-pills">
-            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}" id="match-clean-self-pill" data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
+            <button type="button" class="clean-progress-pill is-self${evalState.selfLeaderHighlight ? ' is-leader' : ''}${evalState.selfTrailing ? ' is-trailing' : ''}" id="match-clean-self-pill" data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showSelfPill ? '' : ' hidden'}>
               <span class="clean-opp-dot is-self tone-${selfTone}" id="match-clean-self-dot" aria-hidden="true"></span>
               <span class="clean-opp-name">You</span>
               <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill is-self${selfLost ? ' lost' : ''}" id="match-clean-self-fill" style="width:${panelPair.self.percentCleared}%"></span></span>
               <span class="clean-opp-pct mono" id="match-clean-self-pct">${panelPair.self.percentCleared.toFixed(0)}%</span>
             </button>
-            <button type="button" class="clean-progress-pill clean-opp-btn is-opponent${evalState.oppLeaderHighlight ? ' is-leader' : ''}${dangerCls}" id="btn-match-clean-details" data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showOppPill ? '' : ' hidden'}>
+            <button type="button" class="clean-progress-pill clean-opp-btn is-opponent${evalState.oppLeaderHighlight ? ' is-leader' : ''}${evalState.oppTrailing ? ' is-trailing' : ''}${dangerCls}" id="btn-match-clean-details" data-match-details-toggle aria-controls="match-progress-drawer" aria-expanded="${this.mobileDetailsOpen ? 'true' : 'false'}" title="Toggle match details"${showOppPill ? '' : ' hidden'}>
               <span class="clean-opp-dot tone-${oppBadge.tone}" id="match-clean-opp-dot" aria-hidden="true"></span>
               <span class="clean-opp-name">${escapeHtml(oppName)}</span>
               <span class="clean-opp-track" aria-hidden="true"><span class="clean-opp-fill${oppLost ? ' lost' : ''}" id="match-clean-opp-fill" style="width:${panelPair.opponent.percentCleared}%"></span></span>
@@ -1787,13 +1792,28 @@ export class MatchViewController {
       opponentEliminated: oppLost,
     });
 
+    const isDanger90 = evalState.dangerLevel === 'danger90';
+    const isDanger95 = evalState.dangerLevel === 'danger95';
+
     if (selfPillEl) {
       selfPillEl.classList.toggle('is-leader', evalState.selfLeaderHighlight);
+      selfPillEl.classList.toggle('is-trailing', evalState.selfTrailing);
     }
     if (oppPillEl) {
       oppPillEl.classList.toggle('is-leader', evalState.oppLeaderHighlight);
-      oppPillEl.classList.toggle('is-danger-90', evalState.dangerLevel === 'danger90');
-      oppPillEl.classList.toggle('is-danger-95', evalState.dangerLevel === 'danger95');
+      oppPillEl.classList.toggle('is-trailing', evalState.oppTrailing);
+      oppPillEl.classList.toggle('is-danger-90', isDanger90);
+      oppPillEl.classList.toggle('is-danger-95', isDanger95);
+    }
+    const headerEl = root.querySelector('#match-clean-header');
+    if (headerEl) {
+      headerEl.classList.toggle('is-danger-90', isDanger90);
+      headerEl.classList.toggle('is-danger-95', isDanger95);
+    }
+    const vignetteEl = root.querySelector('#match-danger-vignette');
+    if (vignetteEl) {
+      vignetteEl.classList.toggle('is-danger-90', isDanger90);
+      vignetteEl.classList.toggle('is-danger-95', isDanger95);
     }
 
     if (triggerAudio) {

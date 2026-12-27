@@ -646,8 +646,8 @@ export class SettingsViewController {
             </div>
 
             <div class="settings-group">
-              <div class="settings-group-label">Progress Bar <span class="settings-inline-tag">Device</span></div>
-              <div class="seg-control" role="group" aria-label="Match progress display">
+              <div class="settings-group-label">Progress Bar <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-progress-scope">${scope.text}</span></div>
+              <div class="seg-control seg-control-3" role="group" aria-label="Match progress display">
                 <button
                   type="button"
                   class="seg-btn${matchProgressDisplay === 'both' ? ' is-active' : ''}"
@@ -676,7 +676,7 @@ export class SettingsViewController {
             <div class="settings-toggle-list settings-divider-top">
               <div class="settings-toggle-row">
                 <div class="settings-toggle-meta">
-                  <div class="settings-toggle-title">90% / 95% Danger Alert <span class="settings-inline-tag">Device</span></div>
+                  <div class="settings-toggle-title">90% / 95% Danger Alert <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-danger-alert-scope">${scope.text}</span></div>
                   <div class="muted settings-toggle-desc">Red warning pulse and alert sounds when trailing an opponent past 90% / 95%.</div>
                 </div>
                 ${renderSwitchButton('btn-settings-danger-alert', dangerAlertOn, '90% / 95% Danger Alert')}
@@ -998,6 +998,8 @@ export class SettingsViewController {
       '#settings-account-scope',
       '#settings-anim-scope',
       '#settings-chord-scope',
+      '#settings-progress-scope',
+      '#settings-danger-alert-scope',
     ]) {
       const el = root.querySelector(sel);
       if (el) {

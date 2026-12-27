@@ -518,6 +518,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'none',
       selfLeaderHighlight: false,
       oppLeaderHighlight: false,
+      selfTrailing: false,
+      oppTrailing: false,
       dangerLevel: 'none',
     });
 
@@ -533,6 +535,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'self',
       selfLeaderHighlight: true,
       oppLeaderHighlight: false,
+      selfTrailing: false,
+      oppTrailing: true,
       dangerLevel: 'none',
     });
 
@@ -548,6 +552,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'opponent',
       selfLeaderHighlight: false,
       oppLeaderHighlight: true,
+      selfTrailing: true,
+      oppTrailing: false,
       dangerLevel: 'none',
     });
 
@@ -563,6 +569,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'opponent',
       selfLeaderHighlight: false,
       oppLeaderHighlight: false,
+      selfTrailing: true,
+      oppTrailing: false,
       dangerLevel: 'danger90',
     });
 
@@ -578,6 +586,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'opponent',
       selfLeaderHighlight: false,
       oppLeaderHighlight: false,
+      selfTrailing: true,
+      oppTrailing: false,
       dangerLevel: 'danger95',
     });
 
@@ -593,6 +603,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'opponent',
       selfLeaderHighlight: false,
       oppLeaderHighlight: true,
+      selfTrailing: true,
+      oppTrailing: false,
       dangerLevel: 'none',
     });
 
@@ -608,6 +620,8 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       leader: 'opponent',
       selfLeaderHighlight: false,
       oppLeaderHighlight: true,
+      selfTrailing: true,
+      oppTrailing: false,
       dangerLevel: 'none',
     });
 
@@ -679,6 +693,9 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(bothHtml).toContain('id="match-clean-score"');
     expect(bothHtml).not.toMatch(/id="match-clean-self-pill"[^>]*hidden/);
     expect(bothHtml).not.toMatch(/id="btn-match-clean-details"[^>]*hidden/);
+    expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="match-danger-vignette"/);
+    expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="match-clean-header"/);
+    expect(bothHtml).toMatch(/class="[^"]*is-trailing[^"]*"[^>]*id="match-clean-self-pill"/);
     expect(bothHtml).toMatch(/class="[^"]*is-danger-95[^"]*"[^>]*id="btn-match-clean-details"/);
     expect(bothHtml).not.toMatch(/class="[^"]*is-leader[^"]*"[^>]*id="btn-match-clean-details"/);
 
@@ -700,5 +717,10 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).toMatch(/\.app-shell\.in-match\s+\.board-stage-frame\s*\{[^}]*background:\s*var\(--bg\);/);
     expect(css).toMatch(/\.app-shell\.in-match\s+\.mode-switch\s*\{[^}]*background:\s*var\(--surface\);/);
     expect(css).toMatch(/\.app-shell\.in-match\s+\.zoom-readout\.is-zoomed\s*\{[^}]*background:\s*var\(--surface\);/);
+    expect(css).toMatch(/\.clean-opp-dot\.tone-live\s*\{\s*background:\s*var\(--accent\);\s*\}/);
+    expect(css).toMatch(/\.clean-opp-fill\s*\{[^}]*background:\s*var\(--accent\);/);
+    expect(css).toMatch(/\.match-danger-vignette\s*\{[^}]*pointer-events:\s*none;[^}]*transition:\s*opacity\s+500ms\s+ease;/);
+    expect(css).toMatch(/\.clean-play-header\.is-match-header::after\s*\{/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.match-danger-vignette\.is-danger-95::after/);
   });
 });
