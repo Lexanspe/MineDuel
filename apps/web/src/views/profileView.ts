@@ -353,8 +353,8 @@ export class ProfileViewController {
           <div class="profile-identity">
             <div class="row" style="gap:8px">
               <h1 class="profile-username">${escapeHtml(p.username)}</h1>
-              <span class="pill ${p.isOnline ? 'online' : 'offline'}" style="padding:2px 8px;font-size:10.5px">
-                <span class="dot"></span>${p.isOnline ? 'Online' : 'Offline'}
+              <span class="pill profile-presence-pill ${p.isOnline ? 'is-online' : 'is-offline'}">
+                <span class="dot profile-presence-dot" aria-hidden="true"></span>${p.isOnline ? 'Online' : 'Offline'}
               </span>
             </div>
             <div class="muted mono" style="font-size:11.5px;margin-top:2px">Joined ${escapeHtml(formatJoinDate(p.createdAtMs))}</div>

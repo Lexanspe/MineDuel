@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { ProfileMatchesResponse, ProfileResponse } from '@minesweeper/protocol';
+import { SITE_THEME_CSS_VARS } from '../../apps/web/src/settings/preferences';
 import { renderEloHistoryChart } from '../../apps/web/src/views/eloChart';
 import { ProfileViewController } from '../../apps/web/src/views/profileView';
 
@@ -391,5 +394,42 @@ describe('ProfileViewController & Elo chart', () => {
     expect(ctrl.shouldAnimateEnter()).toBe(true);
     ctrl.markEnterAnimated();
     expect(ctrl.shouldAnimateEnter()).toBe(false);
+  });
+
+  it('renders dedicated online/offline presence pills on profiles and keeps online green decoupled from site themes', () => {
+    const client = {} as GameClient;
+    const ctrl = new ProfileViewController(
+      client,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+    );
+    const snap = makeSnap();
+
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({ isOnline: true });
+    const onlineHtml = ctrl.render(snap);
+    expect(onlineHtml).toContain('class="pill profile-presence-pill is-online"');
+    expect(onlineHtml).toContain('Online');
+    expect(onlineHtml).not.toContain('class="pill online"');
+
+    (ctrl as unknown as { profile: ProfileResponse }).profile = makeProfile({ isOnline: false });
+    const offlineHtml = ctrl.render(snap);
+    expect(offlineHtml).toContain('class="pill profile-presence-pill is-offline"');
+    expect(offlineHtml).toContain('Offline');
+    expect(offlineHtml).not.toContain('class="pill offline"');
+
+    expect(SITE_THEME_CSS_VARS).not.toContain('--online-green' as never);
+    expect(SITE_THEME_CSS_VARS).not.toContain('--online-green-rgb' as never);
+    expect(SITE_THEME_CSS_VARS).not.toContain('--online-green-subtle' as never);
+
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.replay-round-tabs\s*\{[^}]*scrollbar-width:\s*none;/);
+    expect(css).toMatch(/\.replay-round-tabs::-webkit-scrollbar\s*\{\s*display:\s*none;\s*\}/);
+    expect(css).toMatch(/\.replay-round-tab\s*\{[^}]*width:\s*auto;[^}]*flex:\s*0 0 auto;/);
+    expect(css).toMatch(/\.online-indicator-dot\s*\{[^}]*background:\s*var\(--online-green\);/);
+    expect(css).toMatch(/\.profile-presence-pill\.is-offline\s*\{[^}]*color:\s*var\(--text-muted\);/);
+    expect(css).toMatch(/\.profile-presence-pill\.is-offline\s+\.profile-presence-dot\s*\{\s*background:\s*var\(--text-dim\);\s*\}/);
   });
 });
