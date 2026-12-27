@@ -28,6 +28,7 @@ import {
   renderSuddenDeathStageFxHtml,
   resolveRoundAlertStep,
   resolveSuddenDeathBannerText,
+  SuddenDeathBannerAnimator,
   type DangerAlertAudioState,
   type MatchProgressEvaluation,
 } from './matchView';
@@ -72,6 +73,13 @@ export class DebugLabViewController {
       played90LeadGapAlert: false,
       suddenDeathLatched: false,
     },
+  };
+  private readonly sdBannerAnimators: {
+    A: SuddenDeathBannerAnimator;
+    B: SuddenDeathBannerAnimator;
+  } = {
+    A: new SuddenDeathBannerAnimator(),
+    B: new SuddenDeathBannerAnimator(),
   };
   private renderers: { A: BoardRenderer | null; B: BoardRenderer | null } = { A: null, B: null };
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -177,6 +185,8 @@ export class DebugLabViewController {
     }
     this.endgameAnimActive = false;
     this.endgameTriggered = false;
+    this.sdBannerAnimators.A.clear();
+    this.sdBannerAnimators.B.clear();
     this.renderers.A?.destroy();
     this.renderers.B?.destroy();
     this.renderers = { A: null, B: null };
@@ -305,9 +315,7 @@ export class DebugLabViewController {
       applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
     }
     const bannerEl = root.querySelector(`#debug-pov-sd-banner-${side}`);
-    if (bannerEl && bannerText) {
-      bannerEl.textContent = bannerText;
-    }
+    this.sdBannerAnimators[side].sync(bannerEl, bannerText, this.isAnimationsEnabled());
 
     const selfPill = root.querySelector(`#debug-pov-self-pill-${side}`);
     if (selfPill) {

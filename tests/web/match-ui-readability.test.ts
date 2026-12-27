@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PlayerRoundStats } from '@minesweeper/protocol';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
@@ -12,6 +12,7 @@ import {
   MatchViewController,
   resolveHudStatusBadge,
   resolveRoundAlertStep,
+  SuddenDeathBannerAnimator,
   type DangerAlertAudioState,
 } from '../../apps/web/src/views/matchView';
 import {
@@ -864,13 +865,82 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).toMatch(/\.clean-progress-pill\.is-almost-done\s*\{[^}]*match-pill-almost-done[^}]*linear\s+infinite/);
     expect(css).toMatch(/\.sd-stage-fx\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*3;/);
     expect(css).toMatch(/\.sd-top-wash\s*\{/);
-    expect(css).toMatch(/\.sd-ring\s*\{/);
-    expect(css).toMatch(/\.sd-banner\s*\{/);
+    expect(css).toMatch(/\.sd-dots\s*\{[^}]*height:\s*32%;[^}]*max-height:\s*155px;/);
+    expect(css).toMatch(/\.sd-dot\s*\{/);
+    expect(css).toMatch(/@keyframes sd-dot-fall\s*\{/);
+    expect(css).not.toContain('.sd-ring');
+    expect(css).not.toContain('sd-ring-drift');
+    const dotSizeMatches = [...css.matchAll(/--dot-size:\s*(\d+)px;/g)].map((match) => Number(match[1]));
+    expect(dotSizeMatches.length).toBe(12);
+    for (const size of dotSizeMatches) {
+      expect(size).toBeGreaterThanOrEqual(3);
+      expect(size).toBeLessThanOrEqual(6);
+    }
+    expect(css).toMatch(/\.sd-banner-wrap\s*\{[^}]*pointer-events:\s*none;[^}]*opacity:\s*0\.48;/);
+    expect(css).toMatch(/\.sd-stage-fx\.is-sudden-death\s+\.sd-banner-wrap\s*\{[^}]*sd-banner-pulse[^}]*linear\s+infinite/);
+    expect(css).toMatch(/@keyframes sd-banner-pulse\s*\{\s*0%,\s*100%\s*\{\s*opacity:\s*0\.28;\s*\}\s*50%\s*\{\s*opacity:\s*0\.48;\s*\}\s*\}/);
+    expect(css).toMatch(/@keyframes sd-banner-pulse-urgent\s*\{\s*0%,\s*100%\s*\{\s*opacity:\s*0\.34;\s*\}\s*50%\s*\{\s*opacity:\s*0\.55;\s*\}\s*\}/);
+    expect(css).toMatch(/\.sd-banner\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;[^}]*text-transform:\s*uppercase;/);
+    expect(css).not.toMatch(/\.sd-stage-fx\.is-almost-done\s+\.sd-banner\s*\{[^}]*(?:background|border-color|box-shadow):/);
     expect(css).toMatch(/@keyframes match-vignette-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
     expect(css).toMatch(/@keyframes match-alarm-line-sd\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
     expect(css).toMatch(/@keyframes match-pill-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
     expect(css).toMatch(/@keyframes match-pill-almost-done\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
     expect(css).toMatch(/\.clean-progress-pill\.pill-warn-50\s*\{/);
     expect(css).toMatch(/\.clean-progress-pill\.pill-warn-70\s*\{/);
+  });
+
+  it('animates SuddenDeathBannerAnimator swaps and preserves text during fade-out', () => {
+    vi.useFakeTimers();
+    const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+    const prevCaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+    (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+    (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = () => {};
+    try {
+      const classes = new Set<string>();
+      const fakeBanner = {
+        textContent: '',
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+      } as unknown as Element;
+
+      const animator = new SuddenDeathBannerAnimator();
+
+      // Initial reveal sets text immediately with no swap flicker.
+      animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", true);
+      expect(fakeBanner.textContent).toBe("YOU'RE HEAD TO HEAD!");
+      expect(classes.has('is-swapping')).toBe(false);
+
+      // Animated transition fades out first, then swaps text and fades back in.
+      animator.sync(fakeBanner, 'OPPONENT IS ALMOST DONE!', true);
+      expect(classes.has('is-swapping')).toBe(true);
+      expect(fakeBanner.textContent).toBe("YOU'RE HEAD TO HEAD!");
+      vi.advanceTimersByTime(180);
+      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
+      expect(classes.has('is-swapping')).toBe(false);
+
+      // Hiding preserves the last visible label while CSS fades the overlay out.
+      animator.sync(fakeBanner, null, true);
+      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
+      expect(classes.has('is-swapping')).toBe(false);
+
+      // Reduced/disabled animations swap immediately.
+      animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", false);
+      animator.sync(fakeBanner, 'OPPONENT IS ALMOST DONE!', false);
+      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
+      expect(classes.has('is-swapping')).toBe(false);
+
+      animator.clear(fakeBanner);
+    } finally {
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = prevRaf;
+      (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = prevCaf;
+      vi.useRealTimers();
+    }
   });
 });

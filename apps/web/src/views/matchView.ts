@@ -351,6 +351,8 @@ export function resolveSuddenDeathBannerText(
   return evalState.opponentAlmostDone ? 'OPPONENT IS ALMOST DONE!' : "YOU'RE HEAD TO HEAD!";
 }
 
+const SD_BANNER_SWAP_MS = 180;
+
 export function renderSuddenDeathStageFxHtml(opts: {
   readonly fxId: string;
   readonly bannerId: string;
@@ -361,7 +363,79 @@ export function renderSuddenDeathStageFxHtml(opts: {
 }): string {
   const cls = `sd-stage-fx${opts.isSuddenDeath ? ' is-sudden-death' : ''}${opts.isAlmostDone ? ' is-almost-done' : ''}`;
   const label = opts.bannerText ?? "YOU'RE HEAD TO HEAD!";
-  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-rings"><span class="sd-ring r1"></span><span class="sd-ring r2"></span><span class="sd-ring r3"></span></div><div class="sd-banner mono" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div>`;
+  const dots = Array.from({ length: 12 }, (_, i) => `<span class="sd-dot d${i + 1}"></span>`).join('');
+  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-dots">${dots}</div><div class="sd-banner-wrap"><div class="sd-banner mono" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div></div>`;
+}
+
+export class SuddenDeathBannerAnimator {
+  private activeText: SuddenDeathBannerText | null = null;
+  private swapTimer: ReturnType<typeof setTimeout> | null = null;
+  private swapRafId: number | null = null;
+
+  private cancelPending(): void {
+    if (this.swapTimer !== null) {
+      clearTimeout(this.swapTimer);
+      this.swapTimer = null;
+    }
+    if (this.swapRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.swapRafId);
+      this.swapRafId = null;
+    }
+  }
+
+  clear(bannerEl?: Element | null): void {
+    this.cancelPending();
+    bannerEl?.classList.remove('is-swapping');
+    this.activeText = null;
+  }
+
+  sync(
+    bannerEl: Element | null,
+    nextText: SuddenDeathBannerText | null,
+    animate: boolean,
+  ): void {
+    if (!bannerEl) {
+      this.cancelPending();
+      this.activeText = nextText;
+      return;
+    }
+    if (nextText === null) {
+      this.cancelPending();
+      bannerEl.classList.remove('is-swapping');
+      this.activeText = null;
+      return;
+    }
+    if (this.activeText === null) {
+      this.cancelPending();
+      bannerEl.classList.remove('is-swapping');
+      bannerEl.textContent = nextText;
+      this.activeText = nextText;
+      return;
+    }
+    if (nextText === this.activeText) {
+      return;
+    }
+    this.cancelPending();
+    this.activeText = nextText;
+    if (!animate) {
+      bannerEl.classList.remove('is-swapping');
+      bannerEl.textContent = nextText;
+      return;
+    }
+    bannerEl.classList.add('is-swapping');
+    this.swapTimer = setTimeout(() => {
+      this.swapTimer = null;
+      bannerEl.textContent = nextText;
+      if (typeof requestAnimationFrame === 'function') {
+        this.swapRafId = requestAnimationFrame(() => {
+          this.swapRafId = null;
+          bannerEl.classList.remove('is-swapping');
+        });
+      } else {
+        bannerEl.classList.remove('is-swapping');
+      }
+    }, SD_BANNER_SWAP_MS);
+  }
 }
 
 export function evaluateMatchProgressState(params: {
@@ -571,6 +645,7 @@ export class MatchViewController {
     played90LeadGapAlert: false,
     suddenDeathLatched: false,
   };
+  private readonly sdBannerAnimator = new SuddenDeathBannerAnimator();
 
   constructor(
     private readonly client: GameClient,
@@ -831,6 +906,7 @@ export class MatchViewController {
     this.dangerAudioState.playedSuddenDeathEntry = false;
     this.dangerAudioState.played90LeadGapAlert = false;
     this.dangerAudioState.suddenDeathLatched = false;
+    this.sdBannerAnimator.clear();
   }
 
   private ensureRenderer(canvas: HTMLCanvasElement): void {
@@ -1310,6 +1386,7 @@ export class MatchViewController {
       this.dangerAudioState.playedSuddenDeathEntry = false;
       this.dangerAudioState.played90LeadGapAlert = false;
       this.dangerAudioState.suddenDeathLatched = false;
+      this.sdBannerAnimator.clear();
       this.prevRoundNumber = m.roundNumber;
     }
 
@@ -2029,9 +2106,7 @@ export class MatchViewController {
       applySuddenDeathStyleVars(fxEl, evalState.suddenDeath);
     }
     const bannerEl = root.querySelector('#match-sd-banner');
-    if (bannerEl && bannerText) {
-      bannerEl.textContent = bannerText;
-    }
+    this.sdBannerAnimator.sync(bannerEl, bannerText, this.isAnimationsEnabled());
 
     if (triggerAudio) {
       if (step.pillPulse && oppPillEl) {
