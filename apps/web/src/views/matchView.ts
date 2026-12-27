@@ -287,8 +287,8 @@ export function computeSuddenDeathMetrics(leaderProgress: number): SuddenDeathMe
   const intensity = Number(((p - 70) / 29).toFixed(4));
   const bpm = Math.round(114 + intensity * 72);
   const periodMs = Math.round(60000 / bpm);
-  const visualPeriodMs = periodMs * 2;
-  const vignetteMaxOpacity = Number((0.62 + intensity * 0.38).toFixed(3));
+  const visualPeriodMs = Math.round(3000 - intensity * 1100);
+  const vignetteMaxOpacity = Number((0.42 + intensity * 0.22).toFixed(3));
   const lineHeightPx = Number((2.5 + intensity * 1.5).toFixed(2));
   const pillRingAlpha = Number((0.22 + intensity * 0.34).toFixed(3));
   return {
@@ -351,7 +351,9 @@ export function resolveSuddenDeathBannerText(
   return evalState.opponentAlmostDone ? 'OPPONENT IS ALMOST DONE!' : "YOU'RE HEAD TO HEAD!";
 }
 
-const SD_BANNER_SWAP_MS = 180;
+const SD_BANNER_FADE_IN_MS = 300;
+const SD_BANNER_HOLD_MS = 2200;
+const SD_BANNER_SWAP_FADE_OUT_MS = 220;
 
 export function renderSuddenDeathStageFxHtml(opts: {
   readonly fxId: string;
@@ -363,30 +365,60 @@ export function renderSuddenDeathStageFxHtml(opts: {
 }): string {
   const cls = `sd-stage-fx${opts.isSuddenDeath ? ' is-sudden-death' : ''}${opts.isAlmostDone ? ' is-almost-done' : ''}`;
   const label = opts.bannerText ?? "YOU'RE HEAD TO HEAD!";
-  const dots = Array.from({ length: 12 }, (_, i) => `<span class="sd-dot d${i + 1}"></span>`).join('');
-  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-dots">${dots}</div><div class="sd-banner-wrap"><div class="sd-banner mono" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div></div>`;
+  const topDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-top t${i + 1}"></span>`).join('');
+  const bottomDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-bottom b${i + 1}"></span>`).join('');
+  const leftDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-left l${i + 1}"></span>`).join('');
+  const rightDots = Array.from({ length: 6 }, (_, i) => `<span class="sd-dot edge-right r${i + 1}"></span>`).join('');
+  const bannerCls = `sd-banner mono${opts.isSuddenDeath && opts.bannerText ? ' is-visible' : ''}`;
+  return `<div class="${cls}" id="${escapeHtml(opts.fxId)}"${opts.sdStyleAttr ?? ''} aria-hidden="true"><div class="sd-top-wash"></div><div class="sd-dots">${topDots}${bottomDots}${leftDots}${rightDots}</div><div class="sd-banner-wrap"><div class="${bannerCls}" id="${escapeHtml(opts.bannerId)}">${escapeHtml(label)}</div></div></div>`;
 }
 
 export class SuddenDeathBannerAnimator {
-  private activeText: SuddenDeathBannerText | null = null;
+  private lastShownText: SuddenDeathBannerText | null = null;
+  private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private swapTimer: ReturnType<typeof setTimeout> | null = null;
-  private swapRafId: number | null = null;
+  private revealRafId: number | null = null;
 
   private cancelPending(): void {
+    if (this.holdTimer !== null) {
+      clearTimeout(this.holdTimer);
+      this.holdTimer = null;
+    }
     if (this.swapTimer !== null) {
       clearTimeout(this.swapTimer);
       this.swapTimer = null;
     }
-    if (this.swapRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.swapRafId);
-      this.swapRafId = null;
+    if (this.revealRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.revealRafId);
+      this.revealRafId = null;
     }
+  }
+
+  private scheduleShow(
+    bannerEl: Element,
+    nextText: SuddenDeathBannerText,
+    animate: boolean,
+  ): void {
+    bannerEl.textContent = nextText;
+    if (animate && typeof requestAnimationFrame === 'function') {
+      bannerEl.classList.remove('is-visible');
+      this.revealRafId = requestAnimationFrame(() => {
+        this.revealRafId = null;
+        bannerEl.classList.add('is-visible');
+      });
+    } else {
+      bannerEl.classList.add('is-visible');
+    }
+    this.holdTimer = setTimeout(() => {
+      this.holdTimer = null;
+      bannerEl.classList.remove('is-visible');
+    }, (animate ? SD_BANNER_FADE_IN_MS : 0) + SD_BANNER_HOLD_MS);
   }
 
   clear(bannerEl?: Element | null): void {
     this.cancelPending();
-    bannerEl?.classList.remove('is-swapping');
-    this.activeText = null;
+    bannerEl?.classList.remove('is-visible');
+    this.lastShownText = null;
   }
 
   sync(
@@ -396,45 +428,30 @@ export class SuddenDeathBannerAnimator {
   ): void {
     if (!bannerEl) {
       this.cancelPending();
-      this.activeText = nextText;
+      this.lastShownText = nextText;
       return;
     }
     if (nextText === null) {
       this.cancelPending();
-      bannerEl.classList.remove('is-swapping');
-      this.activeText = null;
+      bannerEl.classList.remove('is-visible');
+      this.lastShownText = null;
       return;
     }
-    if (this.activeText === null) {
-      this.cancelPending();
-      bannerEl.classList.remove('is-swapping');
-      bannerEl.textContent = nextText;
-      this.activeText = nextText;
+    if (nextText === this.lastShownText) {
       return;
     }
-    if (nextText === this.activeText) {
-      return;
-    }
+    const wasVisible = bannerEl.classList.contains('is-visible');
     this.cancelPending();
-    this.activeText = nextText;
-    if (!animate) {
-      bannerEl.classList.remove('is-swapping');
-      bannerEl.textContent = nextText;
+    this.lastShownText = nextText;
+    if (wasVisible && animate) {
+      bannerEl.classList.remove('is-visible');
+      this.swapTimer = setTimeout(() => {
+        this.swapTimer = null;
+        this.scheduleShow(bannerEl, nextText, true);
+      }, SD_BANNER_SWAP_FADE_OUT_MS);
       return;
     }
-    bannerEl.classList.add('is-swapping');
-    this.swapTimer = setTimeout(() => {
-      this.swapTimer = null;
-      bannerEl.textContent = nextText;
-      if (typeof requestAnimationFrame === 'function') {
-        this.swapRafId = requestAnimationFrame(() => {
-          this.swapRafId = null;
-          bannerEl.classList.remove('is-swapping');
-        });
-      } else {
-        bannerEl.classList.remove('is-swapping');
-      }
-    }, SD_BANNER_SWAP_MS);
+    this.scheduleShow(bannerEl, nextText, animate);
   }
 }
 

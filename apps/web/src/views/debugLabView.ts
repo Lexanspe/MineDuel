@@ -149,6 +149,8 @@ export class DebugLabViewController {
     }
     this.endgameAnimActive = false;
     this.endgameTriggered = false;
+    this.sdBannerAnimators.A.clear();
+    this.sdBannerAnimators.B.clear();
     this.roundToken++;
     this.dangerAudio.A = {
       roundKey: null,

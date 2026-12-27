@@ -242,8 +242,14 @@ describe('Debug Scenario Sandbox', () => {
     expect(html).toContain('id="debug-pov-sd-banner-A"');
     expect(html).toContain('id="debug-pov-sd-banner-B"');
     expect(html).toContain('class="sd-dots"');
-    expect(html).toContain('class="sd-dot d1"');
-    expect(html).toContain('class="sd-dot d12"');
+    expect(html).toContain('class="sd-dot edge-top t1"');
+    expect(html).toContain('class="sd-dot edge-top t6"');
+    expect(html).toContain('class="sd-dot edge-bottom b1"');
+    expect(html).toContain('class="sd-dot edge-bottom b6"');
+    expect(html).toContain('class="sd-dot edge-left l1"');
+    expect(html).toContain('class="sd-dot edge-left l6"');
+    expect(html).toContain('class="sd-dot edge-right r1"');
+    expect(html).toContain('class="sd-dot edge-right r6"');
     expect(html).not.toContain('sd-ring');
     expect(html).toContain('id="debug-speed-slider"');
     expect(html).toContain('data-debug-audio="A"');

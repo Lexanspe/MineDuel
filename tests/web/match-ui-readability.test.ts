@@ -605,16 +605,18 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       }).opponentAlmostDone,
     ).toBe(false);
 
-    // Visual BPM/period curve check (72 BPM spread: 114 -> 186).
+    // Visual BPM/period curve check (72 BPM spread: 114 -> 186; slower visual plateau cadence: 3000ms -> 1900ms).
     const sd70 = computeSuddenDeathMetrics(70);
     const sd90 = computeSuddenDeathMetrics(90);
     const sd99 = computeSuddenDeathMetrics(99);
     expect(sd70.bpm).toBe(114);
-    expect(sd70.visualPeriodMs).toBe(1052);
+    expect(sd70.visualPeriodMs).toBe(3000);
     expect(sd90.bpm).toBe(164);
     expect(sd99.bpm).toBe(186);
     expect(sd99.bpm - sd70.bpm).toBe(72);
-    expect(sd99.visualPeriodMs).toBe(646);
+    expect(sd99.visualPeriodMs).toBe(1900);
+    expect(sd70.vignetteMaxOpacity).toBe(0.42);
+    expect(sd99.vignetteMaxOpacity).toBe(0.64);
     expect(sd99.periodMs).toBeLessThan(sd90.periodMs);
     expect(sd90.periodMs).toBeLessThan(sd70.periodMs);
     expect(sd99.vignetteMaxOpacity).toBeGreaterThan(sd70.vignetteMaxOpacity);
@@ -865,32 +867,44 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(css).toMatch(/\.clean-progress-pill\.is-almost-done\s*\{[^}]*match-pill-almost-done[^}]*linear\s+infinite/);
     expect(css).toMatch(/\.sd-stage-fx\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*3;/);
     expect(css).toMatch(/\.sd-top-wash\s*\{/);
-    expect(css).toMatch(/\.sd-dots\s*\{[^}]*height:\s*32%;[^}]*max-height:\s*155px;/);
-    expect(css).toMatch(/\.sd-dot\s*\{/);
-    expect(css).toMatch(/@keyframes sd-dot-fall\s*\{/);
+    expect(css).toMatch(/\.sd-dots\s*\{[^}]*inset:\s*0;/);
+    expect(css).toMatch(/\.sd-dot\.edge-top\s*\{/);
+    expect(css).toMatch(/\.sd-dot\.edge-bottom\s*\{/);
+    expect(css).toMatch(/\.sd-dot\.edge-left\s*\{/);
+    expect(css).toMatch(/\.sd-dot\.edge-right\s*\{/);
+    expect(css).toMatch(/@keyframes sd-dot-drift\s*\{/);
     expect(css).not.toContain('.sd-ring');
     expect(css).not.toContain('sd-ring-drift');
     const dotSizeMatches = [...css.matchAll(/--dot-size:\s*(\d+)px;/g)].map((match) => Number(match[1]));
-    expect(dotSizeMatches.length).toBe(12);
+    expect(dotSizeMatches.length).toBe(24);
     for (const size of dotSizeMatches) {
       expect(size).toBeGreaterThanOrEqual(3);
       expect(size).toBeLessThanOrEqual(6);
     }
-    expect(css).toMatch(/\.sd-banner-wrap\s*\{[^}]*pointer-events:\s*none;[^}]*opacity:\s*0\.48;/);
-    expect(css).toMatch(/\.sd-stage-fx\.is-sudden-death\s+\.sd-banner-wrap\s*\{[^}]*sd-banner-pulse[^}]*linear\s+infinite/);
-    expect(css).toMatch(/@keyframes sd-banner-pulse\s*\{\s*0%,\s*100%\s*\{\s*opacity:\s*0\.28;\s*\}\s*50%\s*\{\s*opacity:\s*0\.48;\s*\}\s*\}/);
-    expect(css).toMatch(/@keyframes sd-banner-pulse-urgent\s*\{\s*0%,\s*100%\s*\{\s*opacity:\s*0\.34;\s*\}\s*50%\s*\{\s*opacity:\s*0\.55;\s*\}\s*\}/);
-    expect(css).toMatch(/\.sd-banner\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;[^}]*text-transform:\s*uppercase;/);
-    expect(css).not.toMatch(/\.sd-stage-fx\.is-almost-done\s+\.sd-banner\s*\{[^}]*(?:background|border-color|box-shadow):/);
-    expect(css).toMatch(/@keyframes match-vignette-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
-    expect(css).toMatch(/@keyframes match-alarm-line-sd\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
-    expect(css).toMatch(/@keyframes match-pill-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
-    expect(css).toMatch(/@keyframes match-pill-almost-done\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*50%\s*\{[^}]*\}\s*\}/);
+    const dotDistMatches = [...css.matchAll(/--dot-dist:\s*(\d+)px;/g)].map((match) => Number(match[1]));
+    expect(dotDistMatches.length).toBe(24);
+    for (const dist of dotDistMatches) {
+      expect(dist).toBeGreaterThanOrEqual(24);
+      expect(dist).toBeLessThanOrEqual(36);
+    }
+    expect(css).not.toContain('sd-banner-pulse');
+    expect(css).not.toContain('sd-banner-pulse-urgent');
+    expect(css).toMatch(/\.sd-banner\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;[^}]*text-transform:\s*uppercase;[^}]*animation:\s*none;/);
+    expect(css).toMatch(/\.sd-stage-fx\.is-sudden-death\s+\.sd-banner\.is-visible\s*\{[^}]*opacity:\s*0\.5;/);
+    expect(css).toMatch(/\.sd-stage-fx\.is-sudden-death\.is-almost-done\s+\.sd-banner\.is-visible\s*\{[^}]*opacity:\s*0\.58;/);
+    expect(css).not.toMatch(/\.sd-banner-wrap\s*\{[^}]*animation:/);
+    expect(css).toMatch(/\.match-danger-vignette::before\s*\{[\s\S]*?linear-gradient\(to bottom,[\s\S]*?linear-gradient\(to top,[\s\S]*?linear-gradient\(to right,[\s\S]*?linear-gradient\(to left,/);
+    expect(css).toMatch(/\.debug-pov-vignette::before\s*\{[\s\S]*?linear-gradient\(to bottom,[\s\S]*?linear-gradient\(to top,[\s\S]*?linear-gradient\(to right,[\s\S]*?linear-gradient\(to left,/);
+    expect(css).not.toContain('radial-gradient(circle at 0% 0%');
+    expect(css).toMatch(/@keyframes match-vignette-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*33%,\s*67%\s*\{[^}]*\}\s*\}/);
+    expect(css).toMatch(/@keyframes match-alarm-line-sd\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*33%,\s*67%\s*\{[^}]*\}\s*\}/);
+    expect(css).toMatch(/@keyframes match-pill-sudden-death\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*33%,\s*67%\s*\{[^}]*\}\s*\}/);
+    expect(css).toMatch(/@keyframes match-pill-almost-done\s*\{\s*0%,\s*100%\s*\{[^}]*\}\s*33%,\s*67%\s*\{[^}]*\}\s*\}/);
     expect(css).toMatch(/\.clean-progress-pill\.pill-warn-50\s*\{/);
     expect(css).toMatch(/\.clean-progress-pill\.pill-warn-70\s*\{/);
   });
 
-  it('animates SuddenDeathBannerAnimator swaps and preserves text during fade-out', () => {
+  it('plays SuddenDeathBannerAnimator as a static one-shot fade-in, hold, and fade-out', () => {
     vi.useFakeTimers();
     const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     const prevCaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
@@ -912,29 +926,44 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
 
       const animator = new SuddenDeathBannerAnimator();
 
-      // Initial reveal sets text immediately with no swap flicker.
+      // Triggering HEAD TO HEAD fades in and holds steady for 300ms + 2200ms = 2500ms.
       animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", true);
       expect(fakeBanner.textContent).toBe("YOU'RE HEAD TO HEAD!");
-      expect(classes.has('is-swapping')).toBe(false);
+      expect(classes.has('is-visible')).toBe(true);
 
-      // Animated transition fades out first, then swaps text and fades back in.
+      vi.advanceTimersByTime(2499);
+      expect(classes.has('is-visible')).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      expect(classes.has('is-visible')).toBe(false);
+
+      // Steady subsequent ticks with the same banner do NOT re-trigger it.
+      animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", true);
+      expect(classes.has('is-visible')).toBe(false);
+
+      // Switching to OPPONENT IS ALMOST DONE triggers a fresh one-shot reveal -> hold -> fade-out.
       animator.sync(fakeBanner, 'OPPONENT IS ALMOST DONE!', true);
-      expect(classes.has('is-swapping')).toBe(true);
+      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
+      expect(classes.has('is-visible')).toBe(true);
+      vi.advanceTimersByTime(2500);
+      expect(classes.has('is-visible')).toBe(false);
+
+      // clear() (rewind / reset) lets HEAD TO HEAD play again cleanly.
+      animator.clear(fakeBanner);
+      animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", true);
       expect(fakeBanner.textContent).toBe("YOU'RE HEAD TO HEAD!");
-      vi.advanceTimersByTime(180);
-      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
-      expect(classes.has('is-swapping')).toBe(false);
+      expect(classes.has('is-visible')).toBe(true);
 
-      // Hiding preserves the last visible label while CSS fades the overlay out.
+      // Passing null hides immediately while preserving text for CSS fade-out.
       animator.sync(fakeBanner, null, true);
-      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
-      expect(classes.has('is-swapping')).toBe(false);
+      expect(fakeBanner.textContent).toBe("YOU'RE HEAD TO HEAD!");
+      expect(classes.has('is-visible')).toBe(false);
 
-      // Reduced/disabled animations swap immediately.
-      animator.sync(fakeBanner, "YOU'RE HEAD TO HEAD!", false);
+      // When animations are disabled, hold is 2200ms (no 300ms fade-in offset).
       animator.sync(fakeBanner, 'OPPONENT IS ALMOST DONE!', false);
-      expect(fakeBanner.textContent).toBe('OPPONENT IS ALMOST DONE!');
-      expect(classes.has('is-swapping')).toBe(false);
+      expect(classes.has('is-visible')).toBe(true);
+      vi.advanceTimersByTime(2200);
+      expect(classes.has('is-visible')).toBe(false);
 
       animator.clear(fakeBanner);
     } finally {
