@@ -10304,15 +10304,24 @@ body.replay-inspect-open {
 }
 
 .sidebar-queue-label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  margin: 0;
+  padding: 0;
   color: var(--text);
   transition: opacity 160ms ease, transform 160ms ease;
 }
 
 .sidebar-queue-cancel {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 26px;
   padding: 0 8px;
   margin-right: 7px;
+  line-height: 1;
   border-radius: var(--radius);
   border: 1px solid var(--danger);
   background: var(--danger-subtle);
