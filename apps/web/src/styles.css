@@ -9892,3 +9892,89 @@ body.replay-inspect-open {
   background: var(--surface-inset);
   border: 1px solid var(--border);
 }
+
+/* ---- Daily Challenge ---- */
+.daily-header-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.daily-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.daily-result-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.daily-result-time {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.daily-streak-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.daily-streak-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.daily-streak-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.daily-streak-value {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.daily-streak-sub {
+  font-size: 11px;
+}
+
+.daily-mode-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+}
+
+.daily-forfeit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-left: 3px solid var(--danger);
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .daily-streak-grid {
+    grid-template-columns: 1fr;
+  }
+}

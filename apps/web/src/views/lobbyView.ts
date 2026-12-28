@@ -2,6 +2,7 @@ import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import {
   RANKED_BOARD_CONFIG,
   type ActiveRoomSummary,
+  type DailyOverviewResponse,
   type GameMode,
   type LeaderboardEntry,
   type MatchSummaryRecord,
@@ -33,6 +34,7 @@ export class LobbyViewController {
   private lbMode: GameMode = 'no_guess';
   private leaderboard: LeaderboardEntry[] = [];
   private recentMatches: MatchSummaryRecord[] = [];
+  private dailyOverview: DailyOverviewResponse | null = null;
   private loadedForUserId: string | null | undefined = undefined;
   private refreshVersion = 0;
   private queueTimer: ReturnType<typeof setInterval> | null = null;
@@ -66,6 +68,7 @@ export class LobbyViewController {
     }) => void,
     private readonly onReturnToRoom?: (roomCode: string) => void,
     private readonly onLeaveActiveRoom?: () => void,
+    private readonly onOpenDaily?: () => void,
   ) {}
 
   private resolveActiveRoom(snap: ClientSnapshot): ActiveRoomSummary | null {
@@ -116,13 +119,19 @@ export class LobbyViewController {
     const reqVersion = ++this.refreshVersion;
     const reqUserId = this.client.getSnapshot().user?.userId ?? null;
     try {
-      const [lb, rec] = await Promise.all([
+      const [lb, rec, daily] = await Promise.all([
         this.client.fetchLeaderboard(this.lbMode),
         this.client.fetchRecentMatches(20),
+        typeof this.client.fetchDaily === 'function'
+          ? this.client.fetchDaily().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (reqVersion !== this.refreshVersion) return;
       this.leaderboard = [...lb.entries];
       this.recentMatches = [...rec.matches];
+      if (daily) {
+        this.dailyOverview = daily;
+      }
       this.loadedForUserId = reqUserId;
       this.onNetworkSuccess?.();
     } catch (err) {
@@ -166,6 +175,9 @@ export class LobbyViewController {
       this.leaderboard.map((e) => `${e.userId}:${e.elo}`).join(','),
       this.recentMatches.length,
       this.recentMatches[0]?.matchId ?? '',
+      this.dailyOverview
+        ? `${this.dailyOverview.date}:${this.dailyOverview.myAttempt?.status ?? ''}:${this.dailyOverview.myAttempt?.timeMs ?? ''}:${this.dailyOverview.streaks?.boardStreak ?? ''}:${this.dailyOverview.streaks?.loginStreak ?? ''}`
+        : '',
     ].join('|');
   }
 
@@ -438,6 +450,41 @@ export class LobbyViewController {
 
           <button type="button" class="${cta.cls}" id="btn-play-find-match"${cta.disabled ? ' disabled' : ''}>${cta.label}</button>
         </section>
+
+        ${
+          this.onOpenDaily
+            ? (() => {
+                const dv = this.dailyOverview;
+                const attempt = dv?.myAttempt ?? null;
+                const streaks = dv?.streaks ?? null;
+                const metaText = attempt
+                  ? attempt.status === 'SOLVED' && attempt.timeMs !== null
+                    ? `Solved · ${formatTimeMs(attempt.timeMs, 2)}`
+                    : 'DNF · Practice'
+                  : dv
+                    ? `${dv.date} UTC`
+                    : `${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} · ${RANKED_BOARD_CONFIG.mines} mines`;
+                const streakNote = streaks
+                  ? `Board streak ${streaks.boardStreak} · Login streak ${streaks.loginStreak}`
+                  : 'One ranked No-Guess board every UTC day.';
+                const btnText = attempt ? 'View Daily' : 'Play Daily';
+                return `
+                  <section class="play-card daily-lobby-card${offline ? ' is-offline-card' : ''}" id="card-open-daily" aria-labelledby="play-daily-title">
+                    <div class="play-card-head">
+                      <h2 class="play-card-title" id="play-daily-title">Daily Challenge</h2>
+                      <span class="play-card-meta mono" id="daily-lobby-meta">${escapeHtml(metaText)}</span>
+                    </div>
+                    <div class="solo-play-row">
+                      <p class="play-card-desc">${escapeHtml(streakNote)}</p>
+                      <div class="solo-play-actions">
+                        <button type="button" class="btn play-secondary-btn" id="btn-open-daily"${offline ? ' disabled' : ''}>${btnText}</button>
+                      </div>
+                    </div>
+                  </section>
+                `;
+              })()
+            : ''
+        }
 
         <section class="play-card solo-play-card" id="card-open-solo" aria-labelledby="play-solo-title">
           <div class="play-card-head">
@@ -791,6 +838,10 @@ export class LobbyViewController {
 
     root.querySelector('#btn-open-solo')?.addEventListener('click', () => {
       this.onOpenSolo?.();
+    });
+
+    root.querySelector('#btn-open-daily')?.addEventListener('click', () => {
+      this.onOpenDaily?.();
     });
   }
 }

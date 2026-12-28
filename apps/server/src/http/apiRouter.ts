@@ -7,6 +7,7 @@ import {
   isGameMode,
   PROTOCOL_VERSION,
   validateCustomBoardConfig,
+  type DailySubmitRequest,
   type GameMode,
   type LeaderboardEntry,
   type MatchProgressDisplay,
@@ -18,6 +19,7 @@ import {
 } from '@minesweeper/protocol';
 import { AuthError, type AuthService } from '../auth/authService';
 import type { ServerConfig } from '../config';
+import type { DailyService } from '../daily/dailyService';
 import type { MatchManager } from '../game/matchManager';
 import {
   parseModeFilter,
@@ -292,6 +294,7 @@ export interface ApiDeps {
   readonly config: ServerConfig;
   readonly storage: StorageRepository;
   readonly authService: AuthService;
+  readonly dailyService?: DailyService;
   readonly matchManager: MatchManager;
   readonly roomManager: RoomManager;
   readonly isUserOnline?: (userId: string) => boolean;
@@ -303,7 +306,11 @@ export type ApiHandler = ((req: IncomingMessage, res: ServerResponse) => Promise
 };
 
 export function createApiHandler(deps: ApiDeps): ApiHandler {
-  const profileService = new ProfileService(deps.storage, deps.isUserOnline ?? (() => false));
+  const profileService = new ProfileService(
+    deps.storage,
+    deps.isUserOnline ?? (() => false),
+    deps.config.clockNowMs,
+  );
   const trustedProxies = parseTrustedProxies(deps.config.trustProxy);
   const bypassUsers = new Set(
     deps.config.rateLimitBypassUsers.map((u) => u.trim().toLowerCase()).filter(Boolean),
@@ -897,6 +904,83 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/daily') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { user } = await resolveBearerUser(req);
+        const dateParam = url.searchParams.get('date') ?? undefined;
+        const overview = await deps.dailyService.getOverview(user, dateParam);
+        sendJson(res, 200, overview);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/start') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const started = await deps.dailyService.startDaily(user);
+        sendJson(res, 200, started);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/submit') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const body = await readJsonBody(req, 262144);
+        const result = await deps.dailyService.submitAttempt(user, body as unknown as DailySubmitRequest);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/share') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await deps.dailyService.shareReplay(user, {
+          date: typeof body.date === 'string' ? body.date : undefined,
+          replayId: typeof body.replayId === 'string' ? body.replayId : undefined,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/activity') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const result = await deps.dailyService.recordActivity(user);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/solo/runs') {
         const { hasToken, user } = await resolveBearerUser(req);
         if (!hasToken || !user) {
@@ -991,6 +1075,9 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
           createdAtMs: body.createdAtMs,
         };
         await deps.storage.saveSoloRun(user.userId, run);
+        if (deps.dailyService) {
+          void deps.dailyService.recordLoginActivity(user.userId);
+        }
         sendJson(res, 201, { run });
         return;
       }
@@ -1013,6 +1100,17 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
         if (!replay) {
           sendJson(res, 404, { code: 'NOT_FOUND', message: 'Replay not found' });
           return;
+        }
+        if (replay.isDaily === true && replay.isPublic !== true) {
+          const { user } = await resolveBearerUser(req);
+          const isOwner = Boolean(user && replay.players.some((p) => p.userId === user.userId));
+          if (!isOwner) {
+            sendJson(res, 403, {
+              code: 'REPLAY_PRIVATE',
+              message: 'This daily replay is private.',
+            });
+            return;
+          }
         }
         sendJson(res, 200, replay);
         return;

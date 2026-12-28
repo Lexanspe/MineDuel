@@ -1,6 +1,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { MatchSummaryRecord, SoloRunRecord, StoredReplay } from '@minesweeper/protocol';
+import type {
+  DailyAttemptRecord,
+  MatchSummaryRecord,
+  SoloRunRecord,
+  StoredReplay,
+} from '@minesweeper/protocol';
 import type { AnomalyLogEntry, FeedbackEntry, StorageRepository, StoredSession, StoredUser } from './repository';
 
 /**
@@ -15,6 +20,7 @@ export class FileStorage implements StorageRepository {
   private readonly feedbackPath: string;
   private readonly replaysDir: string;
   private readonly soloDir: string;
+  private readonly dailyDir: string;
 
   private users = new Map<string, StoredUser>();
   private usernameIndex = new Map<string, string>();
@@ -31,12 +37,14 @@ export class FileStorage implements StorageRepository {
     this.feedbackPath = path.join(dataDir, 'feedback.jsonl');
     this.replaysDir = path.join(dataDir, 'replays');
     this.soloDir = path.join(dataDir, 'solo-runs');
+    this.dailyDir = path.join(dataDir, 'daily');
   }
 
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
     await fs.mkdir(this.replaysDir, { recursive: true });
     await fs.mkdir(this.soloDir, { recursive: true });
+    await fs.mkdir(this.dailyDir, { recursive: true });
 
     const loadJson = async <T>(filePath: string, fallback: T): Promise<T> => {
       try {
@@ -168,6 +176,94 @@ export class FileStorage implements StorageRepository {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
       throw err;
     }
+  }
+
+  async updateReplayPublic(replayId: string, isPublic: boolean): Promise<boolean> {
+    await this.ensureLoaded();
+    const filePath = this.replayFilePath(replayId);
+    let updated = false;
+    await this.enqueueWrite(`replay:${replayId}`, async () => {
+      let existing: StoredReplay;
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        existing = JSON.parse(raw) as StoredReplay;
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        throw err;
+      }
+      const next: StoredReplay = { ...existing, isPublic };
+      await this.atomicWriteJson(filePath, next);
+      updated = true;
+    });
+    return updated;
+  }
+
+  private dailyFilePath(date: string): string {
+    const safe = date.replace(/[^0-9-]/g, '');
+    return path.join(this.dailyDir, `${safe}.json`);
+  }
+
+  async getDailyAttempts(date: string): Promise<DailyAttemptRecord[]> {
+    await this.ensureLoaded();
+    try {
+      const raw = await fs.readFile(this.dailyFilePath(date), 'utf8');
+      return JSON.parse(raw) as DailyAttemptRecord[];
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  async getDailyAttempt(date: string, userId: string): Promise<DailyAttemptRecord | null> {
+    const attempts = await this.getDailyAttempts(date);
+    return attempts.find((a) => a.userId === userId) ?? null;
+  }
+
+  async saveDailyAttempt(record: DailyAttemptRecord): Promise<void> {
+    await this.ensureLoaded();
+    const filePath = this.dailyFilePath(record.date);
+    await this.enqueueWrite(`daily:${record.date}`, async () => {
+      let existing: DailyAttemptRecord[] = [];
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        existing = JSON.parse(raw) as DailyAttemptRecord[];
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+      const next = [...existing.filter((a) => a.userId !== record.userId), structuredClone(record)];
+      await this.atomicWriteJson(filePath, next);
+    });
+  }
+
+  async updateDailyAttemptReplayPublic(
+    date: string,
+    userId: string,
+    isPublic: boolean,
+  ): Promise<DailyAttemptRecord | null> {
+    await this.ensureLoaded();
+    const filePath = this.dailyFilePath(date);
+    let result: DailyAttemptRecord | null = null;
+    await this.enqueueWrite(`daily:${date}`, async () => {
+      let existing: DailyAttemptRecord[] = [];
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        existing = JSON.parse(raw) as DailyAttemptRecord[];
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        throw err;
+      }
+      const idx = existing.findIndex((a) => a.userId === userId);
+      if (idx === -1) return;
+      const nextRec: DailyAttemptRecord = {
+        ...existing[idx]!,
+        isReplayPublic: isPublic,
+      };
+      const next = [...existing];
+      next[idx] = nextRec;
+      await this.atomicWriteJson(filePath, next);
+      result = nextRec;
+    });
+    return result;
   }
 
   async appendAnomaly(entry: AnomalyLogEntry): Promise<void> {

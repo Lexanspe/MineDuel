@@ -4,6 +4,7 @@ export interface BrandNavContext {
   viewingReplay: boolean;
   viewingProfile?: boolean;
   viewingSolo?: boolean;
+  viewingDaily?: boolean;
   viewingSettings?: boolean;
   viewingDebugLab?: boolean;
   hasActiveMatch: boolean;
@@ -19,6 +20,7 @@ export type BrandNavDecision =
       closeReplay: boolean;
       closeProfile?: boolean;
       closeSolo?: boolean;
+      closeDaily?: boolean;
       closeSettings?: boolean;
       closeDebugLab?: boolean;
       clearMatch: boolean;
@@ -44,6 +46,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeReplay: true,
       ...(ctx.viewingProfile ? { closeProfile: true } : {}),
       ...(ctx.viewingSolo ? { closeSolo: true } : {}),
+      ...(ctx.viewingDaily ? { closeDaily: true } : {}),
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
@@ -67,6 +70,18 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       action: 'return_to_lobby',
       closeReplay: false,
       closeSolo: true,
+      ...(ctx.viewingDaily ? { closeDaily: true } : {}),
+      ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: false,
+    };
+  }
+  if (ctx.viewingDaily) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeDaily: true,
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,

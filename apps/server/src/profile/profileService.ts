@@ -11,6 +11,8 @@ import {
   type ProfileStatsScope,
   type ProfileVisibilityResponse,
 } from '@minesweeper/protocol';
+import { resolveDailyStreakSummary } from '../daily/dailyService';
+import { getUtcDateString } from '@minesweeper/core';
 import {
   createEmptyModeStats,
   resolveUserSettings,
@@ -138,6 +140,7 @@ export class ProfileService {
   constructor(
     private readonly storage: StorageRepository,
     private readonly isUserOnline: (userId: string) => boolean,
+    private readonly clockNowMs: () => number = () => Date.now(),
   ) {}
 
   private async resolveRegisteredUser(usernameOrId: string): Promise<StoredUser | null> {
@@ -206,6 +209,10 @@ export class ProfileService {
         classic: buildModeStats(target, 'classic', scope, clRank),
       },
       eloHistory,
+      dailyStreaks: resolveDailyStreakSummary(
+        target.dailyStreaks,
+        getUtcDateString(this.clockNowMs()),
+      ),
     };
   }
 

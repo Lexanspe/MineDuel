@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { DEFAULT_DAILY_SALT } from '@minesweeper/core';
 import { DEFAULT_COUNTDOWN_MS, DEFAULT_MATCH_FOUND_DELAY_MS } from '@minesweeper/protocol';
 
 export interface ServerConfig {
@@ -14,6 +15,7 @@ export interface ServerConfig {
   readonly rateLimitMaxActionsPerSec: number;
   readonly rateLimitBypassUsers: readonly string[];
   readonly trustProxy: string;
+  readonly dailySeedSalt: string;
   readonly anomalyClickRatePerSec: number;
   readonly anomalyMinIntervalMs: number;
   readonly anomalyMinIntervalStreak: number;
@@ -74,5 +76,6 @@ export function createDefaultConfig(overrides: Partial<ServerConfig> = {}): Serv
     ...overrides,
     rateLimitBypassUsers,
     trustProxy: overrides.trustProxy ?? process.env.TRUST_PROXY ?? 'loopback',
+    dailySeedSalt: overrides.dailySeedSalt ?? process.env.DAILY_SEED_SALT ?? DEFAULT_DAILY_SALT,
   };
 }

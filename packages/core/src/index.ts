@@ -8,3 +8,4 @@ export * from './solver';
 export * from './metrics';
 export * from './elo';
 export * from './replay';
+export * from './daily';

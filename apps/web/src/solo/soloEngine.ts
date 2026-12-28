@@ -124,6 +124,12 @@ export interface SoloStartOptions {
   readonly seed?: string;
   readonly startCell?: Point;
   readonly isSeedReplay?: boolean;
+  readonly pregeneratedBoard?: {
+    readonly seed: string;
+    readonly mines: readonly number[];
+    readonly startCell: Point;
+  };
+  readonly startTimerImmediately?: boolean;
 }
 
 /**
@@ -157,12 +163,17 @@ export class SoloGameSession {
     this.preset = resolvePresetId(this.boardConfig);
     this.isSeedReplay = Boolean(opts.isSeedReplay);
 
-    const explicitSeed = opts.seed?.trim().slice(0, 64) ?? '';
+    const explicitSeed = opts.pregeneratedBoard?.seed ?? (opts.seed?.trim().slice(0, 64) ?? '');
     this._seed = explicitSeed;
 
-    // Explicit seed (e.g., Replay this Seed) generates deterministically immediately.
-    // Normal solo play defers seed & mine generation until the player's first tap/click.
-    if (explicitSeed && !skipInitialBoard) {
+    if (opts.pregeneratedBoard && !skipInitialBoard) {
+      this.initializePregeneratedBoard(
+        opts.pregeneratedBoard,
+        opts.startTimerImmediately ? performance.now() : null,
+      );
+    } else if (explicitSeed && !skipInitialBoard) {
+      // Explicit seed (e.g., Replay this Seed) generates deterministically immediately.
+      // Normal solo play defers seed & mine generation until the player's first tap/click.
       this.initializeBoard(explicitSeed, opts.startCell, null);
     }
   }
@@ -338,6 +349,55 @@ export class SoloGameSession {
 
   isAwaitingFirstClick(): boolean {
     return this._board === null;
+  }
+
+  getMoves(): readonly ReplayMove[] {
+    return [...this.moves];
+  }
+
+  hasUserMoves(): boolean {
+    return this.moves.some((m) => m.type !== 'auto_start');
+  }
+
+  private initializePregeneratedBoard(
+    pre: { readonly seed: string; readonly mines: readonly number[]; readonly startCell: Point },
+    startTimerAtMs: number | null,
+  ): number {
+    this._seed = pre.seed;
+    this._board = buildBoardFromMines(this.boardConfig, pre.seed, pre.mines, pre.startCell);
+    this._noGuessFallback = false;
+    this._mines = getMineIndices(this._board);
+    this._threeBv = calculate3BV(this._board);
+    this.state = createInitialPlayerState(this._board);
+
+    if (startTimerAtMs !== null) {
+      this.timerStartedAtMs = startTimerAtMs;
+      this.pausedAtMs = null;
+      this.totalPausedMs = 0;
+    }
+
+    const res = applyReveal(
+      this._board,
+      this.state,
+      this._board.startCell.x,
+      this._board.startCell.y,
+      this.mode,
+      0,
+      { isAutoStart: true },
+    );
+    this.moves.push({
+      userId: 'solo',
+      offsetMs: 0,
+      type: 'auto_start',
+      x: this._board.startCell.x,
+      y: this._board.startCell.y,
+    });
+    if (this.state.status !== 'PLAYING') {
+      this.state.finishedAtMs = 1;
+      this.state.finalTimeMs = 1;
+      this.finalized = true;
+    }
+    return res.deltas.filter((d) => d.state === 'revealed').length;
   }
 
   private initializeBoard(seed: string, explicitStart?: Point, startTimerAtMs: number | null = null): number {

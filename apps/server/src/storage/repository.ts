@@ -1,5 +1,6 @@
 import {
   CUSTOM_BOARD_LIMITS,
+  type DailyAttemptRecord,
   type EloHistoryPoint,
   type GameMode,
   type MatchProgressDisplay,
@@ -99,6 +100,17 @@ export interface StoredModeStats {
   readonly peakElo?: number;
 }
 
+export interface StoredDailyStreaks {
+  readonly boardCurrent: number;
+  readonly boardMax: number;
+  readonly lastBoardSolvedDate: string | null;
+  readonly loginCurrent: number;
+  readonly loginMax: number;
+  readonly lastLoginDate: string | null;
+  readonly bestDailyTimeMs: number | null;
+  readonly totalDailySolved: number;
+}
+
 export interface StoredUser extends UserProfile {
   readonly noGuessElo: number;
   readonly classicElo: number;
@@ -110,6 +122,7 @@ export interface StoredUser extends UserProfile {
   readonly classicDraws: number;
   readonly isProfilePublic?: boolean;
   readonly settings?: UserSettings;
+  readonly dailyStreaks?: StoredDailyStreaks;
   readonly rankedStats?: {
     readonly no_guess: StoredModeStats;
     readonly classic: StoredModeStats;
@@ -200,6 +213,16 @@ export interface StorageRepository {
 
   saveReplay(replay: StoredReplay): Promise<void>;
   getReplay(replayId: string): Promise<StoredReplay | null>;
+  updateReplayPublic(replayId: string, isPublic: boolean): Promise<boolean>;
+
+  getDailyAttempts(date: string): Promise<DailyAttemptRecord[]>;
+  getDailyAttempt(date: string, userId: string): Promise<DailyAttemptRecord | null>;
+  saveDailyAttempt(record: DailyAttemptRecord): Promise<void>;
+  updateDailyAttemptReplayPublic(
+    date: string,
+    userId: string,
+    isPublic: boolean,
+  ): Promise<DailyAttemptRecord | null>;
 
   appendAnomaly(entry: AnomalyLogEntry): Promise<void>;
   listAnomalies(limit: number): Promise<AnomalyLogEntry[]>;

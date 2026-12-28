@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { AuthService } from './auth/authService';
 import { createDefaultConfig, type ServerConfig } from './config';
+import { DailyService } from './daily/dailyService';
 import { MatchManager } from './game/matchManager';
 import { createApiHandler } from './http/apiRouter';
 import { QueueManager } from './matchmaking/queueManager';
@@ -26,6 +27,7 @@ export interface GameServerInstance {
   readonly storage: StorageRepository;
   readonly managers: {
     readonly authService: AuthService;
+    readonly dailyService: DailyService;
     readonly matchManager: MatchManager;
     readonly queueManager: QueueManager;
     readonly roomManager: RoomManager;
@@ -42,6 +44,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
   const authService = new AuthService(storage, config.clockNowMs);
   const rateLimiter = new ActionRateLimiter(config.rateLimitMaxActionsPerSec);
   const anomalyLogger = new AnomalyLogger(storage, config);
+  const dailyService = new DailyService(config, storage);
 
   let matchManager!: MatchManager;
   let queueManager!: QueueManager;
@@ -74,6 +77,9 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
 
   matchManager.setOnBeforeMatchCreateHook((userIds, roomCode) => {
     wsHub.bindMatchSockets(userIds, roomCode);
+    for (const uid of userIds) {
+      void dailyService.recordLoginActivity(uid);
+    }
   });
   matchManager.setOnMatchEndedHook((session) => {
     wsHub.clearMatchSockets(session.getParticipantIds());
@@ -84,6 +90,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     config,
     storage,
     authService,
+    dailyService,
     matchManager,
     roomManager,
     isUserOnline: wsHub.isUserOnline,
@@ -136,7 +143,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     wsUrl,
     port: addr.port,
     storage,
-    managers: { authService, matchManager, queueManager, roomManager, anomalyLogger, rateLimiter },
+    managers: { authService, dailyService, matchManager, queueManager, roomManager, anomalyLogger, rateLimiter },
     close,
   };
 }

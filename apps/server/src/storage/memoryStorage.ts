@@ -1,4 +1,9 @@
-import type { MatchSummaryRecord, SoloRunRecord, StoredReplay } from '@minesweeper/protocol';
+import type {
+  DailyAttemptRecord,
+  MatchSummaryRecord,
+  SoloRunRecord,
+  StoredReplay,
+} from '@minesweeper/protocol';
 import type { AnomalyLogEntry, FeedbackEntry, StorageRepository, StoredSession, StoredUser } from './repository';
 
 export class InMemoryStorage implements StorageRepository {
@@ -7,6 +12,7 @@ export class InMemoryStorage implements StorageRepository {
   private readonly sessions = new Map<string, StoredSession>();
   private readonly matches: MatchSummaryRecord[] = [];
   private readonly replays = new Map<string, StoredReplay>();
+  private readonly dailyAttempts = new Map<string, DailyAttemptRecord[]>();
   private readonly anomalies: AnomalyLogEntry[] = [];
   private readonly feedback: FeedbackEntry[] = [];
   private readonly soloRuns = new Map<string, SoloRunRecord[]>();
@@ -69,6 +75,46 @@ export class InMemoryStorage implements StorageRepository {
   async getReplay(replayId: string): Promise<StoredReplay | null> {
     const r = this.replays.get(replayId);
     return r ? structuredClone(r) : null;
+  }
+
+  async updateReplayPublic(replayId: string, isPublic: boolean): Promise<boolean> {
+    const r = this.replays.get(replayId);
+    if (!r) return false;
+    this.replays.set(replayId, { ...structuredClone(r), isPublic });
+    return true;
+  }
+
+  async getDailyAttempts(date: string): Promise<DailyAttemptRecord[]> {
+    const list = this.dailyAttempts.get(date) ?? [];
+    return list.map((a) => structuredClone(a));
+  }
+
+  async getDailyAttempt(date: string, userId: string): Promise<DailyAttemptRecord | null> {
+    const list = this.dailyAttempts.get(date) ?? [];
+    const found = list.find((a) => a.userId === userId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async saveDailyAttempt(record: DailyAttemptRecord): Promise<void> {
+    const existing = this.dailyAttempts.get(record.date) ?? [];
+    const next = [...existing.filter((a) => a.userId !== record.userId), structuredClone(record)];
+    this.dailyAttempts.set(record.date, next);
+  }
+
+  async updateDailyAttemptReplayPublic(
+    date: string,
+    userId: string,
+    isPublic: boolean,
+  ): Promise<DailyAttemptRecord | null> {
+    const existing = this.dailyAttempts.get(date);
+    if (!existing) return null;
+    const idx = existing.findIndex((a) => a.userId === userId);
+    if (idx === -1) return null;
+    const nextRec: DailyAttemptRecord = { ...existing[idx]!, isReplayPublic: isPublic };
+    const next = [...existing];
+    next[idx] = nextRec;
+    this.dailyAttempts.set(date, next);
+    return structuredClone(nextRec);
   }
 
   async appendAnomaly(entry: AnomalyLogEntry): Promise<void> {

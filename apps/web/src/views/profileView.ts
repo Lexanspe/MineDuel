@@ -403,7 +403,11 @@ export class ProfileViewController {
     const p = this.profile;
     if (p.isPrivateRestricted || !p.stats) return `private:${p.username}:${p.isOwner}:${p.isOnline}`;
     const showLogout = Boolean(p.isOwner && snap.user && !snap.user.isGuest && this.onLogout);
-    return `loaded:${p.username}:${p.isOwner}:${p.isProfilePublic}:${p.isOnline}:${showLogout}`;
+    const ds = p.dailyStreaks;
+    const dsKey = ds
+      ? `${ds.boardStreak}:${ds.maxBoardStreak}:${ds.loginStreak}:${ds.maxLoginStreak}:${ds.bestDailyTimeMs ?? ''}:${ds.totalDailySolved}`
+      : '';
+    return `loaded:${p.username}:${p.isOwner}:${p.isProfilePublic}:${p.isOnline}:${showLogout}:${dsKey}`;
   }
 
   render(snap: ClientSnapshot): string {
@@ -579,10 +583,13 @@ export class ProfileViewController {
     }
 
     const chartPoints = p.eloHistory?.[this.chartMode] ?? [];
+    const dailyHtml = p.dailyStreaks ? this.renderDailySection(p.dailyStreaks) : '';
 
     return `
       <div class="profile-page stack" id="profile-root">
         ${identityStrip}
+
+        ${dailyHtml}
 
         <section class="play-card" aria-label="Statistics">
           <div class="play-card-head">
@@ -615,6 +622,34 @@ export class ProfileViewController {
     `;
   }
 
+  private renderDailySection(ds: NonNullable<ProfileResponse['dailyStreaks']>): string {
+    return `
+      <section class="play-card profile-daily-card" id="profile-daily-section" aria-label="Daily Challenge">
+        <div class="play-card-head">
+          <h2 class="play-card-title">Daily Challenge</h2>
+          <span class="mono muted" style="font-size:11.5px">${ds.totalDailySolved} solved</span>
+        </div>
+        <div class="daily-streak-grid">
+          <div class="daily-streak-cell">
+            <span class="daily-streak-label">Daily Board Streak</span>
+            <span class="daily-streak-value mono">${ds.boardStreak} ${ds.boardStreak === 1 ? 'day' : 'days'}</span>
+            <span class="daily-streak-sub mono muted">Best ${ds.maxBoardStreak}</span>
+          </div>
+          <div class="daily-streak-cell">
+            <span class="daily-streak-label">Daily Login Streak</span>
+            <span class="daily-streak-value mono">${ds.loginStreak} ${ds.loginStreak === 1 ? 'day' : 'days'}</span>
+            <span class="daily-streak-sub mono muted">Best ${ds.maxLoginStreak}</span>
+          </div>
+          <div class="daily-streak-cell">
+            <span class="daily-streak-label">Best Daily Time</span>
+            <span class="daily-streak-value mono">${formatClearTime(ds.bestDailyTimeMs)}</span>
+            <span class="daily-streak-sub mono muted">${ds.totalDailySolved} total</span>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
   patch(root: HTMLElement, _snap: ClientSnapshot): void {
     const p = this.profile;
     if (!p || p.isPrivateRestricted || !p.stats) return;
@@ -631,6 +666,11 @@ export class ProfileViewController {
     root.querySelectorAll<HTMLElement>('[data-filter-mode]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.filterMode === this.modeFilter);
     });
+
+    const dailyEl = root.querySelector('#profile-daily-section');
+    if (dailyEl && p.dailyStreaks) {
+      dailyEl.outerHTML = this.renderDailySection(p.dailyStreaks);
+    }
 
     const statsEl = root.querySelector('#profile-stats-cards');
     if (statsEl) {

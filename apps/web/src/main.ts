@@ -66,6 +66,7 @@ import {
   shouldToggleProfileOff,
   type PrimaryTab,
 } from './views/brandNav';
+import { DailyViewController } from './views/dailyView';
 import { DebugLabViewController } from './views/debugLabView';
 import { FeedbackModalController } from './views/feedbackModal';
 import { escapeHtml, formatTimeMs, modeLabel } from './views/format';
@@ -190,13 +191,14 @@ let viewingRoom = initialRoute.view === 'room';
 let viewingReplay = initialRoute.view === 'replay';
 let viewingProfile = initialRoute.view === 'profile';
 let viewingSolo = initialRoute.view === 'solo';
+let viewingDaily = initialRoute.view === 'daily';
 let viewingSettings = initialRoute.view === 'settings';
 let viewingDebugLab = initialRoute.view === 'debug_lab';
 let initialProfileUsername: string | null =
   initialRoute.view === 'profile' ? initialRoute.username : null;
 let initialReplayId: string | null =
   initialRoute.view === 'replay' ? initialRoute.replayId : null;
-let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | 'debug_lab' | null = null;
+let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'daily' | 'settings' | 'debug_lab' | null = null;
 let lastMatchId: string | null = null;
 let activePreMatchId: string | null = null;
 let preMatchWipeStarted = false;
@@ -204,6 +206,7 @@ let preMatchCovered = false;
 let preMatchBannerTimer: ReturnType<typeof setInterval> | null = null;
 let lastMatchBannerSeconds: number | null = null;
 let lastSoloMountKey = '';
+let lastDailyMountKey = '';
 
 const clearPreMatchBanner = (): void => {
   if (preMatchBannerTimer !== null) {
@@ -554,6 +557,7 @@ const applyLocalLeftClickChord = (enabled: boolean, syncRemote: boolean): void =
   saveLeftClickChord(enabled);
   matchView.setLeftClickChord(enabled);
   soloView.setLeftClickChord(enabled);
+  dailyView.setLeftClickChord(enabled);
   if (syncRemote) {
     scheduleSettingsSync({ leftClickChord: enabled }, 0);
   }
@@ -710,6 +714,8 @@ const toggleAnimations = (): void => {
     debugLabView.setAnimationsEnabled(enableAnimations, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setAnimationsEnabled(enableAnimations, mainSlot);
+  } else if (lastRenderedView === 'daily') {
+    dailyView.setAnimationsEnabled(enableAnimations, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
     settingsView.patch(mainSlot, client.getSnapshot());
   }
@@ -735,6 +741,8 @@ const setUiTheme = (nextTheme: UiTheme): void => {
     debugLabView.setUiTheme(nextTheme, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setUiTheme(nextTheme, mainSlot);
+  } else if (lastRenderedView === 'daily') {
+    dailyView.setUiTheme(nextTheme, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
     settingsView.patch(mainSlot, client.getSnapshot());
   }
@@ -757,6 +765,8 @@ const applyColorChange = (action: ColorUpdateAction): void => {
     debugLabView.setBoardColors(boardColors, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'daily') {
+    dailyView.setBoardColors(boardColors, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
     settingsView.patch(mainSlot, client.getSnapshot());
   }
@@ -775,6 +785,8 @@ const setNumberColorMode = (nextMode: NumberColorMode): void => {
     debugLabView.setNumberColorMode(nextMode, mainSlot);
   } else if (lastRenderedView === 'solo') {
     soloView.setNumberColorMode(nextMode, mainSlot);
+  } else if (lastRenderedView === 'daily') {
+    dailyView.setNumberColorMode(nextMode, mainSlot);
   } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
     settingsView.patch(mainSlot, client.getSnapshot());
   }
@@ -785,6 +797,7 @@ const toggleTouchHover = (): void => {
   saveTouchHoverHighlight(touchHoverEnabled);
   matchView.setTouchHoverEnabled(touchHoverEnabled);
   soloView.setTouchHoverEnabled(touchHoverEnabled);
+  dailyView.setTouchHoverEnabled(touchHoverEnabled);
   if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
     settingsView.patch(mainSlot, client.getSnapshot());
   }
@@ -802,7 +815,7 @@ const triggerMainEnter = (): void => {
 
 const render = (): void => {
   const snap = client.getSnapshot();
-  const activeView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'settings' | 'debug_lab' = viewingSettings
+  const activeView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'daily' | 'settings' | 'debug_lab' = viewingSettings
     ? 'settings'
     : viewingDebugLab && debugModeEnabled
       ? 'debug_lab'
@@ -812,11 +825,13 @@ const render = (): void => {
           ? 'match'
           : viewingRoom && snap.room
             ? 'room'
-            : viewingSolo
-              ? 'solo'
-              : viewingProfile
-                ? 'profile'
-                : 'lobby';
+            : viewingDaily
+              ? 'daily'
+              : viewingSolo
+                ? 'solo'
+                : viewingProfile
+                  ? 'profile'
+                  : 'lobby';
   // Sync pre-match "Match found" notification pill during server join window.
   const pmf = snap.pendingMatchFound ?? null;
   if (pmf && !snap.match) {
@@ -891,7 +906,8 @@ const render = (): void => {
 
   const inGameplay =
     (activeView === 'match' && !isWaitingForPreMatchCover) ||
-    (activeView === 'solo' && soloView.isPlaying());
+    (activeView === 'solo' && soloView.isPlaying()) ||
+    (activeView === 'daily' && dailyView.isPlaying());
   appShell.classList.toggle('in-match', inGameplay);
   appShell.classList.toggle('in-replay', activeView === 'replay');
   appShell.classList.toggle('has-offline-bar', networkStatus.isOffline() || offlineBarLeaving);
@@ -1015,12 +1031,14 @@ const render = (): void => {
     if (lastRenderedView === 'room') roomView.destroy();
     if (lastRenderedView === 'profile') profileView.destroy();
     if (lastRenderedView === 'solo') soloView.destroy();
+    if (lastRenderedView === 'daily') dailyView.destroy();
     if (lastRenderedView === 'settings') settingsView.destroy();
     if (lastRenderedView === 'debug_lab') debugLabView.destroy();
     lastRenderedView = activeView;
     lastLobbyKey = '';
     if (activeView !== 'match') lastMatchId = null;
     if (activeView !== 'solo') lastSoloMountKey = '';
+    if (activeView !== 'daily') lastDailyMountKey = '';
   }
   const viewBreadcrumb =
     activeView === 'lobby'
@@ -1111,6 +1129,15 @@ const render = (): void => {
     lastSoloMountKey = soloMountKey;
     mainSlot.innerHTML = soloView.render(snap);
     soloView.bind(mainSlot);
+    if (viewChanged) triggerMainEnter();
+    return;
+  }
+
+  if (activeView === 'daily') {
+    const dailyMountKey = dailyView.getMountKey();
+    lastDailyMountKey = dailyMountKey;
+    mainSlot.innerHTML = dailyView.render(snap);
+    dailyView.bind(mainSlot);
     if (viewChanged) triggerMainEnter();
     return;
   }
@@ -1339,6 +1366,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
+      viewingDaily = false;
       viewingSettings = false;
       viewingDebugLab = false;
       activeTab = route.tab;
@@ -1375,6 +1403,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingRoom = false;
       viewingReplay = false;
       viewingProfile = false;
+      viewingDaily = false;
       viewingSettings = false;
       viewingDebugLab = false;
       viewingSolo = true;
@@ -1389,10 +1418,28 @@ const applyRoute = (route: AppRoute): void => {
         soloView.openMenu(false);
       }
       return;
+    case 'daily':
+      viewingRoom = false;
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      viewingDebugLab = false;
+      viewingDaily = true;
+      if (route.subView === 'play' && dailyView.isPlaying()) {
+        render();
+      } else {
+        if (route.subView === 'play') {
+          router.replace({ view: 'daily', subView: 'overview' });
+        }
+        dailyView.openOverview(false);
+      }
+      return;
     case 'replay':
       viewingSettings = false;
       viewingProfile = false;
       viewingSolo = false;
+      viewingDaily = false;
       viewingDebugLab = false;
       if (route.replayId) {
         viewingReplay = true;
@@ -1413,6 +1460,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
+      viewingDaily = false;
       viewingSettings = false;
       viewingDebugLab = false;
       if (!snap.room || snap.room.roomCode !== route.roomCode) {
@@ -1430,6 +1478,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
+      viewingDaily = false;
       viewingSettings = false;
       viewingDebugLab = false;
       if (!snap.match) {
@@ -1444,6 +1493,7 @@ const applyRoute = (route: AppRoute): void => {
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
+      viewingDaily = false;
       viewingSettings = false;
       if (!debugModeEnabled) {
         viewingDebugLab = false;
@@ -1491,6 +1541,37 @@ const cancelSettingsExit = (): void => {
   }
 };
 
+const recordSoloActivity = (): void => {
+  if (!networkStatus.isOffline() && client.getSnapshot().token) {
+    void client.recordDailyActivity();
+  }
+};
+
+const openDaily = (pushUrl = true): void => {
+  cancelSettingsExit();
+  const snap = client.getSnapshot();
+  if (snap.match && snap.match.matchEnded === null) {
+    openConfirmModal('leave_match');
+    return;
+  }
+  if (snap.match && snap.match.matchEnded !== null) {
+    if (snap.room) client.leaveRoom();
+    client.clearMatchView();
+  }
+  closeAllOverlaysSilently();
+  viewingRoom = false;
+  viewingReplay = false;
+  viewingProfile = false;
+  viewingSolo = false;
+  viewingSettings = false;
+  viewingDebugLab = false;
+  viewingDaily = true;
+  if (pushUrl) {
+    router.push({ view: 'daily', subView: 'overview' });
+  }
+  dailyView.openOverview(false);
+};
+
 const openSolo = (pushUrl = true): void => {
   cancelSettingsExit();
   const snap = client.getSnapshot();
@@ -1506,9 +1587,11 @@ const openSolo = (pushUrl = true): void => {
   viewingRoom = false;
   viewingReplay = false;
   viewingProfile = false;
+  viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = false;
   viewingSolo = true;
+  recordSoloActivity();
   if (pushUrl) {
     router.push({ view: 'solo', subView: 'menu' });
   }
@@ -1530,9 +1613,11 @@ const resumeSolo = (pushUrl = true): void => {
   viewingRoom = false;
   viewingReplay = false;
   viewingProfile = false;
+  viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = false;
   viewingSolo = true;
+  recordSoloActivity();
   if (!soloView.resumeSavedRun(false)) {
     if (pushUrl) router.push({ view: 'solo', subView: 'menu' });
     soloView.openMenu(false);
@@ -1592,6 +1677,7 @@ const openProfile = (username?: string, pushUrl = true): void => {
   viewingRoom = false;
   viewingReplay = false;
   viewingSolo = false;
+  viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = false;
   viewingProfile = true;
@@ -1671,6 +1757,7 @@ const selectTab = (tab: PrimaryTab): void => {
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
+  viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = false;
   if (snap.match && snap.match.matchEnded !== null) {
@@ -1710,6 +1797,7 @@ const goHome = (): void => {
     viewingReplay,
     viewingProfile,
     viewingSolo,
+    viewingDaily,
     viewingSettings,
     viewingDebugLab,
     hasActiveMatch: Boolean(snap.match && snap.match.matchEnded === null),
@@ -1736,6 +1824,7 @@ const goHome = (): void => {
     if (decision.closeReplay) viewingReplay = false;
     if (decision.closeProfile) viewingProfile = false;
     if (decision.closeSolo) viewingSolo = false;
+    if (decision.closeDaily) viewingDaily = false;
     if (decision.closeSettings) viewingSettings = false;
     if (decision.closeDebugLab) viewingDebugLab = false;
     if (decision.leaveRoom) client.leaveRoom();
@@ -1770,6 +1859,7 @@ const handleLogout = (): void => {
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
+  viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = false;
   activeTab = 'play';
@@ -1868,6 +1958,7 @@ const openDebugLab = (pushUrl = true): void => {
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
+  viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = true;
   if (pushUrl) {
@@ -2025,6 +2116,7 @@ const settingsView = new SettingsViewController({
       hasRoom: Boolean(snap.room),
       viewingReplay,
       viewingSolo,
+      viewingDaily,
       viewingProfile,
       viewingDebugLab,
     });
@@ -2116,6 +2208,7 @@ const lobbyView = new LobbyViewController(
     clearRoomQueryParam();
     render();
   },
+  () => openDaily(),
 );
 const roomView = new RoomViewController(
   client,
@@ -2281,8 +2374,12 @@ const soloView = new SoloViewController(
   () => feedbackModal.open(),
   () => numberColorMode,
   () => touchHoverEnabled,
-  () => router.push({ view: 'solo', subView: 'play' }),
   () => {
+    recordSoloActivity();
+    router.push({ view: 'solo', subView: 'play' });
+  },
+  () => {
+    recordSoloActivity();
     const back = router.peekBackRoute();
     if (back && back.view === 'solo' && back.subView === 'menu') {
       navigateBackOrFallback({ view: 'solo', subView: 'menu' });
@@ -2303,6 +2400,44 @@ const soloView = new SoloViewController(
       debounceMs,
     );
   },
+);
+const dailyView = new DailyViewController(
+  client,
+  () => {
+    viewingDaily = false;
+    activeTab = 'play';
+    lobbyView.setActiveTab('play');
+    router.push({ view: 'lobby', tab: 'play' });
+    void lobbyView.refreshData();
+    render();
+  },
+  (replayId, perspectiveUserId) => {
+    viewingDaily = false;
+    openReplay(replayId, undefined, perspectiveUserId);
+  },
+  (username) => {
+    viewingDaily = false;
+    openProfile(username);
+  },
+  (mode) => authBar.openModal(mode),
+  render,
+  () => enableAnimations,
+  soundEngine,
+  () => uiTheme,
+  () => openSettings(),
+  toggleUiTheme,
+  () => boardColors,
+  () => numberColorMode,
+  () => touchHoverEnabled,
+  () => router.push({ view: 'daily', subView: 'play' }),
+  () => router.replace({ view: 'daily', subView: 'overview' }),
+  () => networkStatus.isOffline(),
+  (err) => {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  },
+  () => networkStatus.reportNetworkSuccess(),
 );
 const replayView = new ReplayViewController(
   client,
@@ -2392,6 +2527,7 @@ const tryJoinPendingRoom = (snap: ClientSnapshot): void => {
     pendingRoomCode = null;
     viewingProfile = false;
     viewingSolo = false;
+    viewingDaily = false;
     viewingSettings = false;
     client.joinRoom(code);
   }
@@ -2489,12 +2625,14 @@ client.subscribe((snap) => {
   if (snap.match || snap.room) {
     viewingProfile = false;
     viewingSolo = false;
+    viewingDaily = false;
   }
   if (nextRoomCode !== null && nextRoomCode !== prevSubRoomCode && nextMatchId === null) {
     viewingRoom = true;
     viewingReplay = false;
     viewingProfile = false;
     viewingSolo = false;
+    viewingDaily = false;
     viewingSettings = false;
     viewingDebugLab = false;
     if (router.getCurrentRoute().view === 'room') {
@@ -2524,6 +2662,7 @@ client.subscribe((snap) => {
     viewingDebugLab = false;
     viewingProfile = false;
     viewingSolo = false;
+    viewingDaily = false;
     viewingSettings = false;
     if (router.getCurrentRoute().view === 'match') {
       router.replace({ view: 'match', matchId: nextMatchId });
@@ -2572,6 +2711,9 @@ const handleReconnectOnline = async (): Promise<void> => {
   }
   if (lastRenderedView === 'replay' && !replayView.hasReplay()) {
     replayView.retryLoad();
+  }
+  if (lastRenderedView === 'daily' && !dailyView.isPlaying()) {
+    void dailyView.loadOverview();
   }
   render();
 };
@@ -2654,6 +2796,11 @@ async function bootstrap(): Promise<void> {
     } else {
       soloView.openMenu(false);
     }
+  } else if (viewingDaily) {
+    if (initialRoute.view === 'daily' && initialRoute.subView === 'play') {
+      router.replace({ view: 'daily', subView: 'overview' });
+    }
+    dailyView.openOverview(false);
   } else if (viewingReplay) {
     if (initialReplayId) {
       const targetId = initialReplayId;

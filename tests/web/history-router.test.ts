@@ -98,6 +98,8 @@ describe('HistoryRouter', () => {
       { url: '/profile/Alice%20Pro', route: { view: 'profile', username: 'Alice Pro' } },
       { url: '/solo', route: { view: 'solo', subView: 'menu' } },
       { url: '/solo/play', route: { view: 'solo', subView: 'play' } },
+      { url: '/daily', route: { view: 'daily', subView: 'overview' } },
+      { url: '/daily/play', route: { view: 'daily', subView: 'play' } },
       { url: '/replay/rep_123', route: { view: 'replay', replayId: 'rep_123' } },
       { url: '/replay/local', route: { view: 'replay', replayId: null } },
       { url: '/?room=ABC123', route: { view: 'room', roomCode: 'ABC123' } },

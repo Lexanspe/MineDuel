@@ -341,6 +341,9 @@ export interface StoredReplay {
   readonly reason: RoundEndReason;
   readonly stats: readonly PlayerRoundStats[];
   readonly moves: readonly ReplayMove[];
+  readonly isDaily?: boolean;
+  readonly dailyDate?: string;
+  readonly isPublic?: boolean;
 }
 
 export interface MatchSummaryPlayer {
@@ -839,6 +842,7 @@ export interface ProfileResponse {
     readonly no_guess: readonly EloHistoryPoint[];
     readonly classic: readonly EloHistoryPoint[];
   };
+  readonly dailyStreaks?: DailyStreakSummary;
 }
 
 export interface ProfileMatchHistoryItem {
@@ -928,4 +932,105 @@ export interface UserSettings {
 
 export interface UserSettingsResponse {
   readonly settings: UserSettings;
+}
+
+// ============================================================================
+// Daily Challenge DTOs
+// ============================================================================
+
+export type DailyAttemptStatus = 'SOLVED' | 'DNF';
+
+export interface DailyAttemptRecord {
+  readonly date: string;
+  readonly userId: string;
+  readonly username: string;
+  readonly status: DailyAttemptStatus;
+  readonly timeMs: number | null;
+  readonly clicks: number;
+  readonly threeBv: number;
+  readonly threeBvPerSec: number;
+  readonly finishedAt: number;
+  readonly replayId: string;
+  readonly isReplayPublic: boolean;
+}
+
+export interface DailyStreakSummary {
+  readonly boardStreak: number;
+  readonly maxBoardStreak: number;
+  readonly lastBoardSolvedDate: string | null;
+  readonly loginStreak: number;
+  readonly maxLoginStreak: number;
+  readonly lastLoginDate: string | null;
+  readonly bestDailyTimeMs: number | null;
+  readonly totalDailySolved: number;
+}
+
+export interface DailyLeaderboardEntry {
+  readonly rank: number;
+  readonly userId: string;
+  readonly username: string;
+  readonly timeMs: number;
+  readonly clicks: number;
+  readonly threeBv: number;
+  readonly threeBvPerSec: number;
+  readonly finishedAt: number;
+  readonly replayId: string | null;
+  readonly isReplayPublic: boolean;
+}
+
+export interface DailyOverviewResponse {
+  readonly date: string;
+  readonly nextResetAtMs: number;
+  readonly mode: 'no_guess';
+  readonly boardConfig: BoardConfig;
+  readonly myAttempt: DailyAttemptRecord | null;
+  readonly myRank: number | null;
+  readonly streaks: DailyStreakSummary | null;
+  readonly leaderboard: readonly DailyLeaderboardEntry[];
+}
+
+export interface DailyStartResponse {
+  readonly date: string;
+  readonly nextResetAtMs: number;
+  readonly isPractice: boolean;
+  readonly mode: 'no_guess';
+  readonly boardConfig: BoardConfig;
+  readonly seed: string;
+  readonly mines: readonly number[];
+  readonly startCell: Point;
+  readonly threeBv: number;
+  readonly streaks: DailyStreakSummary;
+}
+
+export interface DailySubmitRequest {
+  readonly date: string;
+  readonly moves: readonly ReplayMove[];
+  readonly elapsedMs: number;
+  readonly forfeited?: boolean;
+}
+
+export interface DailySubmitResponse {
+  readonly date: string;
+  readonly isPractice: boolean;
+  readonly status: DailyAttemptStatus;
+  readonly timeMs: number | null;
+  readonly clicks: number;
+  readonly threeBv: number;
+  readonly threeBvPerSec: number;
+  readonly attempt: DailyAttemptRecord;
+  readonly myRank: number | null;
+  readonly streaks: DailyStreakSummary;
+  readonly replayId: string;
+}
+
+export interface DailyShareResponse {
+  readonly date: string;
+  readonly replayId: string;
+  readonly isReplayPublic: boolean;
+  readonly sharePath: string;
+}
+
+export interface DailyActivityResponse {
+  readonly date: string;
+  readonly streaks: DailyStreakSummary;
 }

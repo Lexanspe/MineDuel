@@ -9,6 +9,12 @@ import {
   type C2SPayloadMap,
   type ClassicChaseInfo,
   type ClickCounts,
+  type DailyActivityResponse,
+  type DailyOverviewResponse,
+  type DailyShareResponse,
+  type DailyStartResponse,
+  type DailySubmitRequest,
+  type DailySubmitResponse,
   type GameMode,
   type LeaderboardResponse,
   type MatchEndedPayload,
@@ -455,9 +461,109 @@ export class GameClient {
   }
 
   async fetchReplay(replayId: string): Promise<StoredReplay> {
-    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/replays/${encodeURIComponent(replayId)}`);
-    if (!res.ok) throw new Error('Replay not found');
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/replays/${encodeURIComponent(replayId)}`, {
+      headers,
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Replay not found');
+    }
     return (await res.json()) as StoredReplay;
+  }
+
+  async fetchDaily(date?: string): Promise<DailyOverviewResponse> {
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily${qs}`, { headers });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Failed to load daily challenge');
+    }
+    return (await res.json()) as DailyOverviewResponse;
+  }
+
+  async startDaily(): Promise<DailyStartResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to start daily challenge');
+    }
+    return data as DailyStartResponse;
+  }
+
+  async submitDaily(payload: DailySubmitRequest): Promise<DailySubmitResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/submit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to submit daily attempt');
+    }
+    return data as DailySubmitResponse;
+  }
+
+  async shareDaily(opts?: { date?: string; replayId?: string }): Promise<DailyShareResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/share`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify(opts ?? {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to share daily replay');
+    }
+    return data as DailyShareResponse;
+  }
+
+  async recordDailyActivity(): Promise<DailyActivityResponse | null> {
+    if (!this.state.token) {
+      return null;
+    }
+    try {
+      const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/activity`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.state.token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as DailyActivityResponse;
+    } catch {
+      return null;
+    }
   }
 
   async fetchProfile(

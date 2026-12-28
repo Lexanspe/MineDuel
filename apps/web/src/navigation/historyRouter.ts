@@ -5,6 +5,7 @@ export type AppRoute =
   | { readonly view: 'settings' }
   | { readonly view: 'profile'; readonly username: string | null }
   | { readonly view: 'solo'; readonly subView: 'menu' | 'play' }
+  | { readonly view: 'daily'; readonly subView: 'overview' | 'play' }
   | {
       readonly view: 'replay';
       readonly replayId: string | null;
@@ -78,6 +79,8 @@ export function routeToUrl(route: AppRoute): string {
       return route.username ? `/profile/${encodeURIComponent(route.username)}` : '/profile';
     case 'solo':
       return route.subView === 'play' ? '/solo/play' : '/solo';
+    case 'daily':
+      return route.subView === 'play' ? '/daily/play' : '/daily';
     case 'replay':
       return route.replayId ? `/replay/${encodeURIComponent(route.replayId)}` : '/replay/local';
     case 'room':
@@ -111,6 +114,12 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   }
   if (cleanPath === '/solo') {
     return { view: 'solo', subView: 'menu' };
+  }
+  if (cleanPath === '/daily/play') {
+    return { view: 'daily', subView: 'play' };
+  }
+  if (cleanPath === '/daily') {
+    return { view: 'daily', subView: 'overview' };
   }
   if (cleanPath === '/profile') {
     return { view: 'profile', username: null };
@@ -156,6 +165,8 @@ export function routesEqual(a: AppRoute, b: AppRoute): boolean {
       return b.view === 'profile' && (a.username?.toLowerCase() ?? null) === (b.username?.toLowerCase() ?? null);
     case 'solo':
       return b.view === 'solo' && a.subView === b.subView;
+    case 'daily':
+      return b.view === 'daily' && a.subView === b.subView;
     case 'replay':
       return (
         b.view === 'replay' &&
@@ -190,6 +201,8 @@ function isValidRoute(value: unknown): value is AppRoute {
       return r.username === null || typeof r.username === 'string';
     case 'solo':
       return r.subView === 'menu' || r.subView === 'play';
+    case 'daily':
+      return r.subView === 'overview' || r.subView === 'play';
     case 'replay':
       return (
         (r.replayId === null || typeof r.replayId === 'string') &&
