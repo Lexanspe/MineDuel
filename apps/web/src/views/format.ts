@@ -13,11 +13,14 @@ export function formatTimeMs(ms: number | null | undefined, digits = 2): string 
 }
 
 export function formatLockoutCountdown(remainingMs: number): string {
-  const clamped = Math.max(0, remainingMs);
-  if (clamped >= 5000) {
+  const clamped = Math.max(0, Number.isFinite(remainingMs) ? remainingMs : 0);
+  if (clamped > 5000) {
     return String(Math.floor(clamped / 1000));
   }
-  return (clamped / 1000).toFixed(2);
+  const totalCenti = Math.floor(clamped / 10);
+  const secs = Math.floor(totalCenti / 100);
+  const centi = totalCenti % 100;
+  return `${secs}.${String(centi).padStart(2, '0')}`;
 }
 
 export function formatQueueClock(ms: number): string {

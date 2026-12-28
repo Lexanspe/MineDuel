@@ -4,7 +4,16 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PlayerRoundStats } from '@minesweeper/protocol';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import { getContrastRatio } from '../../apps/web/src/canvas/boardColors';
 import { formatLockoutCountdown } from '../../apps/web/src/views/format';
+import {
+  computeLockoutCountdownState,
+  LOCKOUT_EXIT_DURATION_MS,
+  LOCKOUT_FLOAT_MAX_OFFSET_EM,
+  LockoutOverlayController,
+  renderLockoutOverlayHtml,
+  resolveLockoutCountdownColor,
+} from '../../apps/web/src/views/lockoutOverlay';
 import {
   applySuddenDeathStyleVars,
   buildBoardOutcomeBanner,
@@ -1080,7 +1089,7 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     expect(formatLockoutCountdown(12000)).toBe('12');
     expect(formatLockoutCountdown(9400)).toBe('9');
     expect(formatLockoutCountdown(6000)).toBe('6');
-    expect(formatLockoutCountdown(5000)).toBe('5');
+    expect(formatLockoutCountdown(5000)).toBe('5.00');
     expect(formatLockoutCountdown(4920)).toBe('4.92');
     expect(formatLockoutCountdown(1050)).toBe('1.05');
     expect(formatLockoutCountdown(180)).toBe('0.18');
@@ -1114,8 +1123,219 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
     ).render(makeSnap(makeMatch({ mode: 'classic', lockoutEndsAtMs: 8000 })));
     expect(matchHtml).toContain('id="match-lockout-overlay"');
     expect(matchHtml).toContain('id="match-lockout-countdown"');
+    expect(matchHtml).toContain('data-lockout-int');
+    expect(matchHtml).toContain('data-lockout-frac');
+    expect(matchHtml).toContain('data-lockout-frac-inner');
     expect(matchHtml).not.toContain('Penalty 1/');
     expect(matchHtml).not.toContain('Next:');
     expect(matchHtml).not.toContain('id="match-clean-penalty"');
+  });
+
+  it('animates lockout float entrance smoothly from 7s to 5s with ease-in-out timing and high-contrast theme colors', () => {
+    for (const ms of [12000, 9400, 8000, 7001]) {
+      const s = computeLockoutCountdownState(ms);
+      expect(s.phase).toBe('integer');
+      expect(s.fracText).toBe('');
+      expect(s.fracOpacity).toBe(0);
+      expect(s.fracWidthFactor).toBe(0);
+    }
+    expect(computeLockoutCountdownState(12000).intText).toBe('12');
+
+    const at7 = computeLockoutCountdownState(7000);
+    expect(at7.phase).toBe('sliding');
+    expect(at7.intText).toBe('7');
+    expect(at7.fracText).toBe('.00');
+    expect(at7.fracOpacity).toBe(0);
+    expect(at7.fracOffsetEm).toBeCloseTo(LOCKOUT_FLOAT_MAX_OFFSET_EM, 4);
+
+    const at68 = computeLockoutCountdownState(6800);
+    const at65 = computeLockoutCountdownState(6500);
+    const at60 = computeLockoutCountdownState(6000);
+    const at55 = computeLockoutCountdownState(5500);
+    const at52 = computeLockoutCountdownState(5200);
+    const at5001 = computeLockoutCountdownState(5001);
+
+    expect(at60.easedProgress).toBeCloseTo(0.5, 4);
+    // Ease-in-out derivative peaks around 6.0s compared to 6.8s and 5.2s.
+    const velCenter =
+      (computeLockoutCountdownState(5900).easedProgress -
+        computeLockoutCountdownState(6100).easedProgress) /
+      200;
+    const velStart =
+      (computeLockoutCountdownState(6700).easedProgress -
+        computeLockoutCountdownState(6900).easedProgress) /
+      200;
+    const velEnd =
+      (computeLockoutCountdownState(5100).easedProgress -
+        computeLockoutCountdownState(5300).easedProgress) /
+      200;
+    expect(velCenter).toBeGreaterThan(velStart * 2);
+    expect(velCenter).toBeGreaterThan(velEnd * 2);
+
+    expect(at68.fracOffsetEm).toBeGreaterThan(at65.fracOffsetEm);
+    expect(at65.fracOffsetEm).toBeGreaterThan(at60.fracOffsetEm);
+    expect(at60.fracOffsetEm).toBeGreaterThan(at55.fracOffsetEm);
+    expect(at55.fracOffsetEm).toBeGreaterThan(at52.fracOffsetEm);
+    expect(at52.fracOffsetEm).toBeGreaterThan(at5001.fracOffsetEm);
+
+    expect(at68.fracOpacity).toBeLessThan(at65.fracOpacity);
+    expect(at65.fracOpacity).toBeLessThan(at60.fracOpacity);
+    expect(at60.fracOpacity).toBeLessThan(at55.fracOpacity);
+    expect(at55.fracOpacity).toBeLessThan(at52.fracOpacity);
+    expect(at52.fracOpacity).toBeLessThan(at5001.fracOpacity);
+
+    const at5 = computeLockoutCountdownState(5000);
+    expect(at5.phase).toBe('decimal');
+    expect(at5.fullText).toBe('5.00');
+    expect(at5.fracOpacity).toBe(1);
+    expect(at5.fracOffsetEm).toBe(0);
+    expect(at5.fracWidthFactor).toBe(1);
+
+    expect(computeLockoutCountdownState(4820).fullText).toBe('4.82');
+    expect(computeLockoutCountdownState(2140).fullText).toBe('2.14');
+    expect(computeLockoutCountdownState(50).fullText).toBe('0.05');
+    expect(computeLockoutCountdownState(0).fullText).toBe('0.00');
+
+    // Theme-matched colors achieve WCAG AA contrast >= 4.5 on dark charcoal, navy, and light boards.
+    for (const boardHex of ['#22211e', '#1a2234', '#f4f1ea']) {
+      for (const accentHex of ['#81b64c', '#5c9ce6', '#d6a64f']) {
+        const resolved = resolveLockoutCountdownColor(boardHex, accentHex);
+        expect(resolved.color).toMatch(/^#[0-9a-f]{6}$/);
+        expect(getContrastRatio(resolved.color, boardHex)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    const html = renderLockoutOverlayHtml('match');
+    expect(html).toContain('id="match-lockout-overlay"');
+    expect(html).toContain('id="match-lockout-countdown"');
+    expect(html).toContain('data-lockout-int');
+    expect(html).toContain('data-lockout-frac');
+    expect(html).toContain('data-lockout-frac-inner');
+  });
+
+  it('drives LockoutOverlayController enter, sliding, snap, exit pulse, and timer cleanup', () => {
+    vi.useFakeTimers();
+    try {
+      const makeFakeClassList = (initial: string[]) => {
+        const set = new Set(initial);
+        return {
+          add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+          remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+          contains: (c: string) => set.has(c),
+          toggle: (c: string, force?: boolean) => {
+            const on = force !== undefined ? force : !set.has(c);
+            if (on) set.add(c);
+            else set.delete(c);
+            return on;
+          },
+        };
+      };
+
+      const countdownEl = { style: {} as Record<string, string> };
+      const intEl = { textContent: '' };
+      const fracWrapEl = { style: {} as Record<string, string> };
+      const fracInnerEl = {
+        textContent: '',
+        offsetWidth: 100,
+        style: {} as Record<string, string>,
+      };
+      const overlayEl = {
+        offsetWidth: 300,
+        classList: makeFakeClassList(['board-lockout-overlay', 'is-hidden']),
+        querySelector: (sel: string) => {
+          if (sel === '.board-lockout-countdown') return countdownEl;
+          if (sel === '[data-lockout-int]') return intEl;
+          if (sel === '[data-lockout-frac]') return fracWrapEl;
+          if (sel === '[data-lockout-frac-inner]') return fracInnerEl;
+          return null;
+        },
+      } as unknown as HTMLElement;
+
+      const ctrl = new LockoutOverlayController();
+
+      // Enter at 9s (integer only).
+      ctrl.update(overlayEl, {
+        locked: true,
+        remainingMs: 9000,
+        revealedBoardHex: '#22211e',
+        accentHex: '#81b64c',
+        animationsEnabled: true,
+      });
+      expect(overlayEl.classList.contains('is-hidden')).toBe(false);
+      expect(overlayEl.classList.contains('is-active')).toBe(true);
+      expect(overlayEl.classList.contains('is-entering')).toBe(true);
+      expect(overlayEl.classList.contains('is-dark-board')).toBe(true);
+      expect(intEl.textContent).toBe('9');
+      expect(fracWrapEl.style.width).toBe('0px');
+      expect(fracInnerEl.style.opacity).toBe('0');
+      expect(getContrastRatio(countdownEl.style.color!, '#22211e')).toBeGreaterThanOrEqual(4.5);
+
+      // Slide midpoint at 6.0s.
+      ctrl.update(overlayEl, {
+        locked: true,
+        remainingMs: 6000,
+        revealedBoardHex: '#22211e',
+        accentHex: '#81b64c',
+        animationsEnabled: true,
+      });
+      expect(intEl.textContent).toBe('6');
+      expect(fracInnerEl.textContent).toBe('.00');
+      expect(fracWrapEl.style.width).toBe('50.00px');
+      expect(Number(fracInnerEl.style.opacity)).toBeCloseTo(0.5, 3);
+      expect(fracInnerEl.style.transform).toContain('0.3250em');
+
+      // Snaps flush at 5.00s.
+      ctrl.update(overlayEl, {
+        locked: true,
+        remainingMs: 5000,
+        revealedBoardHex: '#22211e',
+        accentHex: '#81b64c',
+        animationsEnabled: true,
+      });
+      expect(intEl.textContent).toBe('5');
+      expect(fracInnerEl.textContent).toBe('.00');
+      expect(fracWrapEl.style.width).toBe('');
+      expect(fracInnerEl.style.opacity).toBe('1');
+      expect(fracInnerEl.style.transform).toBe('translate3d(0, 0, 0)');
+
+      // Exit freezes 0.00, plays exit pulse, then hides after LOCKOUT_EXIT_DURATION_MS.
+      ctrl.update(overlayEl, {
+        locked: false,
+        remainingMs: 0,
+        revealedBoardHex: '#22211e',
+        accentHex: '#81b64c',
+        animationsEnabled: true,
+      });
+      expect(overlayEl.classList.contains('is-exiting')).toBe(true);
+      expect(intEl.textContent).toBe('0');
+      expect(fracInnerEl.textContent).toBe('.00');
+      expect(overlayEl.classList.contains('is-hidden')).toBe(false);
+
+      vi.advanceTimersByTime(LOCKOUT_EXIT_DURATION_MS);
+      expect(overlayEl.classList.contains('is-exiting')).toBe(false);
+      expect(overlayEl.classList.contains('is-hidden')).toBe(true);
+
+      // destroy() cancels pending exit timer cleanly.
+      ctrl.update(overlayEl, {
+        locked: true,
+        remainingMs: 3000,
+        revealedBoardHex: '#22211e',
+        accentHex: '#81b64c',
+        animationsEnabled: true,
+      });
+      ctrl.update(overlayEl, {
+        locked: false,
+        remainingMs: 0,
+        revealedBoardHex: '#22211e',
+        accentHex: '#81b64c',
+        animationsEnabled: true,
+      });
+      expect(overlayEl.classList.contains('is-exiting')).toBe(true);
+      ctrl.destroy();
+      vi.advanceTimersByTime(LOCKOUT_EXIT_DURATION_MS);
+      expect(overlayEl.classList.contains('is-exiting')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

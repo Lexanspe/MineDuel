@@ -9,7 +9,6 @@ import {
   sampleEloTick,
   type BoardFinishOutcome,
 } from '../canvas/boardAnimations';
-import { isLightColor } from '../canvas/boardColors';
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
@@ -28,7 +27,8 @@ import {
   type UiTheme,
 } from '../settings/preferences';
 import { flashTextIfChanged, triggerAnimClass } from './animUtils';
-import { escapeHtml, formatLockoutCountdown, formatTimeMs, modeLabel } from './format';
+import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { LockoutOverlayController, renderLockoutOverlayHtml } from './lockoutOverlay';
 import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
 import type { MatchWipeTransitionController } from './matchWipeTransition';
 import {
@@ -782,6 +782,7 @@ export class MatchViewController {
   private lastMistakeCount = 0;
   private lastSelfLockedOut = false;
   private lastOppLockedOut = false;
+  private lockoutOverlayCtrl = new LockoutOverlayController();
   private lastResultKey = '';
   private lastEloKey = '';
   private finishedRoundKey: string | null = null;
@@ -1053,6 +1054,7 @@ export class MatchViewController {
     this.cleanupResultTransition = null;
     this.clearConfetti();
     this.boardAnim.reset();
+    this.lockoutOverlayCtrl.destroy();
     if (this.renderer) {
       this.renderer.destroy();
       this.renderer = null;
@@ -1608,6 +1610,9 @@ export class MatchViewController {
 
     const roundChanged = m.roundNumber !== this.prevRoundNumber;
     const roundKey = `${m.matchId}:${m.roundNumber}`;
+    if (roundChanged) {
+      this.lockoutOverlayCtrl.reset();
+    }
     if (
       roundChanged &&
       m.roundNumber > 1 &&
@@ -1644,6 +1649,9 @@ export class MatchViewController {
 
     const roundChanged = m.roundNumber !== this.prevRoundNumber;
     const roundKey = `${m.matchId}:${m.roundNumber}`;
+    if (roundChanged) {
+      this.lockoutOverlayCtrl.reset();
+    }
 
     if (this.sound) {
       if (roundChanged || this.audioRoundKey !== roundKey) {
@@ -1927,20 +1935,16 @@ export class MatchViewController {
       typeof m.opponent.lockoutEndsAtMs === 'number' &&
       serverNow < m.opponent.lockoutEndsAtMs;
     const lockoutOverlay = root.querySelector('#match-lockout-overlay') as HTMLElement | null;
-    const lockoutCountdown = root.querySelector('#match-lockout-countdown');
     if (lockoutOverlay) {
-      lockoutOverlay.classList.toggle('is-hidden', !selfLockedNow);
-      if (selfLockedNow) {
-        const uiTheme = this.getUiTheme?.() ?? 'classic';
-        const boardColors = loadBoardColors();
-        const revHex = boardColors.revealed ?? getDefaultBoardColors(uiTheme).revealed;
-        const isLight = isLightColor(revHex);
-        lockoutOverlay.classList.toggle('is-light-board', isLight);
-        lockoutOverlay.classList.toggle('is-dark-board', !isLight);
-        if (lockoutCountdown) {
-          lockoutCountdown.textContent = formatLockoutCountdown(lockoutRemMs);
-        }
-      }
+      const uiTheme = this.getUiTheme?.() ?? 'classic';
+      const boardColors = loadBoardColors();
+      const revHex = boardColors.revealed ?? getDefaultBoardColors(uiTheme).revealed;
+      this.lockoutOverlayCtrl.update(lockoutOverlay, {
+        locked: selfLockedNow,
+        remainingMs: lockoutRemMs,
+        revealedBoardHex: revHex,
+        animationsEnabled: this.isAnimationsEnabled(),
+      });
     }
     if (selfLockedNow && !this.lastSelfLockedOut) {
       this.renderer?.clearInteractionState();
@@ -2070,6 +2074,7 @@ export class MatchViewController {
   }
 
   render(snap: ClientSnapshot): string {
+    this.lockoutOverlayCtrl.reset();
     const m = snap.match;
     if (!m) return '';
     const myId = snap.user?.userId ?? '';
@@ -2219,9 +2224,7 @@ export class MatchViewController {
             <div class="board-viewport${m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE' ? ' is-live' : ''}" id="match-board-viewport">
               <canvas id="match-board-canvas"></canvas>
             </div>
-            <div class="board-lockout-overlay is-hidden" id="match-lockout-overlay" aria-hidden="true">
-              <div class="board-lockout-countdown mono" id="match-lockout-countdown"></div>
-            </div>
+            ${renderLockoutOverlayHtml('match')}
             ${renderSuddenDeathStageFxHtml({
               fxId: 'match-sd-stage-fx',
               bannerId: 'match-sd-banner',

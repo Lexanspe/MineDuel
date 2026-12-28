@@ -40,8 +40,8 @@ import {
   type SavedActiveSoloRun,
 } from '../solo/soloEngine';
 import { filterPersonalLeaderboard, SoloRunStore } from '../solo/soloStorage';
-import { isLightColor } from '../canvas/boardColors';
-import { formatLockoutCountdown, escapeHtml, formatTimeMs, modeLabel } from './format';
+import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { LockoutOverlayController, renderLockoutOverlayHtml } from './lockoutOverlay';
 import {
   captureResultTransitionBefore,
   playResultTransition,
@@ -78,6 +78,7 @@ export const SOLO_LOSS_RESULT_DELAY_MS = 1750;
 
 export class SoloViewController {
   private readonly boardAnim = new BoardAnimationController({ pacing: 'solo' });
+  private readonly lockoutOverlayCtrl = new LockoutOverlayController();
   private renderer: BoardRenderer | null = null;
   private boundCanvas: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
@@ -284,6 +285,7 @@ export class SoloViewController {
     this.cleanupResultTransition?.();
     this.cleanupResultTransition = null;
     this.boardAnim.reset();
+    this.lockoutOverlayCtrl.reset();
     this.boardZoom = 1;
     this.lastRunRecord = null;
     this.lastRunSaved = false;
@@ -491,6 +493,7 @@ export class SoloViewController {
     this.store.clearActiveRun();
     this.ensureScopeSynced();
     this.boardAnim.reset();
+    this.lockoutOverlayCtrl.reset();
     this.boardZoom = 1;
     this.lastRunRecord = null;
     this.lastRunSaved = false;
@@ -559,6 +562,7 @@ export class SoloViewController {
     this.unbindLifecycleListeners();
     this.boundRoot = null;
     this.boardAnim.reset();
+    this.lockoutOverlayCtrl.destroy();
     if (this.renderer) {
       this.renderer.destroy();
       this.renderer = null;
@@ -819,23 +823,18 @@ export class SoloViewController {
       cleanElapsedEl.classList.toggle('is-danger', snap.status === 'LOST_MINE');
     }
     const lockoutOverlay = root.querySelector('#solo-lockout-overlay') as HTMLElement | null;
-    const lockoutCountdown = root.querySelector('#solo-lockout-countdown');
     if (lockoutOverlay) {
       const remMs = snap.lockoutRemainingMs;
       const locked = snap.status === 'PLAYING' && remMs > 0;
-      lockoutOverlay.classList.toggle('is-hidden', !locked);
-      if (locked) {
-        const uiTheme = this.getUiTheme?.() ?? 'classic';
-        const boardColors = this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS;
-        const revHex =
-          boardColors.revealed ?? (uiTheme === 'clean' ? '#22211e' : '#22211e');
-        const isLight = isLightColor(revHex);
-        lockoutOverlay.classList.toggle('is-light-board', isLight);
-        lockoutOverlay.classList.toggle('is-dark-board', !isLight);
-        if (lockoutCountdown) {
-          lockoutCountdown.textContent = formatLockoutCountdown(remMs);
-        }
-      }
+      const uiTheme = this.getUiTheme?.() ?? 'classic';
+      const boardColors = this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS;
+      const revHex = boardColors.revealed ?? (uiTheme === 'clean' ? '#22211e' : '#22211e');
+      this.lockoutOverlayCtrl.update(lockoutOverlay, {
+        locked,
+        remainingMs: remMs,
+        revealedBoardHex: revHex,
+        animationsEnabled: this.isAnimationsEnabled(),
+      });
     }
     const col3Label = root.querySelector('#solo-hud-col3-label');
     const col3Val = root.querySelector('#solo-hud-col3');
@@ -1274,9 +1273,7 @@ export class SoloViewController {
             <canvas id="solo-board-canvas"></canvas>
             <div class="solo-tap-prompt mono" id="solo-tap-prompt"${this.session.isAwaitingFirstClick() ? '' : ' hidden'}>Tap to reveal</div>
           </div>
-          <div class="board-lockout-overlay is-hidden" id="solo-lockout-overlay" aria-hidden="true">
-            <div class="board-lockout-countdown mono" id="solo-lockout-countdown"></div>
-          </div>
+          ${renderLockoutOverlayHtml('solo')}
         </div>
 
         <div class="board-controls-bar">
