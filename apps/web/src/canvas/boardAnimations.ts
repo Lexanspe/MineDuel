@@ -15,6 +15,8 @@ export interface ActiveCellAnimation {
   readonly durationMs: number;
   readonly delayMs?: number;
   readonly easing?: 'out' | 'opening' | 'soloWin' | 'soft';
+  readonly fromAlpha?: number;
+  readonly toAlpha?: number;
 }
 
 export interface SampledCellAnimation {
@@ -23,6 +25,8 @@ export interface SampledCellAnimation {
   readonly progress: number;
   /** Linear progress in [0, 1]. */
   readonly raw: number;
+  /** Interpolated opacity in [0, 1] for reversible flag fade animations. */
+  readonly alpha?: number;
   /** True while waiting out a brief multi-cell wave lead-in before animating. */
   readonly waiting?: boolean;
 }
@@ -670,22 +674,38 @@ export class BoardAnimationController {
           });
         } else if (next === 'flagged' && prev === 'hidden') {
           newlyFlagged.push(i);
+          const startAlpha = this.getFlagAlpha(i, nowMs, 0);
+          const dur =
+            startAlpha > 0.01
+              ? Math.max(40, Math.round(flagPlaceDuration * (1 - startAlpha)))
+              : flagPlaceDuration;
           this.cellAnims.set(i, {
             type: 'flag_place',
             startedAtMs: nowMs,
-            durationMs: flagPlaceDuration,
+            durationMs: dur,
+            fromAlpha: startAlpha,
+            toAlpha: 1,
           });
         } else if (next === 'locked_flag' && (prev === 'mine_hit' || prev === 'hidden')) {
           this.cellAnims.set(i, {
             type: 'flag_place',
             startedAtMs: nowMs,
             durationMs: flagPlaceDuration,
+            fromAlpha: 0,
+            toAlpha: 1,
           });
         } else if (next === 'hidden' && prev === 'flagged') {
+          const startAlpha = this.getFlagAlpha(i, nowMs, 1);
+          const dur =
+            startAlpha < 0.99
+              ? Math.max(40, Math.round(flagRemoveDuration * startAlpha))
+              : flagRemoveDuration;
           this.cellAnims.set(i, {
             type: 'flag_remove',
             startedAtMs: nowMs,
-            durationMs: flagRemoveDuration,
+            durationMs: dur,
+            fromAlpha: startAlpha,
+            toAlpha: 0,
           });
         }
       }
@@ -812,17 +832,43 @@ export class BoardAnimationController {
     }
   }
 
+  private getFlagAlpha(idx: number, nowMs: number, fallback: number): number {
+    if (!this.enabled) return fallback;
+    const anim = this.cellAnims.get(idx);
+    if (!anim || (anim.type !== 'flag_place' && anim.type !== 'flag_remove')) {
+      return fallback;
+    }
+    const from = anim.fromAlpha ?? (anim.type === 'flag_place' ? 0 : 1);
+    const to = anim.toAlpha ?? (anim.type === 'flag_place' ? 1 : 0);
+    const delay = anim.delayMs ?? 0;
+    const elapsed = nowMs - anim.startedAtMs;
+    if (elapsed < delay) return Math.max(0, Math.min(1, from));
+    if (elapsed >= delay + anim.durationMs) return Math.max(0, Math.min(1, to));
+    const raw = (elapsed - delay) / anim.durationMs;
+    const progress =
+      anim.easing === 'opening'
+        ? easeInOutCubic(raw)
+        : anim.easing === 'soloWin'
+          ? evalSoloCurve(raw, SOLO_AUTO_FLAG_CURVE)
+          : anim.easing === 'soft'
+            ? easeInOutQuad(raw)
+            : easeOutCubic(raw);
+    return Math.max(0, Math.min(1, from + (to - from) * progress));
+  }
+
   getCellAnim(idx: number, nowMs: number): SampledCellAnimation | null {
     if (!this.enabled) return null;
     const anim = this.cellAnims.get(idx);
     if (!anim) return null;
     const delay = anim.delayMs ?? 0;
     const elapsed = nowMs - anim.startedAtMs;
+    const hasAlpha = anim.fromAlpha !== undefined && anim.toAlpha !== undefined;
     if (elapsed < 0) {
       return {
         type: anim.type,
         raw: 0,
         progress: 0,
+        ...(hasAlpha ? { alpha: anim.fromAlpha! } : {}),
         waiting: true,
       };
     }
@@ -835,6 +881,7 @@ export class BoardAnimationController {
         type: anim.type,
         raw: 0,
         progress: 0,
+        ...(hasAlpha ? { alpha: anim.fromAlpha! } : {}),
         waiting: true,
       };
     }
@@ -851,6 +898,14 @@ export class BoardAnimationController {
       type: anim.type,
       raw,
       progress,
+      ...(hasAlpha
+        ? {
+            alpha: Math.max(
+              0,
+              Math.min(1, anim.fromAlpha! + (anim.toAlpha! - anim.fromAlpha!) * progress),
+            ),
+          }
+        : {}),
     };
   }
 

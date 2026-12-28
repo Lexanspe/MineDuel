@@ -22,6 +22,7 @@ import {
   CLEAN_REVEALED_DIVIDER,
   TOUCH_HOVER_DELAY_MS,
   computeCellContourEdges,
+  computeFlagCompositeLayers,
   insetIslandLoop,
   isFlagLikeCell,
   sampleCleanTileTransition,
@@ -551,18 +552,10 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1060)).toBe(true);
     expect(CLEAN_REVEALED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
     expect(CLEAN_FLAGGED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
-    // Unified unrevealed base + flag cover wave holds CLEAN_HIDDEN_BG on frame 0 (no instant outer border snap).
+    // Frame 0 (alpha = 0): cell 2 stays seamlessly inside CLEAN_HIDDEN_BG evenodd (no premature dark border or square cover).
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(
-      fills.some(
-        (f) =>
-          f.style === CLEAN_HIDDEN_BG &&
-          f.x <= 2 * (canvas.width / 3) &&
-          f.y <= 0.5 &&
-          f.w >= canvas.width / 3 &&
-          f.h >= canvas.width / 3,
-      ),
-    ).toBe(true);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
+    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG)).toBe(false);
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     // Single-color flat flag icon (zero red #ca3431 in Clean mode).
@@ -570,6 +563,19 @@ describe('Clean UI & board theme', () => {
     // Divider ticks between revealed cells wait until both cells finish their reveal wave (no early edge patches).
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // still zero hidden grid lines
+
+    // Mid-animation (nowMs: 1120): rounded dark silhouette + rounded flag island fade smoothly together.
+    pathFills.length = 0;
+    renderer.render({
+      boardKey: 'clean-island-test',
+      width: 3,
+      height: 3,
+      cells: updatedBoard,
+      values,
+      nowMs: 1120,
+    });
+    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toHaveLength(1);
+    expect(pathFills.filter((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toHaveLength(1);
 
     // After animations settle, the flagged tile forms its inset evenodd island contour and digits render crisp, centered, and at reduced font size (0.48 * cellSize).
     pathFills.length = 0;
@@ -1753,7 +1759,7 @@ describe('Clean UI & board theme', () => {
     expect(alphas.every((a) => a >= 1)).toBe(true);
     expect(fills.some((f) => f.style === palette.cleanLockedFlagBg)).toBe(true);
 
-    // 2. Animating flag_place adjacent to settled locked_flag uses unified clip + two-half gradient (never a 3-stop bridge bar).
+    // 2. Animating flag_place adjacent to settled locked_flag renders rounded two-half gradient on frame 1 (zero sharp square cover).
     const beforeAnim: PublicCellState[] = [
       'revealed', 'revealed', 'revealed',
       'revealed', 'locked_flag', 'hidden',
@@ -1765,14 +1771,15 @@ describe('Clean UI & board theme', () => {
     clips.length = 0;
     pathFills.length = 0;
     fills.length = 0;
-    renderer.render({ boardKey: 'lock-anim', width: 3, height: 3, cells: settledCells, values, nowMs: 2090 });
-    expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
-    expect(gradients.length).toBe(2);
+    alphas.length = 0;
+    renderer.render({ boardKey: 'lock-anim', width: 3, height: 3, cells: settledCells, values, nowMs: 2020 });
+    expect(alphas.some((a) => a > 0 && a < 1)).toBe(true);
+    expect(gradients.length).toBeGreaterThanOrEqual(2);
     expect(gradients.every((g) => g.stops.length === 2)).toBe(true);
-    // Flush rounded cover dissolves in place over isolated cell (2, 1) during flag_place.
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(true);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
 
-    // 3. Animating flag_remove adjacent to settled flag keeps unified clip, interpolates neighbor arcTo radius, and leaves zero leftover strip.
+    // 3. Animating flag_remove adjacent to settled flag fades rounded border + island together and leaves zero artifacts after settle.
     const twoFlags: PublicCellState[] = [
       'flagged', 'flagged', 'hidden',
       'revealed', 'hidden', 'hidden',
@@ -1788,22 +1795,23 @@ describe('Clean UI & board theme', () => {
     clips.length = 0;
     fills.length = 0;
     pathFills.length = 0;
+    alphas.length = 0;
     renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3090 });
-    // Unified allLoops clip wraps the departing cell + settled neighbor seam morph.
-    expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
-    // Flush CLEAN_HIDDEN_BG cover dissolves in place via fillRect (no shrinking box moat or corner patch).
-    const s = canvas.width / 3;
-    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w >= s && f.h >= s)).toBe(true);
-    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w < s * 0.5 && f.h < s * 0.5)).toBe(false);
+    expect(alphas.some((a) => a > 0 && a < 1)).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
     expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
 
     // After unflag completes, only settled unrevealed + single flag island remain.
     clips.length = 0;
     fills.length = 0;
+    alphas.length = 0;
     renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3400 });
     expect(fills.filter((f) => f.style === CLEAN_FLAGGED_BG)).toHaveLength(0);
+    expect(alphas.every((a) => a >= 1)).toBe(true);
 
-    // 4. L-shape diagonal flag placement triggers concave corner morph inside unified clip.
+    // 4. L-shape diagonal flag placement fades unified rounded contour smoothly (no sharp square overlap).
     const lBase: PublicCellState[] = [
       'flagged', 'hidden', 'hidden',
       'flagged', 'hidden', 'hidden',
@@ -1818,14 +1826,14 @@ describe('Clean UI & board theme', () => {
     renderer.render({ boardKey: 'l-morph', width: 3, height: 3, cells: lFull, values, nowMs: 4010 });
     clips.length = 0;
     fills.length = 0;
+    pathFills.length = 0;
+    alphas.length = 0;
     renderer.render({ boardKey: 'l-morph', width: 3, height: 3, cells: lFull, values, nowMs: 4090 });
-    expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
-    // Diagonal settled cell (0,0) gets a concave corner morph patch facing (1,1).
-    expect(
-      fills.some((f) => f.style === CLEAN_FLAGGED_BG && f.w < s * 0.5 && f.h < s * 0.5),
-    ).toBe(true);
+    expect(alphas.some((a) => a > 0 && a < 1)).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
 
-    // 5. mine_hit -> locked_flag does NOT draw a CLEAN_HIDDEN_BG cover tile over the former red X.
+    // 5. mine_hit -> locked_flag fades rounded silhouette + padlock badge without any CLEAN_HIDDEN_BG cover.
     const hitState: PublicCellState[] = [
       'revealed', 'revealed', 'revealed',
       'revealed', 'mine_hit', 'revealed',
@@ -1840,7 +1848,9 @@ describe('Clean UI & board theme', () => {
     renderer.render({ boardKey: 'mine-to-lock', width: 3, height: 3, cells: lockState, values, nowMs: 5010 });
     pathFills.length = 0;
     fills.length = 0;
+    alphas.length = 0;
     renderer.render({ boardKey: 'mine-to-lock', width: 3, height: 3, cells: lockState, values, nowMs: 5090 });
+    expect(alphas.some((a) => a > 0 && a < 1)).toBe(true);
     expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
 
@@ -1939,5 +1949,137 @@ describe('Clean UI & board theme', () => {
     expect(settledInner).toHaveLength(4);
     expect(settledInner[0]!.r).toBeCloseTo(rConcave, 3);
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
+  });
+
+  it('computes telescoping composite layer weights and composites animating flags atomically via offscreen canvas', () => {
+    expect(computeFlagCompositeLayers([0, 1])).toEqual([]);
+    const single = computeFlagCompositeLayers([0.4]);
+    expect(single).toHaveLength(1);
+    expect(single[0]!.weight).toBeCloseTo(Math.round(0.4 * 64) / 64, 5);
+
+    const pair = computeFlagCompositeLayers([0.75, 0.25]);
+    expect(pair).toHaveLength(2);
+    // Low cell receives layer 2 only (0.25); high cell receives layer 1 over layer 2 (w1 + (1-w1)*w2 === 0.75).
+    expect(pair[1]!.weight).toBeCloseTo(0.25, 5);
+    const effHigh = pair[0]!.weight + (1 - pair[0]!.weight) * pair[1]!.weight;
+    expect(effHigh).toBeCloseTo(0.75, 5);
+
+    const capped = computeFlagCompositeLayers([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], 4);
+    expect(capped.length).toBeLessThanOrEqual(4);
+
+    // Offscreen compositing verification with drawImage spy.
+    const makeCtx = () => {
+      const pathFills: Array<{ style: unknown; rule?: string }> = [];
+      const clipRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+      const alphas: number[] = [];
+      const drawImages: Array<{ alpha: number; x: number; y: number; w: number; h: number }> = [];
+      let fillStyle: unknown = '#000';
+      let strokeStyle: unknown = '#000';
+      let globalAlpha = 1;
+      let pendingRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+      const ctx = {
+        get fillStyle() { return fillStyle; },
+        set fillStyle(v: unknown) { fillStyle = v; },
+        get strokeStyle() { return strokeStyle; },
+        set strokeStyle(v: unknown) { strokeStyle = v; },
+        get globalAlpha() { return globalAlpha; },
+        set globalAlpha(v: number) { globalAlpha = v; alphas.push(v); },
+        lineWidth: 1,
+        lineJoin: 'miter',
+        lineCap: 'butt',
+        font: '',
+        textAlign: 'center',
+        textBaseline: 'middle',
+        setTransform: vi.fn(),
+        clearRect: vi.fn(),
+        fillRect: vi.fn(),
+        strokeRect: vi.fn(),
+        fillText: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(() => { globalAlpha = 1; }),
+        translate: vi.fn(),
+        scale: vi.fn(),
+        beginPath: vi.fn(() => { pendingRects = []; }),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        arcTo: vi.fn(),
+        arc: vi.fn(),
+        rect: vi.fn((x: number, y: number, w: number, h: number) => { pendingRects.push({ x, y, w, h }); }),
+        clip: vi.fn((rule?: string) => { if (!rule) clipRects.push(...pendingRects); }),
+        stroke: vi.fn(),
+        fill: vi.fn((rule?: string) => { pathFills.push({ style: fillStyle, rule }); }),
+        closePath: vi.fn(),
+        drawImage: vi.fn((_src: unknown, x: number, y: number, w: number, h: number) => {
+          drawImages.push({ alpha: globalAlpha, x, y, w, h });
+        }),
+      };
+      return { ctx, pathFills, clipRects, alphas, drawImages };
+    };
+
+    const main = makeCtx();
+    const offscreen = makeCtx();
+    const offscreenCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => offscreen.ctx),
+    };
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    vi.stubGlobal('document', {
+      body: { fontFamily: 'sans-serif' },
+      createElement: vi.fn(() => offscreenCanvas),
+    });
+
+    try {
+      const canvas = {
+        width: 0,
+        height: 0,
+        style: {} as Record<string, string>,
+        classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() },
+        getContext: vi.fn(() => main.ctx),
+        parentElement: null,
+      } as unknown as HTMLCanvasElement;
+
+      const renderer = new BoardRenderer(canvas, {
+        interactive: false,
+        callbacks: {
+          isAnimationsEnabled: () => true,
+          getUiTheme: () => 'clean',
+        },
+      });
+      const values = new Int8Array(9).fill(0);
+      const base: PublicCellState[] = [
+        'revealed', 'hidden', 'hidden',
+        'hidden', 'hidden', 'hidden',
+        'hidden', 'hidden', 'hidden',
+      ];
+      const flagged: PublicCellState[] = [
+        'revealed', 'flagged', 'hidden',
+        'hidden', 'hidden', 'hidden',
+        'hidden', 'hidden', 'hidden',
+      ];
+
+      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: base, values, nowMs: 1000 });
+      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: flagged, values, nowMs: 1010 });
+      main.drawImages.length = 0;
+      offscreen.pathFills.length = 0;
+      offscreen.clipRects.length = 0;
+      offscreen.alphas.length = 0;
+
+      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: flagged, values, nowMs: 1060 });
+      // Exactly one atomic drawImage composite at smooth alpha in (0, 1).
+      expect(main.drawImages).toHaveLength(1);
+      expect(main.drawImages[0]!.alpha).toBeGreaterThan(0);
+      expect(main.drawImages[0]!.alpha).toBeLessThan(1);
+      // Offscreen draws opaque rounded unrevLoops + rounded flag island.
+      expect(offscreen.alphas.every((a) => a >= 1)).toBe(true);
+      expect(offscreen.pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toBe(true);
+      expect(offscreen.pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
+      // Adjacent revealed cell (0, 0) is excluded from the offscreen clip rect list.
+      expect(offscreen.clipRects.some((r) => r.x === 0 && r.y === 0)).toBe(false);
+
+      renderer.destroy();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
   });
 });

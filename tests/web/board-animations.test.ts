@@ -306,6 +306,30 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(ctrl.getCellAnim(1, 1780)?.type).toBe('flag_place');
     expect(ctrl.getCellAnim(1, 1791)).toBeNull();
 
+    // Rapid mid-fade flag toggle reversal preserves current alpha with zero jump to 0 or 1.
+    ctrl.syncBoard('c_rev', ['hidden', 'hidden', 'hidden', 'hidden'], 1000, 4);
+    ctrl.syncBoard('c_rev', ['flagged', 'hidden', 'hidden', 'hidden'], 1000, 4);
+    const a1 = ctrl.getCellAnim(0, 1050)?.alpha;
+    expect(a1).toBeDefined();
+    expect(a1!).toBeGreaterThan(0);
+    expect(a1!).toBeLessThan(1);
+
+    ctrl.syncBoard('c_rev', ['hidden', 'hidden', 'hidden', 'hidden'], 1050, 4);
+    const revRemoveStart = ctrl.getCellAnim(0, 1050);
+    expect(revRemoveStart?.type).toBe('flag_remove');
+    expect(revRemoveStart?.alpha).toBeCloseTo(a1!, 4);
+
+    const a2 = ctrl.getCellAnim(0, 1080)?.alpha;
+    expect(a2).toBeDefined();
+    expect(a2!).toBeGreaterThan(0);
+    expect(a2!).toBeLessThan(a1!);
+
+    ctrl.syncBoard('c_rev', ['flagged', 'hidden', 'hidden', 'hidden'], 1080, 4);
+    const revPlaceStart = ctrl.getCellAnim(0, 1080);
+    expect(revPlaceStart?.type).toBe('flag_place');
+    expect(revPlaceStart?.alpha).toBeCloseTo(a2!, 4);
+    expect(ctrl.getCellAnim(0, 1110)!.alpha!).toBeGreaterThan(a2!);
+
     // Multi-cell flood-fill wave (>= 4 cells) radiates softly outward with easeInOutQuad, capped <= 400ms.
     const rowHidden = new Array<PublicCellState>(10).fill('hidden');
     const rowRevealed = new Array<PublicCellState>(10).fill('revealed');
