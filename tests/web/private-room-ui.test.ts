@@ -826,9 +826,19 @@ describe('Queue ETA display & online count roll animation', () => {
       queueEstimatedWaitMs: null,
       onlineCount: 4,
     };
+    // Queue dock banner renders strictly on the Play tab (hidden on Home, Leaderboard, History)
+    lobby.setActiveTab('home');
+    expect(lobby.render(queuedNoEta)).not.toContain('queue-dock-shell');
+    lobby.setActiveTab('leaderboard');
+    expect(lobby.render(queuedNoEta)).not.toContain('queue-dock-shell');
+    lobby.setActiveTab('history');
+    expect(lobby.render(queuedNoEta)).not.toContain('queue-dock-shell');
+
+    lobby.setActiveTab('play');
     const noEtaHtml = lobby.render(queuedNoEta);
-    expect(noEtaHtml).not.toContain('queue-dock-shell');
-    expect(noEtaHtml).not.toContain('id="btn-leave-queue"');
+    expect(noEtaHtml).toContain('id="queue-dock-shell"');
+    expect(noEtaHtml).toContain('id="btn-leave-queue"');
+    expect(noEtaHtml).toMatch(/id="queue-eta"[^>]*hidden/);
     expect(noEtaHtml).not.toContain('Estimating');
     expect(noEtaHtml).not.toContain('queue-online-indicator');
     expect(noEtaHtml).not.toContain('queue-online-count');
@@ -840,27 +850,35 @@ describe('Queue ETA display & online count roll animation', () => {
       onlineCount: 8,
     };
     const withEtaHtml = lobby.render(queuedWithEta);
-    expect(withEtaHtml).not.toContain('queue-dock-shell');
+    expect(withEtaHtml).toContain('id="queue-eta">Est. wait ~25s</span>');
+    expect(withEtaHtml).not.toMatch(/id="queue-eta"[^>]*hidden/);
     expect(lobby.getRenderKey(queuedWithEta)).toBe(lobby.getRenderKey(queuedNoEta));
 
+    const etaEl = { hidden: true, textContent: '' };
     const playIndicator = Object.assign(makeFakeElement(), { hidden: true });
     const playCountEl = Object.assign(makeFakeElement(), { textContent: '' });
     const fakeRoot = {
       querySelector: (sel: string) =>
-        sel === '#play-online-indicator'
-          ? playIndicator
-          : sel === '#play-online-count'
-            ? playCountEl
-            : null,
+        sel === '#queue-eta'
+          ? etaEl
+          : sel === '#play-online-indicator'
+            ? playIndicator
+            : sel === '#play-online-count'
+              ? playCountEl
+              : null,
     } as unknown as HTMLElement;
 
     lobby.patchQueueDock(fakeRoot, queuedNoEta);
+    expect(etaEl.hidden).toBe(true);
     expect(playCountEl.textContent).toBe('4');
     expect(playIndicator.classList.contains('is-queued-pulse')).toBe(true);
 
     lobby.patchQueueDock(fakeRoot, { ...queuedWithEta, onlineCount: 6 });
+    expect(etaEl.hidden).toBe(false);
+    expect(etaEl.textContent).toBe('Est. wait ~25s');
     expect(playCountEl.textContent).toBe('6');
     expect(playCountEl.classList.contains('queue-count-up')).toBe(true);
+    lobby.destroy();
 
     lobby.patchOnlineCount(fakeRoot, { ...queuedWithEta, onlineCount: 5 });
     expect(playCountEl.textContent).toBe('5');

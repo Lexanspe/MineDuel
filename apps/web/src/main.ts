@@ -1126,6 +1126,7 @@ const render = (): void => {
     lastRenderedLobbyTab = activeTab;
     mainSlot.innerHTML = lobbyView.render(snap);
     lobbyView.bind(mainSlot);
+    lobbyView.syncQueueTicker(snap, mainSlot);
     if ((viewChanged || lobbyTabChanged) && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
