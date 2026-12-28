@@ -22,7 +22,6 @@ import {
   CLEAN_REVEALED_DIVIDER,
   TOUCH_HOVER_DELAY_MS,
   computeCellContourEdges,
-  computeFlagBridgeRect,
   insetIslandLoop,
   isFlagLikeCell,
   traceIslandLoops,
@@ -551,9 +550,18 @@ describe('Clean UI & board theme', () => {
     expect(renderer.hasActiveAnimations(1060)).toBe(true);
     expect(CLEAN_REVEALED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
     expect(CLEAN_FLAGGED_CONTOUR).toBe(CLEAN_ISLAND_FRAME);
-    // Unified unrevealed base + animating flagged tile immediately on frame 0 (no 1-frame pop delay).
+    // Unified unrevealed base + flag cover wave holds CLEAN_HIDDEN_BG on frame 0 (no instant outer border snap).
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG)).toHaveLength(1);
+    expect(
+      fills.some(
+        (f) =>
+          f.style === CLEAN_HIDDEN_BG &&
+          f.x <= 2 * (canvas.width / 3) &&
+          f.y <= 0.5 &&
+          f.w >= canvas.width / 3 &&
+          f.h >= canvas.width / 3,
+      ),
+    ).toBe(true);
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     // Single-color flat flag icon (zero red #ca3431 in Clean mode).
@@ -1575,15 +1583,24 @@ describe('Clean UI & board theme', () => {
     );
   });
 
-  it('merges adjacent normal and locked flags into a single 0px-inner-corner loop and computes directional bridges', () => {
-    const cellsMixed: PublicCellState[] = [
+  it('unifies horizontal, vertical, L-shape, diagonal, and locked-normal flag contours without bridge bars', () => {
+    const horizMixed: PublicCellState[] = [
       'revealed', 'revealed', 'revealed', 'revealed',
       'revealed', 'locked_flag', 'flagged', 'revealed',
       'revealed', 'revealed', 'revealed', 'revealed',
     ];
-    const mixedLoops = tracePaddedPredicateLoops(cellsMixed, 4, 3, isFlagLikeCell, 'split');
-    expect(mixedLoops).toHaveLength(1);
-    expect(mixedLoops[0]).toHaveLength(4);
+    const horizLoops = tracePaddedPredicateLoops(horizMixed, 4, 3, isFlagLikeCell, 'split');
+    expect(horizLoops).toHaveLength(1);
+    expect(horizLoops[0]).toHaveLength(4);
+
+    const vertPair: PublicCellState[] = [
+      'revealed', 'flagged', 'revealed',
+      'revealed', 'locked_flag', 'revealed',
+      'revealed', 'revealed', 'revealed',
+    ];
+    const vertLoops = tracePaddedPredicateLoops(vertPair, 3, 3, isFlagLikeCell, 'split');
+    expect(vertLoops).toHaveLength(1);
+    expect(vertLoops[0]).toHaveLength(4);
 
     const cellsLocked: PublicCellState[] = [
       'revealed', 'revealed', 'revealed',
@@ -1594,35 +1611,33 @@ describe('Clean UI & board theme', () => {
     expect(lockedLoops).toHaveLength(1);
     expect(lockedLoops[0]).toHaveLength(4);
 
-    // Non-adjacent cells yield null.
-    expect(computeFlagBridgeRect(0, 0, 2, 0, 32, 2, 5, 1)).toBeNull();
-    expect(computeFlagBridgeRect(0, 0, 1, 1, 32, 2, 5, 1)).toBeNull();
+    // L-shape merges into one 6-vertex concave contour.
+    const lShape: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'flagged', 'flagged', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const lLoops = tracePaddedPredicateLoops(lShape, 3, 3, isFlagLikeCell, 'split');
+    expect(lLoops).toHaveLength(1);
+    expect(lLoops[0]).toHaveLength(6);
 
-    // Right: gx0 < gx1; Left: gx0 > gx1; Down: gy0 < gy1; Up: gy0 > gy1.
-    const rightStart = computeFlagBridgeRect(1, 1, 2, 1, 32, 2, 5, 0.2)!;
-    const rightEnd = computeFlagBridgeRect(1, 1, 2, 1, 32, 2, 5, 1)!;
-    expect(rightStart.gx0).toBeLessThan(rightStart.gx1);
-    expect(rightEnd.gx0).toBeLessThan(rightEnd.gx1);
-    expect(rightEnd.w).toBeGreaterThan(rightStart.w);
-    expect(rightEnd.h).toBeGreaterThan(rightStart.h);
-    expect(rightEnd.h).toBeCloseTo(28, 4);
-
-    const left = computeFlagBridgeRect(2, 1, 1, 1, 32, 2, 5, 0.8)!;
-    expect(left.gx0).toBeGreaterThan(left.gx1);
-
-    const down = computeFlagBridgeRect(1, 1, 1, 2, 32, 2, 5, 0.8)!;
-    expect(down.gy0).toBeLessThan(down.gy1);
-
-    const up = computeFlagBridgeRect(1, 2, 1, 1, 32, 2, 5, 0.8)!;
-    expect(up.gy0).toBeGreaterThan(up.gy1);
+    // Diagonal pair stays two separate loops.
+    const diagPair: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'hidden', 'flagged', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const diagLoops = tracePaddedPredicateLoops(diagPair, 3, 3, isFlagLikeCell, 'split');
+    expect(diagLoops).toHaveLength(2);
   });
 
-  it('renders opaque locked flags with padlock badges, clipped gradients, and animated bridges across Clean and Classic', () => {
+  it('renders unified flag islands, cover waves, corner patches, locked gradients, and padlock badges without bridge rects', () => {
     const gradients: Array<{ x0: number; y0: number; x1: number; y1: number; stops: Array<[number, string]> }> = [];
     const alphas: number[] = [];
     const arcs: number[] = [];
     const clips: Array<string | undefined> = [];
     const fills: Array<{ style: unknown; x: number; y: number; w: number; h: number }> = [];
+    const pathFills: Array<{ style: unknown; rule?: string }> = [];
     let fillStyle: unknown = '#000';
     let strokeStyle: unknown = '#000';
     let globalAlpha = 1;
@@ -1662,7 +1677,7 @@ describe('Clean UI & board theme', () => {
       rect: vi.fn(),
       clip: vi.fn((rule?: string) => { clips.push(rule); }),
       stroke: vi.fn(),
-      fill: vi.fn(),
+      fill: vi.fn((rule?: string) => { pathFills.push({ style: fillStyle, rule }); }),
       closePath: vi.fn(),
       createLinearGradient: vi.fn((x0: number, y0: number, x1: number, y1: number) => {
         const g = {
@@ -1707,14 +1722,13 @@ describe('Clean UI & board theme', () => {
     ];
     renderer.render({ boardKey: 'lock-grad', width: 3, height: 3, cells: settledCells, values, nowMs: 1000 });
     expect(clips).toContain('evenodd');
-    // Two-half alpha gradient across the shared vertical seam between (1,1) and (2,1).
-    expect(gradients.length).toBe(2);
-    expect(arcs.length).toBeGreaterThanOrEqual(2); // padlock shackle + keyhole
+    expect(gradients.length).toBe(2); // two-half alpha gradient across shared edge
+    expect(gradients.every((g) => g.stops.length === 2)).toBe(true);
+    expect(arcs.length).toBeGreaterThanOrEqual(2);
     expect(alphas.every((a) => a >= 1)).toBe(true);
     expect(fills.some((f) => f.style === palette.cleanLockedFlagBg)).toBe(true);
 
-    // 2. Animating flag_place adjacent to settled locked_flag renders a 3-stop bridge gradient.
-    gradients.length = 0;
+    // 2. Animating flag_place adjacent to settled locked_flag uses unified clip + two-half gradient (never a 3-stop bridge bar).
     const beforeAnim: PublicCellState[] = [
       'revealed', 'revealed', 'revealed',
       'revealed', 'locked_flag', 'hidden',
@@ -1723,18 +1737,93 @@ describe('Clean UI & board theme', () => {
     renderer.render({ boardKey: 'lock-anim', width: 3, height: 3, cells: beforeAnim, values, nowMs: 2000 });
     renderer.render({ boardKey: 'lock-anim', width: 3, height: 3, cells: settledCells, values, nowMs: 2010 });
     gradients.length = 0;
+    clips.length = 0;
+    pathFills.length = 0;
+    fills.length = 0;
     renderer.render({ boardKey: 'lock-anim', width: 3, height: 3, cells: settledCells, values, nowMs: 2090 });
-    const bridgeGrad = gradients.find((g) => g.stops.length === 3);
-    expect(bridgeGrad).toBeDefined();
-    expect(bridgeGrad!.stops[0]![1]).toBe(palette.cleanLockedFlagBg);
-    expect(bridgeGrad!.stops[2]![1]).toBe(palette.cleanFlaggedBg);
+    expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
+    expect(gradients.length).toBe(2);
+    expect(gradients.every((g) => g.stops.length === 2)).toBe(true);
+    // Cover wave shrinks CLEAN_HIDDEN_BG over cell (2, 1) during flag_place.
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(true);
 
-    // 3. Classic settled locked_flag uses opaque background, padlock badge arcs, and no alpha wash.
+    // 3. Animating flag_remove adjacent to settled flag keeps unified clip and leaves zero leftover bridge strip.
+    const twoFlags: PublicCellState[] = [
+      'flagged', 'flagged', 'hidden',
+      'revealed', 'hidden', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const oneFlag: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'revealed', 'hidden', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: twoFlags, values, nowMs: 3000 });
+    renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3010 });
+    clips.length = 0;
+    fills.length = 0;
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3090 });
+    // Unified allLoops clip wraps the departing cell + settled neighbor seam morph.
+    expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
+    // Synced hidden corner patch fades in on hidden neighbor (1, 1) touching (1, 0) and revealed (0, 1).
+    const s = canvas.width / 3;
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w < s * 0.5 && f.h < s * 0.5)).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(true);
+
+    // After unflag completes, only settled unrevealed + single flag island remain.
+    clips.length = 0;
+    fills.length = 0;
+    renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3400 });
+    expect(fills.filter((f) => f.style === CLEAN_FLAGGED_BG)).toHaveLength(0);
+
+    // 4. L-shape diagonal flag placement triggers concave corner morph inside unified clip.
+    const lBase: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'flagged', 'hidden', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const lFull: PublicCellState[] = [
+      'flagged', 'hidden', 'hidden',
+      'flagged', 'flagged', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    renderer.render({ boardKey: 'l-morph', width: 3, height: 3, cells: lBase, values, nowMs: 4000 });
+    renderer.render({ boardKey: 'l-morph', width: 3, height: 3, cells: lFull, values, nowMs: 4010 });
+    clips.length = 0;
+    fills.length = 0;
+    renderer.render({ boardKey: 'l-morph', width: 3, height: 3, cells: lFull, values, nowMs: 4090 });
+    expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
+    // Diagonal settled cell (0,0) gets a concave corner morph patch facing (1,1).
+    expect(
+      fills.some((f) => f.style === CLEAN_FLAGGED_BG && f.w < s * 0.5 && f.h < s * 0.5),
+    ).toBe(true);
+
+    // 5. mine_hit -> locked_flag does NOT draw a CLEAN_HIDDEN_BG cover tile over the former red X.
+    const hitState: PublicCellState[] = [
+      'revealed', 'revealed', 'revealed',
+      'revealed', 'mine_hit', 'revealed',
+      'revealed', 'revealed', 'revealed',
+    ];
+    const lockState: PublicCellState[] = [
+      'revealed', 'revealed', 'revealed',
+      'revealed', 'locked_flag', 'revealed',
+      'revealed', 'revealed', 'revealed',
+    ];
+    renderer.render({ boardKey: 'mine-to-lock', width: 3, height: 3, cells: hitState, values, nowMs: 5000 });
+    renderer.render({ boardKey: 'mine-to-lock', width: 3, height: 3, cells: lockState, values, nowMs: 5010 });
+    pathFills.length = 0;
+    fills.length = 0;
+    renderer.render({ boardKey: 'mine-to-lock', width: 3, height: 3, cells: lockState, values, nowMs: 5090 });
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
+
+    // 6. Classic settled locked_flag uses opaque background, padlock badge arcs, and no alpha wash.
     alphas.length = 0;
     arcs.length = 0;
     fills.length = 0;
     renderer.setUiTheme('classic');
-    renderer.render({ boardKey: 'lock-classic', width: 3, height: 3, cells: settledCells, values, nowMs: 3000 });
+    renderer.render({ boardKey: 'lock-classic', width: 3, height: 3, cells: settledCells, values, nowMs: 6000 });
     expect(fills.some((f) => f.style === palette.classicLockedFlagBg)).toBe(true);
     expect(fills.some((f) => f.style === 'rgba(0, 0, 0, 0.24)')).toBe(false);
     expect(arcs.length).toBeGreaterThanOrEqual(2);

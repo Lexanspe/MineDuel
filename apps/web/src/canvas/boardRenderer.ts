@@ -291,70 +291,6 @@ export function isFlagLikeCell(state: PublicCellState): boolean {
   return state === 'flagged' || state === 'locked_flag';
 }
 
-export interface FlagBridgeRect {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-  readonly gx0: number;
-  readonly gy0: number;
-  readonly gx1: number;
-  readonly gy1: number;
-  readonly alpha: number;
-}
-
-export function computeFlagBridgeRect(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cellSize: number,
-  frameW: number,
-  cornerRadius: number,
-  progress: number,
-): FlagBridgeRect | null {
-  const dx = bx - ax;
-  const dy = by - ay;
-  if (Math.abs(dx) + Math.abs(dy) !== 1) return null;
-  const t = Math.max(0, Math.min(1, progress));
-  if (t <= 0) return null;
-
-  const fullThick = Math.max(1, cellSize - frameW * 2);
-  const thick = fullThick * (0.55 + 0.45 * t);
-  const halfSpan = Math.max(frameW + 0.5, (frameW + cornerRadius) * (0.35 + 0.65 * t));
-  const alpha = Math.min(1, 0.25 + 0.75 * t);
-
-  if (dy === 0) {
-    const edgeX = Math.max(ax, bx) * cellSize;
-    const centerY = ay * cellSize + cellSize / 2;
-    return {
-      x: edgeX - halfSpan,
-      y: centerY - thick / 2,
-      w: halfSpan * 2,
-      h: thick,
-      gx0: dx > 0 ? edgeX - halfSpan : edgeX + halfSpan,
-      gy0: centerY,
-      gx1: dx > 0 ? edgeX + halfSpan : edgeX - halfSpan,
-      gy1: centerY,
-      alpha,
-    };
-  }
-
-  const edgeY = Math.max(ay, by) * cellSize;
-  const centerX = ax * cellSize + cellSize / 2;
-  return {
-    x: centerX - thick / 2,
-    y: edgeY - halfSpan,
-    w: thick,
-    h: halfSpan * 2,
-    gx0: centerX,
-    gy0: dy > 0 ? edgeY - halfSpan : edgeY + halfSpan,
-    gx1: centerX,
-    gy1: dy > 0 ? edgeY + halfSpan : edgeY - halfSpan,
-    alpha,
-  };
-}
-
 export function isRevealedNumberCell(
   data: Pick<BoardRenderData, 'width' | 'height' | 'cells' | 'values'> | null,
   pt: Point | null,
@@ -2361,10 +2297,71 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2: Final unrevealed (`hidden`) contour (flagged cells are outside so borders stay straight under flags).
-    // Pending reveal cells are NOT injected into the contour, so no transient inner holes or stray corner
-    // triangles ever form around early-settling center cells.
-    const unrevLoops = tracePaddedUnrevealedLoops(visualCells, data.width, data.height, 'split');
+    // Compute per-cell flag & cover-wave animation state up front so Layer 2 (unrevealed contour),
+    // Layer 2a (synced hidden corner patches), Layer 2c (unified flag islands), and Layer 2d (flag
+    // cover wave) all morph smoothly in lockstep with zero bridge rectangles or border snapping.
+    const totalCells = data.width * data.height;
+    const flagKind = new Uint8Array(totalCells); // 0 = none, 1 = flagged, 2 = locked_flag
+    const flagPresence = new Float32Array(totalCells);
+    const settledFlagCells = new Array<PublicCellState>(totalCells);
+    const allFlagCells = new Array<PublicCellState>(totalCells);
+    let flagCoverProg: Float32Array | null = null;
+    let unrevMaskCells: readonly PublicCellState[] = visualCells;
+    let hasSettledFlag = false;
+    let hasSettledLockedFlag = false;
+    let hasAnimatingFlag = false;
+    let anyFlagCoverActive = false;
+
+    for (let i = 0; i < totalCells; i++) {
+      const cellState = visualCells[i] ?? 'hidden';
+      if (cellState === 'flagged' || cellState === 'locked_flag') {
+        const ca = this.anim.getCellAnim(i, nowMs);
+        flagKind[i] = cellState === 'locked_flag' ? 2 : 1;
+        allFlagCells[i] = cellState;
+        if (ca && ca.type === 'flag_place' && !ca.waiting && ca.progress < 1) {
+          const p = Math.max(0, Math.min(1, ca.progress));
+          flagPresence[i] = p;
+          settledFlagCells[i] = 'hidden';
+          hasAnimatingFlag = true;
+          // locked_flag transitions from mine_hit (already outside unrevLoops), never from hidden.
+          if (cellState === 'flagged') {
+            if (!flagCoverProg) flagCoverProg = new Float32Array(totalCells).fill(-1);
+            flagCoverProg[i] = p;
+            anyFlagCoverActive = true;
+          }
+        } else {
+          flagPresence[i] = 1;
+          settledFlagCells[i] = cellState;
+          hasSettledFlag = true;
+          if (cellState === 'locked_flag') hasSettledLockedFlag = true;
+        }
+      } else if (cellState === 'hidden') {
+        const ca = this.anim.getCellAnim(i, nowMs);
+        if (ca && ca.type === 'flag_remove' && ca.progress < 1) {
+          const u = Math.max(0, Math.min(1, 1 - ca.progress));
+          flagKind[i] = 1;
+          flagPresence[i] = u;
+          allFlagCells[i] = 'flagged';
+          hasAnimatingFlag = true;
+          if (!flagCoverProg) flagCoverProg = new Float32Array(totalCells).fill(-1);
+          flagCoverProg[i] = u;
+          anyFlagCoverActive = true;
+          // Keep the unflagging cell outside unrevLoops until its reverse cover wave finishes.
+          if (unrevMaskCells === visualCells) unrevMaskCells = visualCells.slice();
+          (unrevMaskCells as PublicCellState[])[i] = 'flagged';
+        } else {
+          allFlagCells[i] = 'hidden';
+        }
+        settledFlagCells[i] = 'hidden';
+      } else {
+        settledFlagCells[i] = cellState;
+        allFlagCells[i] = cellState;
+      }
+    }
+
+    // Layer 2: Unrevealed (`hidden`) contour (flagged and actively unflagging cells are outside so
+    // borders stay straight and never snap over animating flags).
+    const unrevLoops = tracePaddedUnrevealedLoops(unrevMaskCells, data.width, data.height, 'split');
     if (unrevLoops.length > 0) {
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
       this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
@@ -2375,14 +2372,13 @@ export class BoardRenderer {
       this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
       ctx.clip('evenodd');
 
-      // Hidden cell highlights (chord preview / hover), unflag animations, and post-round mines.
+      // Hidden cell highlights (chord preview / hover) and post-round mines.
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * data.width + x;
-          if ((visualCells[idx] ?? 'hidden') !== 'hidden') continue;
+          if ((unrevMaskCells[idx] ?? 'hidden') !== 'hidden') continue;
           const px = x * s;
           const py = y * s;
-          const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
           const inChordPreview = cp !== null && Math.abs(x - cp.x) <= 1 && Math.abs(y - cp.y) <= 1;
           const isHovered = enabled && activeHover?.x === x && activeHover?.y === y;
@@ -2423,7 +2419,7 @@ export class BoardRenderer {
       const isHiddenOrWaiting = (cx: number, cy: number): boolean => {
         if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return false;
         const ci = cy * data.width + cx;
-        return visualCells[ci] === 'hidden' || (data.cells[ci] === 'revealed' && revealProg![ci] === 0);
+        return unrevMaskCells[ci] === 'hidden' || (data.cells[ci] === 'revealed' && revealProg![ci] === 0);
       };
 
       // Part A: Single unified zero-seam cover for waiting reveal cells (no double-drawn seams).
@@ -2453,31 +2449,21 @@ export class BoardRenderer {
           if (data.cells[idx] !== 'revealed') continue;
           const p = revealProg[idx]!;
           if (p <= 0 || p >= 1) continue;
-          const coverAlpha = Math.max(0, 1 - p);
-          if (coverAlpha <= 0.01) continue;
-          const px = x * s;
-          const py = y * s;
-          const coverScale = 1 - 0.62 * p;
-          const coverSize = s * coverScale;
-          const cx = px + (s - coverSize) / 2;
-          const cy = py + (s - coverSize) / 2;
-          const coverR = Math.min(rOuter * 0.8, coverSize * 0.28) * Math.min(1, p * 2.5);
-          ctx.save();
-          ctx.globalAlpha = coverAlpha;
-          ctx.fillStyle = palette.cleanHiddenBg;
-          this.drawRoundedRectPath(ctx, cx, cy, coverSize, coverSize, coverR);
-          ctx.fill();
-          ctx.restore();
+          this.drawCleanCoverTile(ctx, x * s, y * s, s, rOuter, palette.cleanHiddenBg, p, false);
         }
       }
+    }
 
-      // Part C: Synced convex corner cover patches on permanently hidden cells touching the wave.
+    // Part C: Synced convex corner cover patches on permanently hidden cells touching a reveal
+    // or flag cover wave so unrevealed outer corners smoothly round out / square back in.
+    if (anyRevealActive || anyFlagCoverActive) {
       const rPatch = Math.min(s * 0.45, rOuter + 0.5);
-      const neighborRevealProg = (nx: number, ny: number): number => {
+      const neighborCoverProg = (nx: number, ny: number): number => {
         if (nx < 0 || ny < 0 || nx >= data.width || ny >= data.height) return -1;
         const ni = ny * data.width + nx;
-        if (visualCells[ni] === 'hidden') return -1;
-        if (data.cells[ni] === 'revealed') return revealProg![ni]!;
+        if (unrevMaskCells[ni] === 'hidden') return -1;
+        if (revealProg && data.cells[ni] === 'revealed') return revealProg[ni]!;
+        if (flagCoverProg && flagCoverProg[ni]! >= 0) return flagCoverProg[ni]!;
         return 1;
       };
       const drawCornerPatch = (rx: number, ry: number, p1: number, p2: number): void => {
@@ -2500,13 +2486,13 @@ export class BoardRenderer {
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * data.width + x;
-          if ((visualCells[idx] ?? 'hidden') !== 'hidden') continue;
+          if ((unrevMaskCells[idx] ?? 'hidden') !== 'hidden') continue;
           const px = x * s;
           const py = y * s;
-          const pTop = neighborRevealProg(x, y - 1);
-          const pBottom = neighborRevealProg(x, y + 1);
-          const pLeft = neighborRevealProg(x - 1, y);
-          const pRight = neighborRevealProg(x + 1, y);
+          const pTop = neighborCoverProg(x, y - 1);
+          const pBottom = neighborCoverProg(x, y + 1);
+          const pLeft = neighborCoverProg(x - 1, y);
+          const pRight = neighborCoverProg(x + 1, y);
           drawCornerPatch(px, py, pTop, pLeft);
           drawCornerPatch(px + s - rPatch, py, pTop, pRight);
           drawCornerPatch(px, py + s - rPatch, pBottom, pLeft);
@@ -2542,43 +2528,9 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2c: Flagged & locked-flag tiles rendered as seamless merged islands inset by frameW.
-    // Settled cells form one clipped island silhouette with 0px inner corners on all connected sides
-    // (including locked<->normal) and smooth two-half linear gradients across locked<->normal edges.
-    const totalCells = data.width * data.height;
-    const flagKind = new Uint8Array(totalCells); // 0 = none, 1 = flagged, 2 = locked_flag
-    const flagPresence = new Float32Array(totalCells);
-    const settledFlagCells = new Array<PublicCellState>(totalCells);
-    let hasSettledFlag = false;
-    let hasAnimatingFlag = false;
-
-    for (let i = 0; i < totalCells; i++) {
-      const cellState = visualCells[i] ?? 'hidden';
-      if (cellState === 'flagged' || cellState === 'locked_flag') {
-        const ca = this.anim.getCellAnim(i, nowMs);
-        flagKind[i] = cellState === 'locked_flag' ? 2 : 1;
-        if (ca && ca.type === 'flag_place' && !ca.waiting && ca.progress < 1) {
-          flagPresence[i] = Math.max(0, Math.min(1, ca.progress));
-          settledFlagCells[i] = 'hidden';
-          hasAnimatingFlag = true;
-        } else {
-          flagPresence[i] = 1;
-          settledFlagCells[i] = cellState;
-          hasSettledFlag = true;
-        }
-      } else if (cellState === 'hidden') {
-        const ca = this.anim.getCellAnim(i, nowMs);
-        if (ca && ca.type === 'flag_remove' && ca.progress < 1) {
-          flagKind[i] = 1;
-          flagPresence[i] = Math.max(0, Math.min(1, 1 - ca.progress));
-          hasAnimatingFlag = true;
-        }
-        settledFlagCells[i] = 'hidden';
-      } else {
-        settledFlagCells[i] = cellState;
-      }
-    }
-
+    // Layer 2c: Unified flag & locked-flag islands inset by frameW (zero standalone bridge rectangles).
+    // Pass 1 paints settled islands; Pass 2 clips animating cells, seam/fillet morphs, and gradients
+    // inside the unified allFlagCells contour so outer dark borders never snap in a single frame.
     const rFlagConvex = Math.max(1.4, rOuter - frameW);
     const rFlagConcave = Math.max(1.4, rConcaveOuter + frameW);
     const padMinX = Math.max(0, visMinX - 1);
@@ -2589,128 +2541,254 @@ export class BoardRenderer {
     const normalRgb = parseHexColor(palette.cleanFlaggedBg);
     const lockedRgb = parseHexColor(palette.cleanLockedFlagBg);
     const midFlagHex = mixHex(palette.cleanLockedFlagBg, palette.cleanFlaggedBg, 0.5);
+    const halfSpan = s * 0.34;
+    const normalZero = normalRgb ? `rgba(${normalRgb.r}, ${normalRgb.g}, ${normalRgb.b}, 0)` : palette.cleanFlaggedBg;
+    const normalHalf = normalRgb ? `rgba(${normalRgb.r}, ${normalRgb.g}, ${normalRgb.b}, 0.5)` : midFlagHex;
+    const lockedZero = lockedRgb ? `rgba(${lockedRgb.r}, ${lockedRgb.g}, ${lockedRgb.b}, 0)` : palette.cleanLockedFlagBg;
+    const lockedHalf = lockedRgb ? `rgba(${lockedRgb.r}, ${lockedRgb.g}, ${lockedRgb.b}, 0.5)` : midFlagHex;
 
+    const drawLockedNormalEdgeGradient = (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+      aLocked: boolean,
+      alpha: number,
+    ): void => {
+      if (alpha <= 0.01) return;
+      if (alpha < 1) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+      }
+      const isHoriz = by === ay;
+      if (isHoriz) {
+        const edgeX = Math.max(ax, bx) * s;
+        const py = ay * s;
+        if (supportsGradient) {
+          const lockedFirst = aLocked;
+          const lockedRectX = lockedFirst ? edgeX - halfSpan : edgeX;
+          const normalRectX = lockedFirst ? edgeX : edgeX - halfSpan;
+
+          const gLocked = lockedFirst
+            ? ctx.createLinearGradient(edgeX - halfSpan, py, edgeX, py)
+            : ctx.createLinearGradient(edgeX + halfSpan, py, edgeX, py);
+          gLocked.addColorStop(0, normalZero);
+          gLocked.addColorStop(1, normalHalf);
+          ctx.fillStyle = gLocked;
+          ctx.fillRect(lockedRectX, py, halfSpan, s);
+
+          const gNormal = lockedFirst
+            ? ctx.createLinearGradient(edgeX, py, edgeX + halfSpan, py)
+            : ctx.createLinearGradient(edgeX, py, edgeX - halfSpan, py);
+          gNormal.addColorStop(0, lockedHalf);
+          gNormal.addColorStop(1, lockedZero);
+          ctx.fillStyle = gNormal;
+          ctx.fillRect(normalRectX, py, halfSpan, s);
+        }
+        ctx.fillStyle = midFlagHex;
+        ctx.fillRect(edgeX - 0.25, py, 0.5, s);
+      } else {
+        const px = ax * s;
+        const edgeY = Math.max(ay, by) * s;
+        if (supportsGradient) {
+          const lockedFirst = aLocked;
+          const lockedRectY = lockedFirst ? edgeY - halfSpan : edgeY;
+          const normalRectY = lockedFirst ? edgeY : edgeY - halfSpan;
+
+          const gLocked = lockedFirst
+            ? ctx.createLinearGradient(px, edgeY - halfSpan, px, edgeY)
+            : ctx.createLinearGradient(px, edgeY + halfSpan, px, edgeY);
+          gLocked.addColorStop(0, normalZero);
+          gLocked.addColorStop(1, normalHalf);
+          ctx.fillStyle = gLocked;
+          ctx.fillRect(px, lockedRectY, s, halfSpan);
+
+          const gNormal = lockedFirst
+            ? ctx.createLinearGradient(px, edgeY, px, edgeY + halfSpan)
+            : ctx.createLinearGradient(px, edgeY, px, edgeY - halfSpan);
+          gNormal.addColorStop(0, lockedHalf);
+          gNormal.addColorStop(1, lockedZero);
+          ctx.fillStyle = gNormal;
+          ctx.fillRect(px, normalRectY, s, halfSpan);
+        }
+        ctx.fillStyle = midFlagHex;
+        ctx.fillRect(px, edgeY - 0.25, s, 0.5);
+      }
+      if (alpha < 1) {
+        ctx.restore();
+      }
+    };
+
+    // Pass 1: Settled flag islands.
     if (hasSettledFlag) {
-      const flagLoops = tracePaddedPredicateLoops(
+      const settledLoops = tracePaddedPredicateLoops(
         settledFlagCells,
         data.width,
         data.height,
         isFlagLikeCell,
         'split',
       );
-      if (flagLoops.length > 0) {
-        const insetFlagPixelLoops = flagLoops
+      if (settledLoops.length > 0) {
+        const insetSettledPixelLoops = settledLoops
           .map((loop) => insetIslandLoop(loop, s, frameW))
           .filter((loop) => loop.length >= 4);
-        if (insetFlagPixelLoops.length > 0) {
-          this.traceRoundedPolygonPath(ctx, insetFlagPixelLoops, rFlagConvex, rFlagConcave);
+        if (insetSettledPixelLoops.length > 0) {
+          this.traceRoundedPolygonPath(ctx, insetSettledPixelLoops, rFlagConvex, rFlagConcave);
           ctx.fillStyle = palette.cleanFlaggedBg;
           ctx.fill('evenodd');
 
+          if (hasSettledLockedFlag) {
+            ctx.save();
+            this.traceRoundedPolygonPath(ctx, insetSettledPixelLoops, rFlagConvex, rFlagConcave);
+            ctx.clip('evenodd');
+
+            ctx.fillStyle = palette.cleanLockedFlagBg;
+            for (let y = padMinY; y <= padMaxY; y++) {
+              for (let x = padMinX; x <= padMaxX; x++) {
+                const idx = y * data.width + x;
+                if (settledFlagCells[idx] !== 'locked_flag') continue;
+                const padL = x > 0 && settledFlagCells[idx - 1] === 'locked_flag' ? 0.5 : 0;
+                const padR = x + 1 < data.width && settledFlagCells[idx + 1] === 'locked_flag' ? 0.5 : 0;
+                const padT = y > 0 && settledFlagCells[idx - data.width] === 'locked_flag' ? 0.5 : 0;
+                const padB = y + 1 < data.height && settledFlagCells[idx + data.width] === 'locked_flag' ? 0.5 : 0;
+                ctx.fillRect(x * s - padL, y * s - padT, s + padL + padR, s + padT + padB);
+              }
+            }
+
+            for (let y = padMinY; y <= padMaxY; y++) {
+              for (let x = padMinX; x <= padMaxX; x++) {
+                const idx = y * data.width + x;
+                const stA = settledFlagCells[idx]!;
+                if (!isFlagLikeCell(stA)) continue;
+                const aLocked = stA === 'locked_flag';
+                if (x + 1 < data.width) {
+                  const stB = settledFlagCells[idx + 1]!;
+                  if (isFlagLikeCell(stB) && (stB === 'locked_flag') !== aLocked) {
+                    drawLockedNormalEdgeGradient(x, y, x + 1, y, aLocked, 1);
+                  }
+                }
+                if (y + 1 < data.height) {
+                  const stB = settledFlagCells[idx + data.width]!;
+                  if (isFlagLikeCell(stB) && (stB === 'locked_flag') !== aLocked) {
+                    drawLockedNormalEdgeGradient(x, y, x, y + 1, aLocked, 1);
+                  }
+                }
+              }
+            }
+
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // Pass 2: Unified animating + connected silhouette contour (zero standalone bridge bars).
+    if (hasAnimatingFlag) {
+      const allLoops = tracePaddedPredicateLoops(
+        allFlagCells,
+        data.width,
+        data.height,
+        isFlagLikeCell,
+        'split',
+      );
+      if (allLoops.length > 0) {
+        const insetAllPixelLoops = allLoops
+          .map((loop) => insetIslandLoop(loop, s, frameW))
+          .filter((loop) => loop.length >= 4);
+        if (insetAllPixelLoops.length > 0) {
           ctx.save();
-          this.traceRoundedPolygonPath(ctx, insetFlagPixelLoops, rFlagConvex, rFlagConcave);
+          this.traceRoundedPolygonPath(ctx, insetAllPixelLoops, rFlagConvex, rFlagConcave);
           ctx.clip('evenodd');
 
-          // Fill full unrounded squares for settled locked flags so shared corners are strictly 0px.
-          ctx.fillStyle = palette.cleanLockedFlagBg;
+          const seamDepth = frameW + rFlagConvex + 1;
+          const concDepth = frameW + rFlagConcave + 1;
+
           for (let y = padMinY; y <= padMaxY; y++) {
             for (let x = padMinX; x <= padMaxX; x++) {
               const idx = y * data.width + x;
-              if (settledFlagCells[idx] !== 'locked_flag') continue;
-              const padL = x > 0 && settledFlagCells[idx - 1] === 'locked_flag' ? 0.5 : 0;
-              const padR = x + 1 < data.width && settledFlagCells[idx + 1] === 'locked_flag' ? 0.5 : 0;
-              const padT = y > 0 && settledFlagCells[idx - data.width] === 'locked_flag' ? 0.5 : 0;
-              const padB = y + 1 < data.height && settledFlagCells[idx + data.width] === 'locked_flag' ? 0.5 : 0;
-              ctx.fillRect(x * s - padL, y * s - padT, s + padL + padR, s + padT + padB);
+              const k = flagKind[idx]!;
+              if (k === 0) continue;
+              const p = flagPresence[idx]!;
+              const color = k === 2 ? palette.cleanLockedFlagBg : palette.cleanFlaggedBg;
+              const px = x * s;
+              const py = y * s;
+
+              if (p < 1) {
+                if (p > 0.01) {
+                  ctx.save();
+                  ctx.globalAlpha = p;
+                  ctx.fillStyle = color;
+                  ctx.fillRect(px, py, s, s);
+                  ctx.restore();
+                }
+              } else {
+                // Morph settled cell's facing outer rounded corners into flat 0px seams as neighbor arrives/leaves.
+                const drawSeamStrip = (rx: number, ry: number, rw: number, rh: number, np: number): void => {
+                  if (np <= 0.01 || np >= 1) return;
+                  ctx.save();
+                  ctx.globalAlpha = np;
+                  ctx.fillStyle = color;
+                  ctx.fillRect(rx, ry, rw, rh);
+                  ctx.restore();
+                };
+                if (x + 1 < data.width) drawSeamStrip(px + s - seamDepth, py, seamDepth, s, flagPresence[idx + 1]!);
+                if (x > 0) drawSeamStrip(px, py, seamDepth, s, flagPresence[idx - 1]!);
+                if (y + 1 < data.height) drawSeamStrip(px, py + s - seamDepth, s, seamDepth, flagPresence[idx + data.width]!);
+                if (y > 0) drawSeamStrip(px, py, s, seamDepth, flagPresence[idx - data.width]!);
+
+                // Morph L-shape concave fillets smoothly with diagonal animating neighbor.
+                for (const dy of [-1, 1]) {
+                  const ny = y + dy;
+                  if (ny < 0 || ny >= data.height) continue;
+                  for (const dx of [-1, 1]) {
+                    const nx = x + dx;
+                    if (nx < 0 || nx >= data.width) continue;
+                    const diagIdx = ny * data.width + nx;
+                    const pDiag = flagPresence[diagIdx]!;
+                    if (pDiag <= 0.01 || pDiag >= 1) continue;
+                    const sharedA = allFlagCells[y * data.width + nx]!;
+                    const sharedB = allFlagCells[ny * data.width + x]!;
+                    if (!isFlagLikeCell(sharedA) && !isFlagLikeCell(sharedB)) continue;
+                    const cx = dx > 0 ? px + s - concDepth : px;
+                    const cy = dy > 0 ? py + s - concDepth : py;
+                    ctx.save();
+                    ctx.globalAlpha = pDiag;
+                    ctx.fillStyle = color;
+                    ctx.fillRect(cx, cy, concDepth, concDepth);
+                    ctx.restore();
+                  }
+                }
+              }
             }
           }
 
-          // Smooth two-half alpha-blended linear gradient across every settled locked<->normal edge.
-          const halfSpan = s * 0.34;
-          const normalZero = normalRgb ? `rgba(${normalRgb.r}, ${normalRgb.g}, ${normalRgb.b}, 0)` : palette.cleanFlaggedBg;
-          const normalHalf = normalRgb ? `rgba(${normalRgb.r}, ${normalRgb.g}, ${normalRgb.b}, 0.5)` : midFlagHex;
-          const lockedZero = lockedRgb ? `rgba(${lockedRgb.r}, ${lockedRgb.g}, ${lockedRgb.b}, 0)` : palette.cleanLockedFlagBg;
-          const lockedHalf = lockedRgb ? `rgba(${lockedRgb.r}, ${lockedRgb.g}, ${lockedRgb.b}, 0.5)` : midFlagHex;
-
-          const drawSettledEdgeGradient = (
-            ax: number,
-            ay: number,
-            bx: number,
-            by: number,
-            aLocked: boolean,
-          ): void => {
-            const isHoriz = by === ay;
-            if (isHoriz) {
-              const edgeX = Math.max(ax, bx) * s;
-              const py = ay * s;
-              if (supportsGradient) {
-                const lockedFirst = aLocked;
-                const lockedRectX = lockedFirst ? edgeX - halfSpan : edgeX;
-                const normalRectX = lockedFirst ? edgeX : edgeX - halfSpan;
-
-                const gLocked = lockedFirst
-                  ? ctx.createLinearGradient(edgeX - halfSpan, py, edgeX, py)
-                  : ctx.createLinearGradient(edgeX + halfSpan, py, edgeX, py);
-                gLocked.addColorStop(0, normalZero);
-                gLocked.addColorStop(1, normalHalf);
-                ctx.fillStyle = gLocked;
-                ctx.fillRect(lockedRectX, py, halfSpan, s);
-
-                const gNormal = lockedFirst
-                  ? ctx.createLinearGradient(edgeX, py, edgeX + halfSpan, py)
-                  : ctx.createLinearGradient(edgeX, py, edgeX - halfSpan, py);
-                gNormal.addColorStop(0, lockedHalf);
-                gNormal.addColorStop(1, lockedZero);
-                ctx.fillStyle = gNormal;
-                ctx.fillRect(normalRectX, py, halfSpan, s);
-              }
-              ctx.fillStyle = midFlagHex;
-              ctx.fillRect(edgeX - 0.25, py, 0.5, s);
-            } else {
-              const px = ax * s;
-              const edgeY = Math.max(ay, by) * s;
-              if (supportsGradient) {
-                const lockedFirst = aLocked;
-                const lockedRectY = lockedFirst ? edgeY - halfSpan : edgeY;
-                const normalRectY = lockedFirst ? edgeY : edgeY - halfSpan;
-
-                const gLocked = lockedFirst
-                  ? ctx.createLinearGradient(px, edgeY - halfSpan, px, edgeY)
-                  : ctx.createLinearGradient(px, edgeY + halfSpan, px, edgeY);
-                gLocked.addColorStop(0, normalZero);
-                gLocked.addColorStop(1, normalHalf);
-                ctx.fillStyle = gLocked;
-                ctx.fillRect(px, lockedRectY, s, halfSpan);
-
-                const gNormal = lockedFirst
-                  ? ctx.createLinearGradient(px, edgeY, px, edgeY + halfSpan)
-                  : ctx.createLinearGradient(px, edgeY, px, edgeY - halfSpan);
-                gNormal.addColorStop(0, lockedHalf);
-                gNormal.addColorStop(1, lockedZero);
-                ctx.fillStyle = gNormal;
-                ctx.fillRect(px, normalRectY, s, halfSpan);
-              }
-              ctx.fillStyle = midFlagHex;
-              ctx.fillRect(px, edgeY - 0.25, s, 0.5);
-            }
-          };
-
+          // Smooth locked<->normal gradients for pairs involving at least one animating cell.
           for (let y = padMinY; y <= padMaxY; y++) {
             for (let x = padMinX; x <= padMaxX; x++) {
               const idx = y * data.width + x;
-              const stA = settledFlagCells[idx]!;
-              if (!isFlagLikeCell(stA)) continue;
-              const aLocked = stA === 'locked_flag';
+              const kA = flagKind[idx]!;
+              const pA = flagPresence[idx]!;
+              if (kA === 0 || pA <= 0) continue;
               if (x + 1 < data.width) {
-                const stB = settledFlagCells[idx + 1]!;
-                if (isFlagLikeCell(stB) && (stB === 'locked_flag') !== aLocked) {
-                  drawSettledEdgeGradient(x, y, x + 1, y, aLocked);
+                const nIdx = idx + 1;
+                const kB = flagKind[nIdx]!;
+                const pB = flagPresence[nIdx]!;
+                if (kB !== 0 && pB > 0 && kB !== kA) {
+                  const minP = Math.min(pA, pB);
+                  if (minP < 1) {
+                    drawLockedNormalEdgeGradient(x, y, x + 1, y, kA === 2, minP);
+                  }
                 }
               }
               if (y + 1 < data.height) {
-                const stB = settledFlagCells[idx + data.width]!;
-                if (isFlagLikeCell(stB) && (stB === 'locked_flag') !== aLocked) {
-                  drawSettledEdgeGradient(x, y, x, y + 1, aLocked);
+                const nIdx = idx + data.width;
+                const kB = flagKind[nIdx]!;
+                const pB = flagPresence[nIdx]!;
+                if (kB !== 0 && pB > 0 && kB !== kA) {
+                  const minP = Math.min(pA, pB);
+                  if (minP < 1) {
+                    drawLockedNormalEdgeGradient(x, y, x, y + 1, kA === 2, minP);
+                  }
                 }
               }
             }
@@ -2721,67 +2799,39 @@ export class BoardRenderer {
       }
     }
 
-    // Animating flag/locked-flag tiles and animated connector bridges.
-    if (hasAnimatingFlag) {
-      const baseTileSize = Math.max(1, s - frameW * 2);
+    // Layer 2d: Flag unrevealed cover wave drawn after Layer 2c so the emerging/departing flag tile
+    // and its dark outer border mask smoothly in exact lockstep with normal revealed cells.
+    if (flagCoverProg && anyFlagCoverActive) {
+      const isHiddenCell = (cx: number, cy: number): boolean => {
+        if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return false;
+        return unrevMaskCells[cy * data.width + cx] === 'hidden';
+      };
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * data.width + x;
-          const p = flagPresence[idx]!;
-          if (flagKind[idx] === 0 || p >= 1) continue;
-          const tileScale = 0.68 + 0.32 * p;
-          const tileSize = baseTileSize * tileScale;
-          const tx = x * s + (s - tileSize) / 2;
-          const ty = y * s + (s - tileSize) / 2;
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, 0.25 + 0.75 * p);
-          ctx.fillStyle = flagKind[idx] === 2 ? palette.cleanLockedFlagBg : palette.cleanFlaggedBg;
-          this.drawRoundedRectPath(ctx, tx, ty, tileSize, tileSize, rFlagConvex);
-          ctx.fill();
-          ctx.restore();
-        }
-      }
-
-      const drawAnimatedBridge = (ax: number, ay: number, bx: number, by: number): void => {
-        const idxA = ay * data.width + ax;
-        const idxB = by * data.width + bx;
-        const pA = flagPresence[idxA]!;
-        const pB = flagPresence[idxB]!;
-        if (pA <= 0 || pB <= 0) return;
-        const minP = Math.min(pA, pB);
-        if (minP >= 1) return;
-        const rect = computeFlagBridgeRect(ax, ay, bx, by, s, frameW, rFlagConvex, minP);
-        if (!rect) return;
-        const kA = flagKind[idxA]!;
-        const kB = flagKind[idxB]!;
-        ctx.save();
-        ctx.globalAlpha = rect.alpha;
-        if (kA === kB) {
-          ctx.fillStyle = kA === 2 ? palette.cleanLockedFlagBg : palette.cleanFlaggedBg;
-        } else if (supportsGradient) {
-          const colorA = kA === 2 ? palette.cleanLockedFlagBg : palette.cleanFlaggedBg;
-          const colorB = kB === 2 ? palette.cleanLockedFlagBg : palette.cleanFlaggedBg;
-          const grad = ctx.createLinearGradient(rect.gx0, rect.gy0, rect.gx1, rect.gy1);
-          grad.addColorStop(0, colorA);
-          grad.addColorStop(0.5, mixHex(colorA, colorB, 0.5));
-          grad.addColorStop(1, colorB);
-          ctx.fillStyle = grad;
-        } else {
-          ctx.fillStyle = midFlagHex;
-        }
-        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-        ctx.restore();
-      };
-
-      for (let y = padMinY; y <= padMaxY; y++) {
-        for (let x = padMinX; x <= padMaxX; x++) {
-          if (x + 1 < data.width) drawAnimatedBridge(x, y, x + 1, y);
-          if (y + 1 < data.height) drawAnimatedBridge(x, y, x, y + 1);
+          const u = flagCoverProg[idx]!;
+          if (u < 0 || u >= 1) continue;
+          const padL = isHiddenCell(x - 1, y) ? 0.5 : 0;
+          const padR = isHiddenCell(x + 1, y) ? 0.5 : 0;
+          const padT = isHiddenCell(x, y - 1) ? 0.5 : 0;
+          const padB = isHiddenCell(x, y + 1) ? 0.5 : 0;
+          const hasHiddenNbr = padL > 0 || padR > 0 || padT > 0 || padB > 0;
+          if (u <= 0.001) {
+            ctx.fillStyle = palette.cleanHiddenBg;
+            if (!hasHiddenNbr) {
+              this.drawRoundedRectPath(ctx, x * s, y * s, s, s, rOuter);
+              ctx.fill();
+            } else {
+              ctx.fillRect(x * s - padL, y * s - padT, s + padL + padR, s + padT + padB);
+            }
+          } else {
+            this.drawCleanCoverTile(ctx, x * s, y * s, s, rOuter, palette.cleanHiddenBg, u, !hasHiddenNbr);
+          }
         }
       }
     }
 
-    // Flag and locked-flag icons drawn opaque above merged tiles and bridges.
+    // Layer 2e: Flag and locked-flag icons drawn opaque above merged tiles and cover wave.
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
@@ -2928,6 +2978,33 @@ export class BoardRenderer {
     ctx.moveTo(px + s - pad, py + pad);
     ctx.lineTo(px + pad, py + s - pad);
     ctx.stroke();
+  }
+
+  private drawCleanCoverTile(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    s: number,
+    rOuter: number,
+    fillStyle: string,
+    progress: number,
+    isolatedHidden: boolean,
+  ): void {
+    const coverAlpha = Math.max(0, 1 - progress);
+    if (coverAlpha <= 0.01) return;
+    const coverScale = 1 - 0.62 * progress;
+    const coverSize = s * coverScale;
+    const cx = px + (s - coverSize) / 2;
+    const cy = py + (s - coverSize) / 2;
+    const coverR = isolatedHidden
+      ? Math.min(rOuter, coverSize * 0.28)
+      : Math.min(rOuter * 0.8, coverSize * 0.28) * Math.min(1, progress * 2.5);
+    ctx.save();
+    ctx.globalAlpha = coverAlpha;
+    ctx.fillStyle = fillStyle;
+    this.drawRoundedRectPath(ctx, cx, cy, coverSize, coverSize, coverR);
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawCleanFlag(
