@@ -275,7 +275,7 @@ export class FeedbackModalController {
     const authInfo = this.opts.getAuthInfo?.() ?? null;
     const attachIdentity = Boolean(this.includeUsername && authInfo?.token);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (attachIdentity && authInfo) {
+    if (authInfo?.token) {
       headers.Authorization = `Bearer ${authInfo.token}`;
     }
 

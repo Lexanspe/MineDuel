@@ -12,6 +12,7 @@ import {
   type MatchProgressDisplay,
   type SoloPresetId,
   type SoloRunRecord,
+  type UserProfile,
   type UserSettings,
   type UserSoundPresetId,
 } from '@minesweeper/protocol';
@@ -33,10 +34,20 @@ import {
   type FeedbackEntry,
   type StorageRepository,
 } from '../storage/repository';
+import {
+  HttpRateLimiter,
+  parseTrustedProxies,
+  resolveClientIp,
+  type RateLimitRule,
+} from './rateLimit';
 
-const FEEDBACK_MAX_LENGTH = 1000;
-const FEEDBACK_RATE_LIMIT_MAX = 3;
-const FEEDBACK_RATE_LIMIT_WINDOW_MS = 60_000;
+const FEEDBACK_MAX_LENGTH = 2000;
+const FEEDBACK_AUTH_RULE: RateLimitRule = { maxRequests: 5, windowMs: 10 * 60_000 };
+const FEEDBACK_AUTH_IP_RULE: RateLimitRule = { maxRequests: 15, windowMs: 15 * 60_000 };
+const FEEDBACK_ANON_RULE: RateLimitRule = { maxRequests: 3, windowMs: 15 * 60_000 };
+const FEEDBACK_BURST_RULE: RateLimitRule = { maxRequests: 20, windowMs: 60_000 };
+const REGISTER_IP_RULE: RateLimitRule = { maxRequests: 5, windowMs: 60 * 60_000 };
+const GLOBAL_API_WRITE_RULE: RateLimitRule = { maxRequests: 120, windowMs: 60_000 };
 const FEEDBACK_MAX_BREADCRUMBS = 50;
 const VALID_BREADCRUMB_CATS = new Set<FeedbackBreadcrumbCategory>([
   'nav',
@@ -86,16 +97,6 @@ function sanitizeFeedbackField(value: unknown, maxLen: number): string {
   return cleaned || 'unknown';
 }
 
-function getClientIp(req: IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  if (raw) {
-    const first = raw.split(',')[0]?.trim();
-    if (first) return first;
-  }
-  return req.socket.remoteAddress || 'unknown';
-}
-
 const VALID_SOUND_PRESETS = new Set<UserSoundPresetId>([
   'off',
   'mat_tok',
@@ -118,13 +119,33 @@ const MIME_TYPES: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  data: unknown,
+  extraHeaders?: Record<string, string>,
+): void {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
+}
+
+function sendRateLimited(res: ServerResponse, retryAfterSec: number, message: string): void {
+  const safeRetryAfter = Math.max(1, Math.ceil(retryAfterSec));
+  sendJson(
+    res,
+    429,
+    {
+      code: 'RATE_LIMITED',
+      message,
+      retryAfterSec: safeRetryAfter,
+    },
+    { 'Retry-After': String(safeRetryAfter) },
+  );
 }
 
 async function readJsonBody(req: IncomingMessage, maxBytes = 32768): Promise<Record<string, unknown>> {
@@ -277,35 +298,22 @@ export interface ApiDeps {
   readonly getOnlineCount?: () => number;
 }
 
-export function createApiHandler(deps: ApiDeps) {
+export type ApiHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
+  dispose(): void;
+};
+
+export function createApiHandler(deps: ApiDeps): ApiHandler {
   const profileService = new ProfileService(deps.storage, deps.isUserOnline ?? (() => false));
-  const feedbackHitsByIp = new Map<string, number[]>();
-  const checkFeedbackRateLimit = (ip: string, nowMs: number): boolean => {
-    const cutoff = nowMs - FEEDBACK_RATE_LIMIT_WINDOW_MS;
-    if (feedbackHitsByIp.size > 500) {
-      for (const [key, timestamps] of feedbackHitsByIp.entries()) {
-        const recent = timestamps.filter((t) => t > cutoff);
-        if (recent.length === 0) {
-          feedbackHitsByIp.delete(key);
-        } else {
-          feedbackHitsByIp.set(key, recent);
-        }
-      }
-    }
-    const existing = (feedbackHitsByIp.get(ip) ?? []).filter((t) => t > cutoff);
-    if (existing.length >= FEEDBACK_RATE_LIMIT_MAX) {
-      feedbackHitsByIp.set(ip, existing);
-      return false;
-    }
-    feedbackHitsByIp.set(ip, existing);
-    return true;
-  };
-  const recordFeedbackHit = (ip: string, nowMs: number): void => {
-    const cutoff = nowMs - FEEDBACK_RATE_LIMIT_WINDOW_MS;
-    const recent = (feedbackHitsByIp.get(ip) ?? []).filter((t) => t > cutoff);
-    recent.push(nowMs);
-    feedbackHitsByIp.set(ip, recent);
-  };
+  const trustedProxies = parseTrustedProxies(deps.config.trustProxy);
+  const bypassUsers = new Set(
+    deps.config.rateLimitBypassUsers.map((u) => u.trim().toLowerCase()).filter(Boolean),
+  );
+  const httpRateLimiter = new HttpRateLimiter();
+  httpRateLimiter.startCleanup(deps.config.clockNowMs);
+
+  const isBypassed = (user: UserProfile | null): boolean =>
+    Boolean(user && !user.isGuest && bypassUsers.has(user.username.trim().toLowerCase()));
+
   const resolveBearerUser = async (req: IncomingMessage) => {
     const authHeader = req.headers.authorization ?? '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -314,7 +322,7 @@ export function createApiHandler(deps: ApiDeps) {
     return { hasToken: true, user };
   };
 
-  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? 'GET';
     const url = new URL(req.url ?? '/', 'http://localhost');
     const pathname = url.pathname;
@@ -323,6 +331,7 @@ export function createApiHandler(deps: ApiDeps) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'Retry-After');
     if (method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -330,6 +339,33 @@ export function createApiHandler(deps: ApiDeps) {
     }
 
     try {
+      const isApiWrite =
+        pathname.startsWith('/api/') &&
+        (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE');
+      const nowMs = deps.config.clockNowMs();
+      const clientIp = isApiWrite ? resolveClientIp(req, trustedProxies) : '';
+      let mutatingUser: UserProfile | null = null;
+      let bypassed = false;
+      if (isApiWrite) {
+        const authResult = await resolveBearerUser(req);
+        mutatingUser = authResult.user;
+        bypassed = isBypassed(mutatingUser);
+        if (!bypassed) {
+          const globalRes = httpRateLimiter.consume(
+            `api-write:ip:${clientIp}`,
+            GLOBAL_API_WRITE_RULE,
+            nowMs,
+          );
+          if (!globalRes.allowed) {
+            sendRateLimited(
+              res,
+              globalRes.retryAfterSec,
+              'Too many requests. Please slow down and try again shortly.',
+            );
+            return;
+          }
+        }
+      }
       if (method === 'GET' && pathname === '/api/health') {
         sendJson(res, 200, {
           ok: true,
@@ -401,14 +437,62 @@ export function createApiHandler(deps: ApiDeps) {
       }
 
       if (method === 'POST' && pathname === '/api/feedback') {
-        const nowMs = deps.config.clockNowMs();
-        const ip = getClientIp(req);
-        if (!checkFeedbackRateLimit(ip, nowMs)) {
-          sendJson(res, 429, {
-            code: 'RATE_LIMITED',
-            message: 'Too many feedback submissions. Please wait a minute and try again.',
-          });
-          return;
+        if (!bypassed) {
+          const burstRes = httpRateLimiter.consume(
+            `feedback-burst:ip:${clientIp}`,
+            FEEDBACK_BURST_RULE,
+            nowMs,
+          );
+          if (!burstRes.allowed) {
+            sendRateLimited(
+              res,
+              burstRes.retryAfterSec,
+              'Too many feedback attempts. Please wait a moment and try again.',
+            );
+            return;
+          }
+          if (mutatingUser) {
+            const userLimit = httpRateLimiter.check(
+              `feedback:user:${mutatingUser.userId}`,
+              FEEDBACK_AUTH_RULE,
+              nowMs,
+            );
+            if (!userLimit.allowed) {
+              sendRateLimited(
+                res,
+                userLimit.retryAfterSec,
+                'Too many feedback submissions. Please wait a few minutes and try again.',
+              );
+              return;
+            }
+            const authIpLimit = httpRateLimiter.check(
+              `feedback-auth:ip:${clientIp}`,
+              FEEDBACK_AUTH_IP_RULE,
+              nowMs,
+            );
+            if (!authIpLimit.allowed) {
+              sendRateLimited(
+                res,
+                authIpLimit.retryAfterSec,
+                'Too many feedback submissions from this network. Please try again later.',
+              );
+              return;
+            }
+          } else {
+            const anonLimit = httpRateLimiter.check(
+              `feedback:ip:${clientIp}`,
+              FEEDBACK_ANON_RULE,
+              nowMs,
+            );
+            if (!anonLimit.allowed) {
+              sendRateLimited(
+                res,
+                anonLimit.retryAfterSec,
+                'Too many feedback submissions. Please wait a few minutes and try again.',
+              );
+              return;
+            }
+          }
         }
         const body = await readJsonBody(req, 32768);
         if (typeof body.message !== 'string') {
@@ -435,13 +519,10 @@ export function createApiHandler(deps: ApiDeps) {
         }
         const breadcrumbs = sanitizeFeedbackBreadcrumbs(body.breadcrumbs, nowMs);
         const includeUsername = body.includeUsername === true;
-        let authUser: { userId: string; username: string } | null = null;
-        if (includeUsername) {
-          const resolved = await resolveBearerUser(req);
-          if (resolved.user) {
-            authUser = { userId: resolved.user.userId, username: resolved.user.username };
-          }
-        }
+        const authUser =
+          includeUsername && mutatingUser
+            ? { userId: mutatingUser.userId, username: mutatingUser.username }
+            : null;
         const entry: FeedbackEntry = {
           id: `fb_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
           timestamp: new Date(nowMs).toISOString(),
@@ -453,7 +534,14 @@ export function createApiHandler(deps: ApiDeps) {
           ...(authUser ? { userId: authUser.userId, username: authUser.username } : {}),
           ...(breadcrumbs ? { breadcrumbs } : {}),
         };
-        recordFeedbackHit(ip, nowMs);
+        if (!bypassed) {
+          if (mutatingUser) {
+            httpRateLimiter.record(`feedback:user:${mutatingUser.userId}`, FEEDBACK_AUTH_RULE, nowMs);
+            httpRateLimiter.record(`feedback-auth:ip:${clientIp}`, FEEDBACK_AUTH_IP_RULE, nowMs);
+          } else {
+            httpRateLimiter.record(`feedback:ip:${clientIp}`, FEEDBACK_ANON_RULE, nowMs);
+          }
+        }
         await deps.storage.appendFeedback(entry);
         sendJson(res, 201, { ok: true, id: entry.id, timestamp: entry.timestamp });
         return;
@@ -469,6 +557,21 @@ export function createApiHandler(deps: ApiDeps) {
       }
 
       if (method === 'POST' && pathname === '/api/auth/register') {
+        if (!bypassed) {
+          const regLimit = httpRateLimiter.consume(
+            `register:ip:${clientIp}`,
+            REGISTER_IP_RULE,
+            nowMs,
+          );
+          if (!regLimit.allowed) {
+            sendRateLimited(
+              res,
+              regLimit.retryAfterSec,
+              'Too many accounts registered from this network. Please try again later.',
+            );
+            return;
+          }
+        }
         const body = await readJsonBody(req);
         const result = await deps.authService.register(body.username, body.password);
         sendJson(res, 201, result);
@@ -987,4 +1090,10 @@ export function createApiHandler(deps: ApiDeps) {
       sendJson(res, 500, { code: 'INTERNAL_ERROR', message: 'Internal server error' });
     }
   };
+
+  return Object.assign(handler, {
+    dispose: () => {
+      httpRateLimiter.dispose();
+    },
+  });
 }

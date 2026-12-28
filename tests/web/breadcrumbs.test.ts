@@ -177,7 +177,7 @@ describe('Feedback breadcrumb tracker', () => {
     }
   });
 
-  it('defaults FeedbackModal to anonymous and only sends auth header/opt-in when checked, resetting on reopen', async () => {
+  it('sends auth header for signed-in feedback while keeping includeUsername opt-in and resetting on reopen', async () => {
     const fetchMock = vi.fn().mockImplementation(() =>
       Promise.resolve(
         new Response(JSON.stringify({ ok: true, id: 'fb_2', timestamp: '2026-12-28T00:00:00.000Z' }), {
@@ -190,14 +190,6 @@ describe('Feedback breadcrumb tracker', () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     try {
-      const ctrl = new FeedbackModalController({
-        apiBaseUrl: 'https://mineduel.local',
-        getUiTheme: () => 'clean',
-        getMode: () => 'lobby',
-        isAnimationsEnabled: () => false,
-        getAuthInfo: () => ({ username: 'AliceDev', token: 'tok_secret' }),
-      });
-
       const makeSlot = () => {
         const listeners = new Map<string, Array<() => void>>();
         const noteEl = { textContent: '' };
@@ -245,7 +237,39 @@ describe('Feedback breadcrumb tracker', () => {
         return { slot, listeners, checkbox, noteEl };
       };
 
-      // 1. Default open is unchecked & anonymous.
+      // 0. Signed-out modal sends neither Authorization nor includeUsername.
+      const anonCtrl = new FeedbackModalController({
+        apiBaseUrl: 'https://mineduel.local',
+        getUiTheme: () => 'clean',
+        getMode: () => 'lobby',
+        isAnimationsEnabled: () => false,
+        getAuthInfo: () => null,
+      });
+      const zero = makeSlot();
+      anonCtrl.attach(zero.slot);
+      anonCtrl.open();
+      expect(zero.slot.innerHTML).not.toContain('id="feedback-include-username"');
+      for (const fn of zero.listeners.get('ta:input') ?? []) fn();
+      for (const fn of zero.listeners.get('sub:click') ?? []) fn();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const zeroInit = fetchMock.mock.calls[0]![1] as RequestInit;
+      const zeroHeaders = zeroInit.headers as Record<string, string>;
+      const zeroBody = JSON.parse(String(zeroInit.body)) as Record<string, unknown>;
+      expect(zeroHeaders.Authorization).toBeUndefined();
+      expect(zeroBody.includeUsername).toBeUndefined();
+      anonCtrl.destroy();
+
+      const ctrl = new FeedbackModalController({
+        apiBaseUrl: 'https://mineduel.local',
+        getUiTheme: () => 'clean',
+        getMode: () => 'lobby',
+        isAnimationsEnabled: () => false,
+        getAuthInfo: () => ({ username: 'AliceDev', token: 'tok_secret' }),
+      });
+
+      // 1. Default open is unchecked & anonymous in payload, while sending Authorization for rate-limit tier.
       const first = makeSlot();
       ctrl.attach(first.slot);
       ctrl.open();
@@ -256,10 +280,10 @@ describe('Feedback breadcrumb tracker', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      const firstInit = fetchMock.mock.calls[0]![1] as RequestInit;
+      const firstInit = fetchMock.mock.calls[1]![1] as RequestInit;
       const firstHeaders = firstInit.headers as Record<string, string>;
       const firstBody = JSON.parse(String(firstInit.body)) as Record<string, unknown>;
-      expect(firstHeaders.Authorization).toBeUndefined();
+      expect(firstHeaders.Authorization).toBe('Bearer tok_secret');
       expect(firstBody.includeUsername).toBeUndefined();
 
       // 2. Reopen and opt in to include username.
@@ -274,7 +298,7 @@ describe('Feedback breadcrumb tracker', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      const secondInit = fetchMock.mock.calls[1]![1] as RequestInit;
+      const secondInit = fetchMock.mock.calls[2]![1] as RequestInit;
       const secondHeaders = secondInit.headers as Record<string, string>;
       const secondBody = JSON.parse(String(secondInit.body)) as Record<string, unknown>;
       expect(secondHeaders.Authorization).toBe('Bearer tok_secret');

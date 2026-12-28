@@ -12,6 +12,8 @@ export interface ServerConfig {
   readonly intermissionMs: number;
   readonly queueTickMs: number;
   readonly rateLimitMaxActionsPerSec: number;
+  readonly rateLimitBypassUsers: readonly string[];
+  readonly trustProxy: string;
   readonly anomalyClickRatePerSec: number;
   readonly anomalyMinIntervalMs: number;
   readonly anomalyMinIntervalStreak: number;
@@ -30,6 +32,14 @@ export interface ServerConfig {
   readonly clockNowMs: () => number;
 }
 
+export function parseRateLimitBypassUsers(raw: string | undefined): readonly string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((u) => u.trim().toLowerCase())
+    .filter((u) => u.length > 0);
+}
+
 export function createDefaultConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   const dataDir = overrides.dataDir ?? process.env.DATA_DIR ?? 'data';
   const matchFoundDelayMs =
@@ -37,6 +47,11 @@ export function createDefaultConfig(overrides: Partial<ServerConfig> = {}): Serv
     (overrides.countdownMs !== undefined && overrides.countdownMs < 1000
       ? 0
       : DEFAULT_MATCH_FOUND_DELAY_MS);
+  const rawBypass = overrides.rateLimitBypassUsers;
+  const rateLimitBypassUsers =
+    rawBypass !== undefined
+      ? rawBypass.map((u) => u.trim().toLowerCase()).filter((u) => u.length > 0)
+      : parseRateLimitBypassUsers(process.env.RATE_LIMIT_BYPASS_USERS);
   return {
     port: Number(process.env.PORT ?? 3000),
     host: process.env.HOST ?? '0.0.0.0',
@@ -57,5 +72,7 @@ export function createDefaultConfig(overrides: Partial<ServerConfig> = {}): Serv
     noGuessMaxAttempts: 200,
     clockNowMs: () => Date.now(),
     ...overrides,
+    rateLimitBypassUsers,
+    trustProxy: overrides.trustProxy ?? process.env.TRUST_PROXY ?? 'loopback',
   };
 }

@@ -121,6 +121,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    apiHandler.dispose();
     queueManager.dispose();
     matchManager.disposeAll();
     wsHub.closeAll();

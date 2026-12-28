@@ -3,6 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGameServer, type GameServerInstance } from '../../apps/server/src/server';
+import {
+  HttpRateLimiter,
+  parseTrustedProxies,
+  resolveClientIp,
+} from '../../apps/server/src/http/rateLimit';
 import { FileStorage } from '../../apps/server/src/storage/fileStorage';
 
 async function loadSummarizer() {
@@ -62,7 +67,7 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
     const getRes = await fetch(`${server.url}/api/feedback`);
     expect(getRes.status).toBe(404);
 
-    // Reject empty / whitespace and oversized (> 1000 chars) messages.
+    // Reject empty / whitespace and oversized (> 2000 chars) messages.
     const emptyRes = await fetch(`${server.url}/api/feedback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
@@ -73,17 +78,17 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
     const longRes = await fetch(`${server.url}/api/feedback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
-      body: JSON.stringify({ message: 'x'.repeat(1001) }),
+      body: JSON.stringify({ message: 'x'.repeat(2001) }),
     });
     expect(longRes.status).toBe(400);
 
-    // Accept up to 3 valid requests per minute from the same IP.
+    // Accept up to 3 valid anonymous requests per 15 minutes from the same IP.
     for (let i = 1; i <= 3; i++) {
       const okRes = await fetch(`${server.url}/api/feedback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
         body: JSON.stringify({
-          message: `  Great note ${i}  `,
+          message: i === 3 ? 'x'.repeat(2000) : `  Great note ${i}  `,
           theme: 'clean',
           mode: 'solo',
           viewport: '390x844',
@@ -103,13 +108,18 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
       nowMs += 1000;
     }
 
-    // 4th request from same IP within 60s returns 429.
+    // 4th request from same IP within 15m returns 429 with Retry-After.
     const limitedRes = await fetch(`${server.url}/api/feedback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
       body: JSON.stringify({ message: 'Rate limited fourth message' }),
     });
     expect(limitedRes.status).toBe(429);
+    const retryAfter = Number(limitedRes.headers.get('retry-after'));
+    expect(Number.isFinite(retryAfter) && retryAfter > 0).toBe(true);
+    const limitedBody = (await limitedRes.json()) as { code: string; retryAfterSec: number };
+    expect(limitedBody.code).toBe('RATE_LIMITED');
+    expect(limitedBody.retryAfterSec).toBe(retryAfter);
 
     // Separate IP still succeeds.
     const otherIpRes = await fetch(`${server.url}/api/feedback`, {
@@ -533,5 +543,258 @@ describe('Feedback endpoint & standalone Gemini summarizer', () => {
     expect(prompt).not.toContain('errors=[');
     expect(prompt).toContain('network=[network:ws_reconnect(vis=hidden code=1006)]');
     expect(prompt).not.toContain('network=[network:ws_status(CONNECTING)');
+  });
+
+  it('enforces auth/anon/register rate limits, blocks XFF & username spoofing, allows case-insensitive allowlist bypass, and prunes expired buckets', async () => {
+    // Unit check: resolveClientIp blocks XFF spoofing from untrusted sockets and reads rightmost untrusted IP behind loopback.
+    const loopbackProxies = parseTrustedProxies('loopback');
+    expect(
+      resolveClientIp(
+        {
+          headers: { 'x-forwarded-for': '1.2.3.4, 198.51.100.77' },
+          socket: { remoteAddress: '::ffff:127.0.0.1' } as never,
+        },
+        loopbackProxies,
+      ),
+    ).toBe('198.51.100.77');
+    expect(
+      resolveClientIp(
+        {
+          headers: { 'x-forwarded-for': '1.2.3.4, garbage-ip, 127.0.0.1' },
+          socket: { remoteAddress: '::1' } as never,
+        },
+        loopbackProxies,
+      ),
+    ).toBe('1.2.3.4');
+    expect(
+      resolveClientIp(
+        {
+          headers: { 'x-forwarded-for': '203.0.113.55' },
+          socket: { remoteAddress: '198.51.100.200' } as never,
+        },
+        loopbackProxies,
+      ),
+    ).toBe('198.51.100.200');
+    expect(
+      resolveClientIp(
+        {
+          headers: { 'x-forwarded-for': '203.0.113.55' },
+          socket: { remoteAddress: '127.0.0.1' } as never,
+        },
+        parseTrustedProxies('none'),
+      ),
+    ).toBe('127.0.0.1');
+
+    // Unit check: HttpRateLimiter prunes expired buckets cleanly.
+    const limiter = new HttpRateLimiter();
+    expect(limiter.consume('k1', { maxRequests: 1, windowMs: 1000 }, 100).allowed).toBe(true);
+    expect(limiter.size()).toBe(1);
+    expect(limiter.prune(500)).toBe(0);
+    expect(limiter.size()).toBe(1);
+    expect(limiter.prune(1200)).toBe(1);
+    expect(limiter.size()).toBe(0);
+
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mineduel-rl-'));
+    tempDirs.push(dataDir);
+    let nowMs = Date.parse('2026-12-28T13:00:00.000Z');
+    server = await createGameServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      storage: new FileStorage(dataDir),
+      rateLimitBypassUsers: ['Lexanspe'],
+      trustProxy: 'loopback',
+      clockNowMs: () => nowMs,
+    });
+
+    // Register normal user and allowlisted owner (different casing to verify case-insensitive match).
+    const normalReg = await fetch(`${server.url}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: JSON.stringify({ username: 'NormalUser', password: 'password123' }),
+    });
+    expect(normalReg.status).toBe(201);
+    const normalAuth = (await normalReg.json()) as { token: string };
+
+    const ownerReg = await fetch(`${server.url}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.11' },
+      body: JSON.stringify({ username: 'lexanspe', password: 'password123' }),
+    });
+    expect(ownerReg.status).toBe(201);
+    const ownerAuth = (await ownerReg.json()) as { token: string };
+
+    // 1. Authenticated normal user allows 5 feedback submissions in 10 min; 6th returns 429 + Retry-After.
+    for (let i = 1; i <= 5; i++) {
+      const res = await fetch(`${server.url}/api/feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${normalAuth.token}`,
+          'x-forwarded-for': '198.51.100.10',
+        },
+        body: JSON.stringify({ message: `Auth feedback ${i}` }),
+      });
+      expect(res.status).toBe(201);
+      nowMs += 1000;
+    }
+    const sixthAuth = await fetch(`${server.url}/api/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${normalAuth.token}`,
+        'x-forwarded-for': '198.51.100.10',
+      },
+      body: JSON.stringify({ message: 'Auth feedback 6' }),
+    });
+    expect(sixthAuth.status).toBe(429);
+    expect(Number(sixthAuth.headers.get('retry-after'))).toBeGreaterThan(0);
+
+    // 2. Spoofed leftmost X-Forwarded-For does NOT reset the anonymous bucket behind Caddy/loopback.
+    for (let i = 1; i <= 3; i++) {
+      const res = await fetch(`${server.url}/api/feedback?username=Lexanspe`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': `10.0.0.${i}, 198.51.100.9`,
+          'x-username': 'Lexanspe',
+        },
+        body: JSON.stringify({ message: `Anon spoof attempt ${i}`, username: 'Lexanspe' }),
+      });
+      expect(res.status).toBe(201);
+    }
+    const spoofBlocked = await fetch(`${server.url}/api/feedback?username=Lexanspe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '10.0.0.99, 198.51.100.9',
+        'x-username': 'Lexanspe',
+      },
+      body: JSON.stringify({ message: 'Should be blocked despite spoofed username/XFF', username: 'Lexanspe' }),
+    });
+    expect(spoofBlocked.status).toBe(429);
+    expect(Number(spoofBlocked.headers.get('retry-after'))).toBeGreaterThan(0);
+
+    // Guest session claiming allowlisted display name does NOT bypass rate limit.
+    const guestRes = await fetch(`${server.url}/api/auth/guest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.20' },
+      body: JSON.stringify({ displayName: 'Lexanspe' }),
+    });
+    expect(guestRes.status).toBe(200);
+    const guestAuth = (await guestRes.json()) as { token: string };
+    for (let i = 1; i <= 5; i++) {
+      const res = await fetch(`${server.url}/api/feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${guestAuth.token}`,
+          'x-forwarded-for': '198.51.100.20',
+        },
+        body: JSON.stringify({ message: `Guest attempt ${i}` }),
+      });
+      expect(res.status).toBe(201);
+    }
+    const guestBlocked = await fetch(`${server.url}/api/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${guestAuth.token}`,
+        'x-forwarded-for': '198.51.100.20',
+      },
+      body: JSON.stringify({ message: 'Guest attempt 6' }),
+    });
+    expect(guestBlocked.status).toBe(429);
+
+    // 3. Authenticated allowlisted session cleanly bypasses /api/feedback limits.
+    for (let i = 1; i <= 10; i++) {
+      const res = await fetch(`${server.url}/api/feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerAuth.token}`,
+          'x-forwarded-for': '198.51.100.11',
+        },
+        body: JSON.stringify({ message: `Owner rapid test ${i}` }),
+      });
+      expect(res.status).toBe(201);
+    }
+
+    // 4. /api/auth/register enforces 5/hour per IP, bypasses for allowlisted owner, and resets after 1 hour.
+    for (let i = 1; i <= 5; i++) {
+      const res = await fetch(`${server.url}/api/auth/register`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': '198.51.100.30',
+        },
+        body: JSON.stringify({ username: `BotAcct_${i}`, password: 'password123' }),
+      });
+      expect(res.status).toBe(201);
+    }
+    const regBlocked = await fetch(`${server.url}/api/auth/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '198.51.100.30',
+      },
+      body: JSON.stringify({ username: 'BotAcct_6', password: 'password123' }),
+    });
+    expect(regBlocked.status).toBe(429);
+    expect(Number(regBlocked.headers.get('retry-after'))).toBeGreaterThan(0);
+
+    const regBypass = await fetch(`${server.url}/api/auth/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerAuth.token}`,
+        'x-forwarded-for': '198.51.100.30',
+      },
+      body: JSON.stringify({ username: 'OwnerTestAcct', password: 'password123' }),
+    });
+    expect(regBypass.status).toBe(201);
+
+    // Advancing clock past 1 hour frees the register IP bucket.
+    nowMs += 60 * 60_000 + 1000;
+    const regRecovered = await fetch(`${server.url}/api/auth/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '198.51.100.30',
+      },
+      body: JSON.stringify({ username: 'LaterUser', password: 'password123' }),
+    });
+    expect(regRecovered.status).toBe(201);
+
+    // 5. trustProxy: 'none' ignores X-Forwarded-For completely and shares socket IP bucket.
+    await server.close();
+    server = await createGameServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      storage: new FileStorage(dataDir),
+      trustProxy: 'none',
+      clockNowMs: () => nowMs,
+    });
+    for (let i = 1; i <= 3; i++) {
+      const res = await fetch(`${server.url}/api/feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': `203.0.113.${i}`,
+        },
+        body: JSON.stringify({ message: `No-proxy anon ${i}` }),
+      });
+      expect(res.status).toBe(201);
+    }
+    const noProxyBlocked = await fetch(`${server.url}/api/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '203.0.113.99',
+      },
+      body: JSON.stringify({ message: 'No-proxy anon 4' }),
+    });
+    expect(noProxyBlocked.status).toBe(429);
   });
 });
