@@ -2648,8 +2648,8 @@ export class BoardRenderer {
     }
 
     // Layer 2a: Unified superset cover (S_hidden \ S_open) shared identically by reveals & flags.
-    // Keeps every corner at full rOuter / rConcaveOuter from frame 0 through the final frame
-    // (eliminating sharp-square flashes and diagonal-disconnect corner pops).
+    // Batches 2a.i + 2a.ii + 2a.iii into ONE nonzero union fill per alpha bucket so overlapping
+    // pads/spandrels/webs never double-composite into hairline seams at cell boundaries.
     if (anyAnimatingOpen) {
       const w = data.width;
       const h = data.height;
@@ -2666,6 +2666,18 @@ export class BoardRenderer {
         return baseCells[cy * w + cx] === 'hidden';
       };
 
+      const coverBuckets = new Map<number, { alpha: number; draw: Array<() => void> }>();
+      const enqueueCover = (alpha: number, draw: () => void): void => {
+        if (alpha <= 0.01) return;
+        const key = Math.round(alpha * 256);
+        let bucket = coverBuckets.get(key);
+        if (!bucket) {
+          bucket = { alpha, draw: [] };
+          coverBuckets.set(key, bucket);
+        }
+        bucket.draw.push(draw);
+      };
+
       // 2a.i: Per-cell flush cover for animating reveals & flags (zero pad into other animating cells).
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
@@ -2678,23 +2690,29 @@ export class BoardRenderer {
           const cR = isClosedOrWall(x + 1, y);
           const cT = isClosedOrWall(x, y - 1);
           const cB = isClosedOrWall(x, y + 1);
-          this.drawCleanPerCornerCover(
-            ctx,
-            x * s,
-            y * s,
-            s,
-            rOuter,
-            palette.cleanHiddenBg,
-            coverAlpha,
-            !cT && !cL,
-            !cT && !cR,
-            !cB && !cR,
-            !cB && !cL,
-            isSettledHidden(x - 1, y) ? 0.5 : 0,
-            isSettledHidden(x + 1, y) ? 0.5 : 0,
-            isSettledHidden(x, y - 1) ? 0.5 : 0,
-            isSettledHidden(x, y + 1) ? 0.5 : 0,
-          );
+          const px = x * s;
+          const py = y * s;
+          const padL = isSettledHidden(x - 1, y) ? 0.5 : 0;
+          const padR = isSettledHidden(x + 1, y) ? 0.5 : 0;
+          const padT = isSettledHidden(x, y - 1) ? 0.5 : 0;
+          const padB = isSettledHidden(x, y + 1) ? 0.5 : 0;
+          enqueueCover(coverAlpha, () => {
+            this.traceCleanPerCornerCoverSubpath(
+              ctx,
+              px,
+              py,
+              s,
+              rOuter,
+              !cT && !cL,
+              !cT && !cR,
+              !cB && !cR,
+              !cB && !cL,
+              padL,
+              padR,
+              padT,
+              padB,
+            );
+          });
         }
       }
 
@@ -2704,8 +2722,7 @@ export class BoardRenderer {
       const spMaxX = Math.min(w - 1, visMaxX + 1);
       const spMinY = Math.max(0, visMinY - 1);
       const spMaxY = Math.min(h - 1, visMaxY + 1);
-      ctx.fillStyle = palette.cleanHiddenBg;
-      const drawConvexSpandrel = (
+      const queueConvexSpandrel = (
         pA: number,
         pB: number,
         kx: number,
@@ -2718,10 +2735,9 @@ export class BoardRenderer {
         if (pA <= 0.005 || pB <= 0.005) return;
         const minP = Math.min(pA, pB);
         if (minP >= 0.995) return;
-        ctx.save();
-        ctx.globalAlpha = 1 - minP;
-        this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, rOuter);
-        ctx.restore();
+        enqueueCover(1 - minP, () => {
+          this.traceConcaveCornerFilletSubpath(ctx, kx, ky, dxA, dyA, dxB, dyB, rOuter, 0);
+        });
       };
       for (let y = spMinY; y <= spMaxY; y++) {
         for (let x = spMinX; x <= spMaxX; x++) {
@@ -2732,10 +2748,10 @@ export class BoardRenderer {
           const pB = getOpen(x, y + 1);
           const px = x * s;
           const py = y * s;
-          drawConvexSpandrel(pL, pT, px, py, 1, 0, 0, 1);
-          drawConvexSpandrel(pR, pT, px + s, py, -1, 0, 0, 1);
-          drawConvexSpandrel(pR, pB, px + s, py + s, -1, 0, 0, -1);
-          drawConvexSpandrel(pL, pB, px, py + s, 1, 0, 0, -1);
+          queueConvexSpandrel(pL, pT, px, py, 1, 0, 0, 1);
+          queueConvexSpandrel(pR, pT, px + s, py, -1, 0, 0, 1);
+          queueConvexSpandrel(pR, pB, px + s, py + s, -1, 0, 0, -1);
+          queueConvexSpandrel(pL, pB, px, py + s, 1, 0, 0, -1);
         }
       }
 
@@ -2745,7 +2761,7 @@ export class BoardRenderer {
       const vMaxX = Math.min(w - 1, visMaxX + 1);
       const vMinY = Math.max(1, visMinY);
       const vMaxY = Math.min(h - 1, visMaxY + 1);
-      const drawConcaveWeb = (
+      const queueConcaveWeb = (
         pQ: number,
         pS1: number,
         pS2: number,
@@ -2760,10 +2776,9 @@ export class BoardRenderer {
         if (pQ < 0.995 || pS1 >= 0.995 || pS2 >= 0.995 || pOpp >= 0.995) return;
         const maxOther = Math.max(pS1, pS2, pOpp);
         if (maxOther <= 0.005) return;
-        ctx.save();
-        ctx.globalAlpha = 1 - maxOther;
-        this.drawConcaveCornerFillet(ctx, vx, vy, dxA, dyA, dxB, dyB, rConcaveOuter);
-        ctx.restore();
+        enqueueCover(1 - maxOther, () => {
+          this.traceConcaveCornerFilletSubpath(ctx, vx, vy, dxA, dyA, dxB, dyB, rConcaveOuter, 0.4);
+        });
       };
       for (let gy = vMinY; gy <= vMaxY; gy++) {
         for (let gx = vMinX; gx <= vMaxX; gx++) {
@@ -2773,10 +2788,22 @@ export class BoardRenderer {
           const pBR = openProg[gy * w + gx]!;
           const vx = gx * s;
           const vy = gy * s;
-          drawConcaveWeb(pTL, pTR, pBL, pBR, vx, vy, -1, 0, 0, -1);
-          drawConcaveWeb(pTR, pTL, pBR, pBL, vx, vy, 1, 0, 0, -1);
-          drawConcaveWeb(pBL, pTL, pBR, pTR, vx, vy, -1, 0, 0, 1);
-          drawConcaveWeb(pBR, pTR, pBL, pTL, vx, vy, 1, 0, 0, 1);
+          queueConcaveWeb(pTL, pTR, pBL, pBR, vx, vy, -1, 0, 0, -1);
+          queueConcaveWeb(pTR, pTL, pBR, pBL, vx, vy, 1, 0, 0, -1);
+          queueConcaveWeb(pBL, pTL, pBR, pTR, vx, vy, -1, 0, 0, 1);
+          queueConcaveWeb(pBR, pTR, pBL, pTL, vx, vy, 1, 0, 0, 1);
+        }
+      }
+
+      if (coverBuckets.size > 0) {
+        ctx.fillStyle = palette.cleanHiddenBg;
+        for (const bucket of coverBuckets.values()) {
+          ctx.save();
+          if (bucket.alpha < 0.999) ctx.globalAlpha = bucket.alpha;
+          ctx.beginPath();
+          for (const emit of bucket.draw) emit();
+          ctx.fill();
+          ctx.restore();
         }
       }
     }
@@ -2953,14 +2980,29 @@ export class BoardRenderer {
     ctx.closePath();
   }
 
-  private drawCleanPerCornerCover(
+  private traceRoundedRectSubpath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    radius: number,
+  ): void {
+    const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  private traceCleanPerCornerCoverSubpath(
     ctx: CanvasRenderingContext2D,
     px: number,
     py: number,
     s: number,
     rOuter: number,
-    fillStyle: string,
-    alpha: number,
     roundTL: boolean,
     roundTR: boolean,
     roundBR: boolean,
@@ -2970,7 +3012,6 @@ export class BoardRenderer {
     padT: number,
     padB: number,
   ): void {
-    if (alpha <= 0.01) return;
     const xL = px - padL;
     const xR = px + s + padR;
     const yT = py - padT;
@@ -2981,10 +3022,6 @@ export class BoardRenderer {
     const rBR = roundBR ? maxR : 0;
     const rBL = roundBL ? maxR : 0;
 
-    ctx.save();
-    if (alpha < 0.999) ctx.globalAlpha = alpha;
-    ctx.fillStyle = fillStyle;
-    ctx.beginPath();
     ctx.moveTo(xL + rTL, yT);
     if (rTR > 0.05) ctx.arcTo(xR, yT, xR, yB, rTR);
     else ctx.lineTo(xR, yT);
@@ -2995,8 +3032,53 @@ export class BoardRenderer {
     if (rTL > 0.05) ctx.arcTo(xL, yT, xR, yT, rTL);
     else ctx.lineTo(xL, yT);
     ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+  }
+
+  private traceConcaveCornerFilletSubpath(
+    ctx: CanvasRenderingContext2D,
+    kx: number,
+    ky: number,
+    dxA: number,
+    dyA: number,
+    dxB: number,
+    dyB: number,
+    r: number,
+    bleed = 0,
+  ): void {
+    if (r <= 0.05) return;
+    // Enforce clockwise (+1) winding so separate sub-paths union cleanly under nonzero fill rule.
+    let axDir = dxA;
+    let ayDir = dyA;
+    let bxDir = dxB;
+    let byDir = dyB;
+    if (axDir * byDir - ayDir * bxDir < 0) {
+      axDir = dxB;
+      ayDir = dyB;
+      bxDir = dxA;
+      byDir = dyA;
+    }
+    const ox = kx + (axDir + bxDir) * r;
+    const oy = ky + (ayDir + byDir) * r;
+    const ax = kx + axDir * r;
+    const ay = ky + ayDir * r;
+    const bx = kx + bxDir * r;
+    const by = ky + byDir * r;
+    const startAngle = Math.atan2(ay - oy, ax - ox);
+    const endAngle = Math.atan2(by - oy, bx - ox);
+    const ccw = (ax - ox) * (by - oy) - (ay - oy) * (bx - ox) < 0;
+    if (bleed > 0) {
+      ctx.moveTo(kx - (axDir + bxDir) * bleed, ky - (ayDir + byDir) * bleed);
+      ctx.lineTo(ax - bxDir * bleed, ay - byDir * bleed);
+      ctx.lineTo(ax, ay);
+      ctx.arc(ox, oy, r, startAngle, endAngle, ccw);
+      ctx.lineTo(bx - axDir * bleed, by - ayDir * bleed);
+      ctx.closePath();
+    } else {
+      ctx.moveTo(kx, ky);
+      ctx.lineTo(ax, ay);
+      ctx.arc(ox, oy, r, startAngle, endAngle, ccw);
+      ctx.closePath();
+    }
   }
 
   private drawConcaveCornerFillet(
@@ -3008,22 +3090,11 @@ export class BoardRenderer {
     dxB: number,
     dyB: number,
     r: number,
+    bleed = 0,
   ): void {
     if (r <= 0.05) return;
-    const ox = kx + (dxA + dxB) * r;
-    const oy = ky + (dyA + dyB) * r;
-    const ax = kx + dxA * r;
-    const ay = ky + dyA * r;
-    const bx = kx + dxB * r;
-    const by = ky + dyB * r;
-    const startAngle = Math.atan2(ay - oy, ax - ox);
-    const endAngle = Math.atan2(by - oy, bx - ox);
-    const ccw = (ax - ox) * (by - oy) - (ay - oy) * (bx - ox) < 0;
     ctx.beginPath();
-    ctx.moveTo(kx, ky);
-    ctx.lineTo(ax, ay);
-    ctx.arc(ox, oy, r, startAngle, endAngle, ccw);
-    ctx.closePath();
+    this.traceConcaveCornerFilletSubpath(ctx, kx, ky, dxA, dyA, dxB, dyB, r, bleed);
     ctx.fill();
   }
 
@@ -3289,7 +3360,7 @@ export class BoardRenderer {
             : allNormal
               ? palette.cleanFlaggedBg
               : midFlagHex;
-          this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, r);
+          this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, r, 0.35);
           ctx.restore();
         };
 
@@ -3371,19 +3442,13 @@ export class BoardRenderer {
     color: string,
   ): void {
     const cx = px + s * 0.44;
-    ctx.strokeStyle = color;
+    const lw = Math.max(1.3, s * 0.068);
+    const r = lw * 0.5;
     ctx.fillStyle = color;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(1.3, s * 0.068);
     ctx.beginPath();
-    ctx.moveTo(cx, py + s * 0.29);
-    ctx.lineTo(cx, py + s * 0.71);
-    ctx.moveTo(px + s * 0.34, py + s * 0.71);
-    ctx.lineTo(px + s * 0.60, py + s * 0.71);
-    ctx.stroke();
-
-    ctx.beginPath();
+    // All 3 sub-paths wind clockwise so one nonzero fill avoids pole/base/pennant overlap brightening.
+    this.traceRoundedRectSubpath(ctx, cx - r, py + s * 0.29 - r, lw, s * 0.42 + lw, r);
+    this.traceRoundedRectSubpath(ctx, px + s * 0.34 - r, py + s * 0.71 - r, s * 0.26 + lw, lw, r);
     ctx.moveTo(cx, py + s * 0.28);
     ctx.lineTo(px + s * 0.71, py + s * 0.40);
     ctx.lineTo(cx, py + s * 0.52);
@@ -3416,9 +3481,9 @@ export class BoardRenderer {
     ctx.beginPath();
     ctx.arc(cx, shackleCy, shackleR, Math.PI, 0, false);
     ctx.moveTo(cx - shackleR, shackleCy);
-    ctx.lineTo(cx - shackleR, bodyY + 0.5);
+    ctx.lineTo(cx - shackleR, bodyY);
     ctx.moveTo(cx + shackleR, shackleCy);
-    ctx.lineTo(cx + shackleR, bodyY + 0.5);
+    ctx.lineTo(cx + shackleR, bodyY);
     ctx.stroke();
 
     ctx.fillStyle = color;

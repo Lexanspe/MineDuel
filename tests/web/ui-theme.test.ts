@@ -2143,7 +2143,7 @@ describe('Clean UI & board theme', () => {
 
     // 5. Renderer draws single-pass with zero drawImage offscreen compositing, no diagonal inner-grey fill,
     // full rOuter/rConcaveOuter on frame 0 and final frame, and smooth diagonal disconnect webs.
-    const { canvas, ctx, pathFills, quadCurves } = createMockCanvas();
+    const { canvas, ctx, pathFills, pathStrokes, quadCurves } = createMockCanvas();
     const drawImageSpy = vi.fn();
     (ctx as unknown as { drawImage?: unknown }).drawImage = drawImageSpy;
     const renderer = new BoardRenderer(canvas, {
@@ -2164,18 +2164,21 @@ describe('Clean UI & board theme', () => {
     expect(quadCurves).toHaveLength(0);
     expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG)).toHaveLength(2);
 
-    // Diagonal disconnect: unflag (2, 2) -> mid-flight and final frame draw smooth superset cover webs (no sharp corner pop on (1, 1)).
+    // Diagonal disconnect: unflag (2, 2) -> per-cell cover (1) + convex spandrels (2) + concave web (1)
+    // merge into ONE single nonzero union fill (zero double-alpha hairline seams).
     const diagOne = diagBase.slice();
     diagOne[2 * 5 + 2] = 'hidden';
     renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: diagOne, values, nowMs: 1010 });
     pathFills.length = 0;
     renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: diagOne, values, nowMs: 1070 });
     const discCovers = pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined);
-    // Per-cell cover (1) + convex spandrels (2) + concave web on (1, 1) (1) = 4 smooth fading pieces.
-    expect(discCovers.length).toBeGreaterThanOrEqual(4);
-    expect(discCovers.every((c) => c.alpha > 0 && c.alpha < 1)).toBe(true);
+    expect(discCovers).toHaveLength(1);
+    expect(discCovers[0]!.closeCount).toBeGreaterThanOrEqual(4);
+    expect(discCovers[0]!.alpha).toBeGreaterThan(0);
+    expect(discCovers[0]!.alpha).toBeLessThan(1);
 
-    // Frame 0 of placing and final frame of removing an isolated flag keep full rConcaveOuter hole corners.
+    // Frame 0 of placing and final frame of removing an isolated flag keep full rConcaveOuter hole corners,
+    // and the Clean flag icon renders as ONE combined filled path (zero pole/pennant overlap brightening).
     const allHidden: PublicCellState[] = Array.from({ length: 25 }, () => 'hidden');
     const oneCenter = allHidden.slice();
     oneCenter[2 * 5 + 2] = 'flagged';
@@ -2183,13 +2186,19 @@ describe('Clean UI & board theme', () => {
     const rConcave = Math.max(2.6, Math.min(6.0, cellS * 0.19));
     const inCenterHole = (a: { x1: number; y1: number }) =>
       a.x1 >= 2 * cellS - 0.5 && a.x1 <= 3 * cellS + 0.5 && a.y1 >= 2 * cellS - 0.5 && a.y1 <= 3 * cellS + 0.5;
+    const cleanPalette = resolveBoardPalette('clean', DEFAULT_BOARD_COLORS);
     renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: allHidden, values, nowMs: 1500 });
     renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: oneCenter, values, nowMs: 1510 });
     pathFills.length = 0;
+    pathStrokes.length = 0;
     renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: oneCenter, values, nowMs: 1520 });
     const f0Hole = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!.arcTos.filter(inCenterHole);
     expect(f0Hole).toHaveLength(4);
     expect(f0Hole.every((a) => Math.abs(a.r - rConcave) < 0.01)).toBe(true);
+    const flagIconFills = pathFills.filter((f) => f.style === cleanPalette.cleanFlagIcon);
+    expect(flagIconFills).toHaveLength(1);
+    expect(flagIconFills[0]!.closeCount).toBe(3);
+    expect(pathStrokes.some((st) => st.style === cleanPalette.cleanFlagIcon)).toBe(false);
 
     renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: oneCenter, values, nowMs: 1900 });
     renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: allHidden, values, nowMs: 1910 });
