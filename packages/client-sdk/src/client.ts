@@ -151,6 +151,7 @@ export class GameClient {
   private nextSeq = 1;
   private pendingFlags = new Map<number, PendingOptimisticFlag>();
   private readonly recentlyEndedMatchIds = new Set<string>();
+  private lastWsCloseInfo: { code: number; reason: string; wasClean: boolean } | null = null;
 
   private state: ClientSnapshot = {
     connectionStatus: 'DISCONNECTED',
@@ -187,6 +188,10 @@ export class GameClient {
 
   getSnapshot(): ClientSnapshot {
     return this.state;
+  }
+
+  getLastWsCloseInfo(): { code: number; reason: string; wasClean: boolean } | null {
+    return this.lastWsCloseInfo;
   }
 
   subscribe(listener: (snap: ClientSnapshot) => void): () => void {
@@ -395,6 +400,7 @@ export class GameClient {
     this.disconnect();
     this.pendingFlags.clear();
     this.recentlyEndedMatchIds.clear();
+    this.lastWsCloseInfo = null;
     this.state = {
       ...this.state,
       token: null,
@@ -647,6 +653,7 @@ export class GameClient {
     const socket = this.socketFactory(this.wsBaseUrl, {
       onOpen: () => {
         if (gen !== this.socketGeneration) return;
+        this.lastWsCloseInfo = null;
         this.socket = socket;
         if (this.state.token) {
           this.socketIsAnonymous = false;
@@ -665,8 +672,13 @@ export class GameClient {
         if (gen !== this.socketGeneration) return;
         this.handleRawMessage(raw);
       },
-      onClose: () => {
+      onClose: (code, reason, wasClean) => {
         if (gen !== this.socketGeneration) return;
+        this.lastWsCloseInfo = {
+          code,
+          reason: reason || '',
+          wasClean: Boolean(wasClean),
+        };
         this.socket = null;
         this.socketIsAnonymous = false;
         this.stopPingLoop();
@@ -698,6 +710,7 @@ export class GameClient {
     this.stopPingLoop();
     const prev = this.socket;
     this.socket = null;
+    this.lastWsCloseInfo = null;
     prev?.close(1000, 'Client disconnect');
     this.state = { ...this.state, connectionStatus: 'DISCONNECTED', onlineCount: null };
     this.emit();

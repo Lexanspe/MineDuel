@@ -988,4 +988,42 @@ describe('Queue ETA display & online count roll animation', () => {
     const queued: ClientSnapshot = { ...idle, queueMode: 'no_guess', queueRanked: true };
     expect(lobby.getRenderKey(queued)).toBe(lobby.getRenderKey(idle));
   });
+
+  it('shows Best Time for the selected/last-selected mode in Lobby and updates when toggling modes', () => {
+    const fakeClient = {
+      getServerNowMs: () => 0,
+    } as unknown as GameClient;
+    const lobby = new LobbyViewController(fakeClient, () => {}, () => {}, () => {});
+    const snap: ClientSnapshot = {
+      ...makeSnapshot('u_host'),
+      user: {
+        userId: 'u_host',
+        username: 'HostPlayer',
+        isGuest: false,
+        noGuessElo: 1280,
+        classicElo: 1190,
+        noGuessBestTimeMs: 38450,
+        classicBestTimeMs: 51200,
+        createdAtMs: 0,
+      },
+    };
+
+    const ngHtml = lobby.render(snap);
+    expect(ngHtml).toContain('id="play-mode-best-readout">Best 38.45s</span>');
+    expect(ngHtml).toContain('1280 Elo');
+
+    const prevKey = lobby.getRenderKey(snap);
+    expect(
+      lobby.getRenderKey({
+        ...snap,
+        user: { ...snap.user!, noGuessBestTimeMs: 35000 },
+      }),
+    ).not.toBe(prevKey);
+
+    lobby.applySyncedSelections({ lastLobbyMode: 'classic' });
+    const classicHtml = lobby.render(snap);
+    expect(classicHtml).toContain('id="play-mode-best-readout">Best 51.20s</span>');
+    expect(classicHtml).toContain('1190 Elo');
+    expect(classicHtml).not.toContain('38.45s');
+  });
 });

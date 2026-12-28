@@ -176,4 +176,118 @@ describe('Feedback breadcrumb tracker', () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it('defaults FeedbackModal to anonymous and only sends auth header/opt-in when checked, resetting on reopen', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true, id: 'fb_2', timestamp: '2026-12-28T00:00:00.000Z' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const ctrl = new FeedbackModalController({
+        apiBaseUrl: 'https://mineduel.local',
+        getUiTheme: () => 'clean',
+        getMode: () => 'lobby',
+        isAnimationsEnabled: () => false,
+        getAuthInfo: () => ({ username: 'AliceDev', token: 'tok_secret' }),
+      });
+
+      const makeSlot = () => {
+        const listeners = new Map<string, Array<() => void>>();
+        const noteEl = { textContent: '' };
+        const textarea = {
+          value: 'Hello feedback',
+          disabled: false,
+          style: {},
+          scrollHeight: 90,
+          focus: () => {},
+          addEventListener: (k: string, fn: () => void) => {
+            const list = listeners.get(`ta:${k}`) ?? [];
+            list.push(fn);
+            listeners.set(`ta:${k}`, list);
+          },
+        };
+        const checkbox = {
+          checked: false,
+          disabled: false,
+          addEventListener: (k: string, fn: () => void) => {
+            const list = listeners.get(`cb:${k}`) ?? [];
+            list.push(fn);
+            listeners.set(`cb:${k}`, list);
+          },
+        };
+        const submitBtn = {
+          disabled: false,
+          textContent: 'Submit',
+          remove: () => {},
+          addEventListener: (k: string, fn: () => void) => {
+            const list = listeners.get(`sub:${k}`) ?? [];
+            list.push(fn);
+            listeners.set(`sub:${k}`, list);
+          },
+        };
+        const slot = {
+          innerHTML: '',
+          querySelector: (sel: string) => {
+            if (sel === '#feedback-message-input') return textarea;
+            if (sel === '#feedback-include-username') return checkbox;
+            if (sel === '#feedback-privacy-note') return noteEl;
+            if (sel === '#btn-feedback-submit') return submitBtn;
+            return null;
+          },
+        } as unknown as HTMLElement;
+        return { slot, listeners, checkbox, noteEl };
+      };
+
+      // 1. Default open is unchecked & anonymous.
+      const first = makeSlot();
+      ctrl.attach(first.slot);
+      ctrl.open();
+      expect(first.slot.innerHTML).toContain('id="feedback-include-username"');
+      expect(first.slot.innerHTML).not.toContain('checked');
+      for (const fn of first.listeners.get('ta:input') ?? []) fn();
+      for (const fn of first.listeners.get('sub:click') ?? []) fn();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const firstInit = fetchMock.mock.calls[0]![1] as RequestInit;
+      const firstHeaders = firstInit.headers as Record<string, string>;
+      const firstBody = JSON.parse(String(firstInit.body)) as Record<string, unknown>;
+      expect(firstHeaders.Authorization).toBeUndefined();
+      expect(firstBody.includeUsername).toBeUndefined();
+
+      // 2. Reopen and opt in to include username.
+      const second = makeSlot();
+      ctrl.attach(second.slot);
+      ctrl.open();
+      second.checkbox.checked = true;
+      for (const fn of second.listeners.get('cb:change') ?? []) fn();
+      expect(second.noteEl.textContent).toContain('username will be included');
+      for (const fn of second.listeners.get('ta:input') ?? []) fn();
+      for (const fn of second.listeners.get('sub:click') ?? []) fn();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const secondInit = fetchMock.mock.calls[1]![1] as RequestInit;
+      const secondHeaders = secondInit.headers as Record<string, string>;
+      const secondBody = JSON.parse(String(secondInit.body)) as Record<string, unknown>;
+      expect(secondHeaders.Authorization).toBe('Bearer tok_secret');
+      expect(secondBody.includeUsername).toBe(true);
+
+      // 3. Reopening resets checkbox back to unchecked (anonymous by default).
+      const third = makeSlot();
+      ctrl.attach(third.slot);
+      ctrl.open();
+      expect(third.slot.innerHTML).not.toMatch(/id="feedback-include-username"[^>]*checked/);
+      ctrl.destroy();
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

@@ -180,6 +180,8 @@ export interface FeedbackEntry {
   readonly mode: string;
   readonly viewport: string;
   readonly platform: string;
+  readonly userId?: string;
+  readonly username?: string;
   readonly breadcrumbs?: readonly FeedbackBreadcrumb[];
 }
 
@@ -209,6 +211,15 @@ export interface StorageRepository {
   deleteSoloRun(userId: string, runId: string): Promise<boolean>;
 }
 
+function resolveModeBestTimeMs(user: StoredUser, mode: GameMode): number | null {
+  const rankedBest = user.rankedStats?.[mode]?.bestClearTimeMs ?? null;
+  const unrankedBest = user.unrankedStats?.[mode]?.bestClearTimeMs ?? null;
+  if (rankedBest !== null && unrankedBest !== null) {
+    return Math.min(rankedBest, unrankedBest);
+  }
+  return rankedBest ?? unrankedBest;
+}
+
 export function toPublicUser(user: StoredUser): UserProfile {
   if (user.isGuest) {
     return {
@@ -231,6 +242,8 @@ export function toPublicUser(user: StoredUser): UserProfile {
     classicLosses: user.classicLosses,
     classicDraws: user.classicDraws,
     isProfilePublic: user.isProfilePublic !== false,
+    noGuessBestTimeMs: resolveModeBestTimeMs(user, 'no_guess'),
+    classicBestTimeMs: resolveModeBestTimeMs(user, 'classic'),
     createdAtMs: user.createdAtMs,
   };
 }

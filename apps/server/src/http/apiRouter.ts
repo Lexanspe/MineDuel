@@ -434,6 +434,14 @@ export function createApiHandler(deps: ApiDeps) {
           return;
         }
         const breadcrumbs = sanitizeFeedbackBreadcrumbs(body.breadcrumbs, nowMs);
+        const includeUsername = body.includeUsername === true;
+        let authUser: { userId: string; username: string } | null = null;
+        if (includeUsername) {
+          const resolved = await resolveBearerUser(req);
+          if (resolved.user) {
+            authUser = { userId: resolved.user.userId, username: resolved.user.username };
+          }
+        }
         const entry: FeedbackEntry = {
           id: `fb_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
           timestamp: new Date(nowMs).toISOString(),
@@ -442,6 +450,7 @@ export function createApiHandler(deps: ApiDeps) {
           mode: sanitizeFeedbackField(body.mode, 32),
           viewport: sanitizeFeedbackField(body.viewport, 64),
           platform: sanitizeFeedbackField(body.platform, 64),
+          ...(authUser ? { userId: authUser.userId, username: authUser.username } : {}),
           ...(breadcrumbs ? { breadcrumbs } : {}),
         };
         recordFeedbackHit(ip, nowMs);

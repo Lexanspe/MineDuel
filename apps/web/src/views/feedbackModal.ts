@@ -41,6 +41,7 @@ export interface FeedbackModalOptions {
   readonly isAnimationsEnabled: () => boolean;
   readonly isOffline?: () => boolean;
   readonly getBreadcrumbs?: () => readonly FeedbackBreadcrumb[];
+  readonly getAuthInfo?: () => { username: string; token: string } | null;
   readonly onOpen?: () => void;
   readonly onClose?: (fromHistory: boolean) => void;
 }
@@ -53,6 +54,7 @@ export class FeedbackModalController {
   private statusText = '';
   private statusTone: 'neutral' | 'error' | 'success' = 'neutral';
   private draft = '';
+  private includeUsername = false;
   private context: FeedbackContext | null = null;
   private breadcrumbs: FeedbackBreadcrumb[] = [];
   private exitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -98,6 +100,7 @@ export class FeedbackModalController {
     this.submitted = false;
     this.statusText = '';
     this.statusTone = 'neutral';
+    this.includeUsername = false;
     this.context = collectFeedbackContext(this.opts.getUiTheme(), this.opts.getMode());
     this.breadcrumbs = this.opts.getBreadcrumbs ? [...this.opts.getBreadcrumbs()] : [];
     this.bindKeydown();
@@ -154,6 +157,11 @@ export class FeedbackModalController {
 
   render(): string {
     const ctx = this.context ?? collectFeedbackContext(this.opts.getUiTheme(), this.opts.getMode());
+    const authInfo = this.opts.getAuthInfo?.() ?? null;
+    const includeIdentity = Boolean(this.includeUsername && authInfo);
+    const privacyCopy = includeIdentity
+      ? 'Report a bug or suggest an improvement. Your username will be included with this report.'
+      : 'Report a bug or suggest an improvement. Sent anonymously with minimal display context.';
     const statusCls =
       this.statusTone === 'error'
         ? ' is-error'
@@ -168,7 +176,7 @@ export class FeedbackModalController {
             <button type="button" class="btn btn-sm" id="btn-feedback-close" aria-label="Close feedback dialog">✕</button>
           </div>
           <div class="stack" style="gap:10px">
-            <p class="muted" style="margin:0;font-size:12.5px">Report a bug or suggest an improvement. Sent anonymously with minimal display context.</p>
+            <p class="muted" id="feedback-privacy-note" style="margin:0;font-size:12.5px">${privacyCopy}</p>
             <textarea
               class="input feedback-textarea"
               id="feedback-message-input"
@@ -182,6 +190,19 @@ export class FeedbackModalController {
               <span id="feedback-context-summary">${escapeHtml(`${ctx.mode} · ${ctx.theme} · ${ctx.viewport} · ${ctx.platform}`)}</span>
               <span id="feedback-char-count">${this.draft.length} / ${MAX_FEEDBACK_LENGTH}</span>
             </div>
+            ${
+              authInfo
+                ? `<label class="feedback-identity-opt" for="feedback-include-username">
+                    <input
+                      type="checkbox"
+                      id="feedback-include-username"
+                      ${this.includeUsername ? 'checked' : ''}
+                      ${this.submitting || this.submitted ? 'disabled' : ''}
+                    />
+                    <span>Include my username (<strong class="mono">${escapeHtml(authInfo.username)}</strong>)</span>
+                  </label>`
+                : ''
+            }
             <div class="feedback-status${statusCls}" id="feedback-status" role="status" aria-live="polite">${escapeHtml(this.statusText)}</div>
             <div class="row" style="justify-content:flex-end;gap:8px">
               <button type="button" class="btn btn-sm" id="btn-feedback-cancel">${this.submitted ? 'Close' : 'Cancel'}</button>
@@ -218,6 +239,8 @@ export class FeedbackModalController {
     if (cancelBtn) cancelBtn.textContent = this.submitted ? 'Close' : 'Cancel';
     const textarea = root.querySelector('#feedback-message-input') as HTMLTextAreaElement | null;
     if (textarea) textarea.disabled = this.submitting || this.submitted;
+    const identityCheckbox = root.querySelector('#feedback-include-username') as HTMLInputElement | null;
+    if (identityCheckbox) identityCheckbox.disabled = this.submitting || this.submitted;
   }
 
   private async submit(root: HTMLElement): Promise<void> {
@@ -249,16 +272,24 @@ export class FeedbackModalController {
     this.statusTone = 'neutral';
     this.patchStatus(root);
 
+    const authInfo = this.opts.getAuthInfo?.() ?? null;
+    const attachIdentity = Boolean(this.includeUsername && authInfo?.token);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (attachIdentity && authInfo) {
+      headers.Authorization = `Bearer ${authInfo.token}`;
+    }
+
     try {
       const res = await fetch(`${this.opts.apiBaseUrl}/api/feedback`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           message,
           theme: ctx.theme,
           mode: ctx.mode,
           viewport: ctx.viewport,
           platform: ctx.platform,
+          ...(attachIdentity ? { includeUsername: true } : {}),
           ...(this.breadcrumbs.length > 0 ? { breadcrumbs: this.breadcrumbs } : {}),
         }),
       });
@@ -341,6 +372,18 @@ export class FeedbackModalController {
           this.statusText = '';
           this.statusTone = 'neutral';
           this.patchStatus(root);
+        }
+      });
+    }
+    const identityCheckbox = root.querySelector('#feedback-include-username') as HTMLInputElement | null;
+    if (identityCheckbox) {
+      identityCheckbox.addEventListener('change', () => {
+        this.includeUsername = identityCheckbox.checked;
+        const noteEl = root.querySelector('#feedback-privacy-note');
+        if (noteEl) {
+          noteEl.textContent = this.includeUsername
+            ? 'Report a bug or suggest an improvement. Your username will be included with this report.'
+            : 'Report a bug or suggest an improvement. Sent anonymously with minimal display context.';
         }
       });
     }

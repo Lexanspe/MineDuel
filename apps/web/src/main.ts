@@ -21,6 +21,7 @@ import {
   loadPendingSettingsSync,
   loadSiteColorPreset,
   loadSoloOpeningCurve,
+  loadSoloSelectionPrefs,
   loadSoloWinCurve,
   loadSoundPreset,
   loadSoundVolume,
@@ -83,7 +84,7 @@ import { ProfileViewController } from './views/profileView';
 import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
-import { SoloRunStore } from './solo/soloStorage';
+import { filterPersonalLeaderboard, SoloRunStore } from './solo/soloStorage';
 import {
   evaluateAppUpdate,
   fetchLatestAppVersion,
@@ -1779,6 +1780,11 @@ const feedbackModal = new FeedbackModalController({
   isAnimationsEnabled: () => enableAnimations,
   isOffline: () => networkStatus.isOffline(),
   getBreadcrumbs: () => breadcrumbs.getAll(),
+  getAuthInfo: () => {
+    const snap = client.getSnapshot();
+    if (!snap.user || !snap.token) return null;
+    return { username: snap.user.username, token: snap.token };
+  },
   onOpen: () => {
     breadcrumbs.record('modal', 'open', 'feedback');
     router.pushOverlay('feedback');
@@ -2067,13 +2073,22 @@ const settingsView = new SettingsViewController({
 });
 const getSoloBestSummary = (): string | null => {
   const scope = client.getSnapshot().user?.userId ?? 'guest_local';
-  const wins = soloStore.listRuns(scope).filter((r) => r.won);
-  if (wins.length === 0) return null;
-  const intNg = wins
-    .filter((r) => r.preset === 'intermediate' && r.mode === 'no_guess')
-    .sort((a, b) => a.finalTimeMs - b.finalTimeMs);
-  const best = intNg[0] ?? [...wins].sort((a, b) => a.finalTimeMs - b.finalTimeMs)[0]!;
-  return `Best ${formatTimeMs(best.finalTimeMs, 2)}`;
+  const prefs = loadSoloSelectionPrefs();
+  const customConfig =
+    prefs.preset === 'custom'
+      ? {
+          width: prefs.customWidth,
+          height: prefs.customHeight,
+          mines: prefs.customMines,
+        }
+      : undefined;
+  const best = filterPersonalLeaderboard(
+    soloStore.listRuns(scope),
+    prefs.preset,
+    prefs.mode,
+    customConfig,
+  )[0];
+  return best ? `Best ${formatTimeMs(best.finalTimeMs, 2)}` : null;
 };
 
 const lobbyView = new LobbyViewController(
@@ -2446,8 +2461,14 @@ client.subscribe((snap) => {
   const nextMatchId = snap.match?.matchId ?? null;
   const nextRoomCode = snap.room?.roomCode ?? null;
   if (prev !== null) {
-    if (prev.connectionStatus !== snap.connectionStatus) {
-      breadcrumbs.record('network', 'ws_status', snap.connectionStatus);
+    if (prev.connectionStatus !== snap.connectionStatus && snap.connectionStatus === 'RECONNECTING') {
+      const vis = typeof document !== 'undefined' ? document.visibilityState : 'unknown';
+      const closeInfo = client.getLastWsCloseInfo();
+      const parts = [`vis=${vis}`];
+      if (closeInfo && Number.isFinite(closeInfo.code) && closeInfo.code > 0) {
+        parts.push(`code=${closeInfo.code}`);
+      }
+      breadcrumbs.record('network', 'ws_reconnect', parts.join(' '));
     }
     if (snap.lastError && snap.lastError.atMs !== lastBreadcrumbErrorAtMs) {
       lastBreadcrumbErrorAtMs = snap.lastError.atMs;

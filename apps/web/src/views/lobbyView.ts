@@ -15,7 +15,7 @@ import {
 } from '../settings/preferences';
 import { formatSavedRunClock, type SavedActiveSoloRun } from '../solo/soloEngine';
 import { triggerAnimClass } from './animUtils';
-import { escapeHtml, formatQueueClock, formatQueueEta, modeLabel } from './format';
+import { escapeHtml, formatQueueClock, formatQueueEta, formatTimeMs, modeLabel } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
 import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
 
@@ -156,6 +156,8 @@ export class LobbyViewController {
       snap.user?.isGuest ? '1' : '0',
       snap.user?.noGuessElo ?? '',
       snap.user?.classicElo ?? '',
+      snap.user?.noGuessBestTimeMs ?? '',
+      snap.user?.classicBestTimeMs ?? '',
       snap.connectionStatus,
       this.isOffline?.() ? '1' : '0',
       this.isReconnecting?.() ? '1' : '0',
@@ -342,6 +344,14 @@ export class LobbyViewController {
         : showRegisteredElo
           ? snap.user?.classicElo
           : undefined;
+    const modeBestTimeMs =
+      showRegisteredElo && this.selectedMode === 'no_guess'
+        ? snap.user?.noGuessBestTimeMs
+        : showRegisteredElo
+          ? snap.user?.classicBestTimeMs
+          : null;
+    const hasBestTime = typeof modeBestTimeMs === 'number' && modeBestTimeMs > 0;
+    const hasElo = typeof modeElo === 'number';
     const ruleSummary =
       this.selectedMode === 'no_guess'
         ? 'No guessing — any mistake ends the round.'
@@ -400,7 +410,19 @@ export class LobbyViewController {
 
           <div class="play-mode-summary">
             <span class="play-rule-text">${ruleSummary}</span>
-            ${typeof modeElo === 'number' ? `<span class="play-elo-readout mono">${modeElo} Elo</span>` : ''}
+            ${
+              hasBestTime || hasElo
+                ? `<span class="play-mode-metrics mono">${
+                    hasBestTime
+                      ? `<span class="play-best-readout" id="play-mode-best-readout">Best ${formatTimeMs(modeBestTimeMs, 2)}</span>`
+                      : ''
+                  }${
+                    hasBestTime && hasElo
+                      ? `<span class="play-metric-sep" aria-hidden="true">·</span>`
+                      : ''
+                  }${hasElo ? `<span class="play-elo-readout">${modeElo} Elo</span>` : ''}</span>`
+                : ''
+            }
           </div>
 
           ${

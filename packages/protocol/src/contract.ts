@@ -186,6 +186,8 @@ export interface UserProfile {
   readonly classicDraws?: number;
   /** Registered users only; defaults to true (public). Omitted for guests. */
   readonly isProfilePublic?: boolean;
+  readonly noGuessBestTimeMs?: number | null;
+  readonly classicBestTimeMs?: number | null;
   readonly createdAtMs: number;
 }
 
