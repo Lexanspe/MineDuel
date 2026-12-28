@@ -827,7 +827,8 @@ describe('Queue ETA display & online count roll animation', () => {
       onlineCount: 4,
     };
     const noEtaHtml = lobby.render(queuedNoEta);
-    expect(noEtaHtml).toMatch(/id="queue-eta"[^>]*hidden/);
+    expect(noEtaHtml).not.toContain('queue-dock-shell');
+    expect(noEtaHtml).not.toContain('id="btn-leave-queue"');
     expect(noEtaHtml).not.toContain('Estimating');
     expect(noEtaHtml).not.toContain('queue-online-indicator');
     expect(noEtaHtml).not.toContain('queue-online-count');
@@ -839,32 +840,25 @@ describe('Queue ETA display & online count roll animation', () => {
       onlineCount: 8,
     };
     const withEtaHtml = lobby.render(queuedWithEta);
-    expect(withEtaHtml).toContain('id="queue-eta">Est. wait ~25s</span>');
-    expect(withEtaHtml).not.toMatch(/id="queue-eta"[^>]*hidden/);
+    expect(withEtaHtml).not.toContain('queue-dock-shell');
     expect(lobby.getRenderKey(queuedWithEta)).toBe(lobby.getRenderKey(queuedNoEta));
 
-    const etaEl = { hidden: true, textContent: '' };
     const playIndicator = Object.assign(makeFakeElement(), { hidden: true });
     const playCountEl = Object.assign(makeFakeElement(), { textContent: '' });
     const fakeRoot = {
       querySelector: (sel: string) =>
-        sel === '#queue-eta'
-          ? etaEl
-          : sel === '#play-online-indicator'
-            ? playIndicator
-            : sel === '#play-online-count'
-              ? playCountEl
-              : null,
+        sel === '#play-online-indicator'
+          ? playIndicator
+          : sel === '#play-online-count'
+            ? playCountEl
+            : null,
     } as unknown as HTMLElement;
 
     lobby.patchQueueDock(fakeRoot, queuedNoEta);
-    expect(etaEl.hidden).toBe(true);
     expect(playCountEl.textContent).toBe('4');
     expect(playIndicator.classList.contains('is-queued-pulse')).toBe(true);
 
     lobby.patchQueueDock(fakeRoot, { ...queuedWithEta, onlineCount: 6 });
-    expect(etaEl.hidden).toBe(false);
-    expect(etaEl.textContent).toBe('Est. wait ~25s');
     expect(playCountEl.textContent).toBe('6');
     expect(playCountEl.classList.contains('queue-count-up')).toBe(true);
 

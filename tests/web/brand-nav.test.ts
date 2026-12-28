@@ -466,14 +466,11 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(mobileEl.textContent).toBe('01:04');
     authBar.destroy();
 
-    // Verify mobile-only hiding of .queue-dock-shell and desktop sidebar hover expansion in CSS
+    // Verify top queue-dock banner is removed globally (queue UI lives in desktop sidebar + mobile sticky Play button)
     const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
     expect(css).toContain('.desktop-sidebar:hover');
     expect(css).toContain('width: var(--sidebar-expanded-w);');
-    const mobileIdx = css.indexOf('/* Mobile shell (<= 768px) */');
-    expect(mobileIdx).toBeGreaterThan(-1);
-    const mobileSlice = css.slice(mobileIdx);
-    expect(mobileSlice).toMatch(/\.queue-dock-shell\s*\{\s*display:\s*none\s*!important;\s*\}/);
+    expect(css).not.toContain('.queue-dock-shell');
     expect(css).toContain('.desktop-sidebar.is-hover-expanded');
     expect(css).toContain('.sidebar-queue-sep');
     expect(css).toContain('transform: translate3d(3ch, 0, 0);');

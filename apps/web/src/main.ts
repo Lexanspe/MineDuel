@@ -1106,7 +1106,10 @@ const render = (): void => {
     const lobbyKey = lobbyView.getRenderKey(snap);
     const lobbyStructKey = lobbyView.getStructureKey(snap);
     const lobbyTabChanged = !viewChanged && activeTab !== lastRenderedLobbyTab;
-    if (!viewChanged && !lobbyTabChanged && mainSlot.querySelector('#queue-dock-shell')) {
+    const isLobbyMounted = Boolean(
+      mainSlot.querySelector('#home-tab-root, #play-tab-root, #leaderboard-tab-root, #history-tab-root'),
+    );
+    if (!viewChanged && !lobbyTabChanged && isLobbyMounted) {
       if (lobbyKey === lastLobbyKey) {
         lobbyView.patchQueueDock(mainSlot, snap);
         lobbyView.patchOnlineCount(mainSlot, snap);
@@ -1123,7 +1126,6 @@ const render = (): void => {
     lastRenderedLobbyTab = activeTab;
     mainSlot.innerHTML = lobbyView.render(snap);
     lobbyView.bind(mainSlot);
-    lobbyView.syncQueueTicker(snap, mainSlot);
     if ((viewChanged || lobbyTabChanged) && !matchWipe.isActive()) triggerMainEnter();
     return;
   }

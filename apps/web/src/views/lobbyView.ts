@@ -17,7 +17,7 @@ import {
 } from '../settings/preferences';
 import { formatSavedRunClock, type SavedActiveSoloRun } from '../solo/soloEngine';
 import { triggerAnimClass } from './animUtils';
-import { escapeHtml, formatQueueClock, formatQueueEta, formatTimeMs, modeLabel } from './format';
+import { escapeHtml, formatTimeMs } from './format';
 import { isImeComposingKeyEvent } from './inputGuard';
 import { renderMatchHistoryList, type UnifiedMatchRow } from './matchHistoryList';
 
@@ -38,7 +38,6 @@ export class LobbyViewController {
   private dailyOverview: DailyOverviewResponse | null = null;
   private loadedForUserId: string | null | undefined = undefined;
   private refreshVersion = 0;
-  private queueTimer: ReturnType<typeof setInterval> | null = null;
   private settleLeaderboard = false;
   private lastOnlineCount: number | null = null;
 
@@ -363,31 +362,6 @@ export class LobbyViewController {
   }
 
   patchQueueDock(root: HTMLElement, snap: ClientSnapshot): void {
-    const shell = root.querySelector('#queue-dock-shell');
-    if (shell) {
-      shell.classList.toggle('is-open', snap.queueMode !== null);
-    }
-    const modeEl = root.querySelector('#queue-dock-mode');
-    if (modeEl && snap.queueMode) {
-      const tier = snap.queueRanked === false ? 'Unranked' : 'Ranked';
-      modeEl.textContent = `${tier} ${modeLabel(snap.queueMode)}`;
-    }
-    const elapsedEl = root.querySelector('#queue-elapsed');
-    if (elapsedEl) {
-      const elapsed =
-        snap.queueMode && snap.queueJoinedAtMs
-          ? Math.max(0, this.client.getServerNowMs() - snap.queueJoinedAtMs)
-          : 0;
-      elapsedEl.textContent = formatQueueClock(elapsed);
-    }
-
-    const etaEl = root.querySelector('#queue-eta') as HTMLElement | null;
-    if (etaEl) {
-      const etaText = snap.queueMode ? formatQueueEta(snap.queueEstimatedWaitMs) : '';
-      etaEl.hidden = !etaText;
-      etaEl.textContent = etaText;
-    }
-
     this.patchOnlineCount(root, snap);
 
     const ctaBtn = root.querySelector('#btn-play-find-match') as HTMLButtonElement | null;
@@ -397,8 +371,6 @@ export class LobbyViewController {
       ctaBtn.className = state.cls;
       ctaBtn.disabled = state.disabled;
     }
-
-    this.syncQueueTicker(snap, root);
   }
 
   patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
@@ -440,56 +412,8 @@ export class LobbyViewController {
     }
   }
 
-  syncQueueTicker(snap: ClientSnapshot, root: HTMLElement): void {
-    if (snap.queueMode && !this.queueTimer) {
-      this.queueTimer = setInterval(() => {
-        const el = root.querySelector('#queue-elapsed');
-        const cur = this.client.getSnapshot();
-        if (el && cur.queueJoinedAtMs) {
-          el.textContent = formatQueueClock(Math.max(0, this.client.getServerNowMs() - cur.queueJoinedAtMs));
-        }
-      }, 250);
-    } else if (!snap.queueMode && this.queueTimer) {
-      clearInterval(this.queueTimer);
-      this.queueTimer = null;
-    }
-  }
-
   destroy(): void {
-    if (this.queueTimer) {
-      clearInterval(this.queueTimer);
-      this.queueTimer = null;
-    }
-  }
-
-  private renderQueueDock(snap: ClientSnapshot): string {
-    const queueElapsed =
-      snap.queueMode && snap.queueJoinedAtMs
-        ? formatQueueClock(Math.max(0, this.client.getServerNowMs() - snap.queueJoinedAtMs))
-        : '00:00';
-    const dockModeLabel = snap.queueMode
-      ? `${snap.queueRanked === false ? 'Unranked' : 'Ranked'} ${modeLabel(snap.queueMode)}`
-      : 'Matchmaking';
-    const etaText = snap.queueMode ? formatQueueEta(snap.queueEstimatedWaitMs) : '';
-
-    return `
-      <div class="queue-dock-shell ${snap.queueMode ? 'is-open' : ''}" id="queue-dock-shell" aria-live="polite">
-        <div class="queue-dock-inner">
-          <div class="queue-dock">
-            <div class="queue-dock-meta">
-              <span class="queue-dock-dot" aria-hidden="true"></span>
-              <strong id="queue-dock-mode">${dockModeLabel}</strong>
-              <span class="muted mono queue-dock-elapsed" id="queue-elapsed">${queueElapsed}</span>
-              <span class="muted mono queue-dock-eta" id="queue-eta"${etaText ? '' : ' hidden'}>${escapeHtml(etaText)}</span>
-            </div>
-            <button type="button" class="btn btn-sm" id="btn-leave-queue">Cancel</button>
-            <div class="queue-scan-track" aria-hidden="true">
-              <div class="queue-scan-bar"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    // Queue timer lives in AuthBarController (desktop sidebar + mobile sticky Play button).
   }
 
   private renderHome(snap: ClientSnapshot): string {
@@ -722,7 +646,7 @@ export class LobbyViewController {
       : '';
 
     return `
-      <div class="play-home stack">
+      <div class="play-home stack" id="play-tab-root">
         ${welcomeBanner}
 
         <section class="play-card play-card-primary${offline ? ' is-offline-card' : ''}" aria-labelledby="play-quickmatch-title">
@@ -966,17 +890,16 @@ export class LobbyViewController {
   }
 
   render(snap: ClientSnapshot): string {
-    const queueDock = this.renderQueueDock(snap);
     if (this.activeTab === 'home') {
-      return `${queueDock}${this.renderHome(snap)}`;
+      return this.renderHome(snap);
     }
     if (this.activeTab === 'leaderboard') {
-      return `${queueDock}${this.renderLeaderboard()}`;
+      return this.renderLeaderboard();
     }
     if (this.activeTab === 'history') {
-      return `${queueDock}${this.renderHistory(snap)}`;
+      return this.renderHistory(snap);
     }
-    return `${queueDock}${this.renderPlay(snap)}`;
+    return this.renderPlay(snap);
   }
 
   bind(root: HTMLElement): void {
@@ -1033,9 +956,6 @@ export class LobbyViewController {
       } else {
         this.client.joinQueue(this.selectedMode, effectiveRanked);
       }
-    });
-    root.querySelector('#btn-leave-queue')?.addEventListener('click', () => {
-      this.client.leaveQueue();
     });
 
     root.querySelector('#join-room-code')?.addEventListener('input', (ev) => {
