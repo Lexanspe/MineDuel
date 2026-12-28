@@ -290,14 +290,22 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     expect(ctrl.getCellAnim(0, 1140)?.waiting).toBeUndefined();
     expect(ctrl.getCellAnim(0, 1180)).toBeNull();
 
-    // Flag place lasts 155ms; flag remove lasts 140ms.
+    // Flag place lasts 200ms; flag remove lasts 190ms.
     ctrl.syncBoard('c1', ['revealed', 'flagged', 'hidden', 'hidden'], 1200, 4);
-    expect(ctrl.getCellAnim(1, 1340)?.type).toBe('flag_place');
-    expect(ctrl.getCellAnim(1, 1356)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1390)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(1, 1401)).toBeNull();
 
     ctrl.syncBoard('c1', ['revealed', 'hidden', 'hidden', 'hidden'], 1400, 4);
-    expect(ctrl.getCellAnim(1, 1520)?.type).toBe('flag_remove');
-    expect(ctrl.getCellAnim(1, 1541)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1580)?.type).toBe('flag_remove');
+    expect(ctrl.getCellAnim(1, 1591)).toBeNull();
+
+    // Converting mine_hit (or hidden) -> locked_flag triggers flag_place smoothly.
+    ctrl.syncBoard('c_lock', ['mine_hit', 'hidden', 'hidden', 'hidden'], 1600, 4);
+    ctrl.syncBoard('c_lock', ['locked_flag', 'locked_flag', 'hidden', 'hidden'], 1610, 4);
+    expect(ctrl.getCellAnim(0, 1800)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(0, 1811)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1800)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(1, 1811)).toBeNull();
 
     // Multi-cell flood-fill wave (>= 4 cells) radiates softly outward with easeInOutQuad, capped <= 400ms.
     const rowHidden = new Array<PublicCellState>(10).fill('hidden');

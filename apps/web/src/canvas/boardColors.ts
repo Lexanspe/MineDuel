@@ -50,6 +50,10 @@ export interface ResolvedBoardPalette {
   readonly classicRevealedBg: string;
   readonly classicRevealedStroke: string;
   readonly classicFlagPole: string;
+  readonly classicLockedFlagBg: string;
+  readonly classicLockedFlagPole: string;
+  readonly classicLockedFlagCloth: string;
+  readonly classicLockedPadlockColor: string;
   readonly unrevealedMineColor: string;
   readonly cleanBoardBg: string;
   readonly cleanHiddenBg: string;
@@ -59,6 +63,9 @@ export interface ResolvedBoardPalette {
   readonly cleanFlaggedBg: string;
   readonly cleanFlagPole: string;
   readonly cleanFlagIcon: string;
+  readonly cleanLockedFlagBg: string;
+  readonly cleanLockedFlagIcon: string;
+  readonly cleanLockedPadlockColor: string;
   readonly cleanIslandFrame: string;
   readonly cleanEdgeTick: string;
   readonly cleanRevealedDivider: string;
@@ -163,6 +170,10 @@ export function resolveBoardPalette(
     ? mixHex(rev, isLightRevealed ? '#000000' : '#ffffff', isLightRevealed ? 0.14 : 0.09)
     : '#2f2d2a';
   const classicFlagPole = isLightUnrevealed ? '#1c1b19' : '#f0f0ed';
+  const classicLockedFlagBg = mixHex(classicHiddenBg, '#000000', isLightUnrevealed ? 0.14 : 0.24);
+  const classicLockedFlagPole = mixHex(classicFlagPole, classicLockedFlagBg, 0.18);
+  const classicLockedFlagCloth = '#a33735';
+  const classicLockedPadlockColor = classicFlagPole;
   const unrevealedMineColor = isLightUnrevealed ? '#1e293b' : '#cbd5e1';
 
   const cleanBoardBg = '#262522';
@@ -177,6 +188,13 @@ export function resolveBoardPalette(
     : '#494640';
   const cleanFlagPole = isLightColor(cleanFlaggedBg) ? '#1c1b19' : '#f0f0ed';
   const cleanFlagIcon = cleanFlagPole;
+  const cleanLockedFlagBg = mixHex(
+    cleanFlaggedBg,
+    '#000000',
+    isLightColor(cleanFlaggedBg) ? 0.16 : 0.28,
+  );
+  const cleanLockedFlagIcon = mixHex(cleanFlagIcon, cleanLockedFlagBg, 0.2);
+  const cleanLockedPadlockColor = cleanFlagIcon;
   const cleanIslandFrame =
     unrev || rev
       ? getRelativeLuminance(unrevealed) < 0.015 && getRelativeLuminance(revealed) < 0.015
@@ -204,6 +222,10 @@ export function resolveBoardPalette(
     classicRevealedBg,
     classicRevealedStroke,
     classicFlagPole,
+    classicLockedFlagBg,
+    classicLockedFlagPole,
+    classicLockedFlagCloth,
+    classicLockedPadlockColor,
     unrevealedMineColor,
     cleanBoardBg,
     cleanHiddenBg,
@@ -213,6 +235,9 @@ export function resolveBoardPalette(
     cleanFlaggedBg,
     cleanFlagPole,
     cleanFlagIcon,
+    cleanLockedFlagBg,
+    cleanLockedFlagIcon,
+    cleanLockedPadlockColor,
     cleanIslandFrame,
     cleanEdgeTick,
     cleanRevealedDivider,

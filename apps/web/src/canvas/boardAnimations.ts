@@ -55,8 +55,8 @@ const REVEAL_DURATION_MS = 100;
 const FLAG_PLACE_DURATION_MS = 110;
 const FLAG_REMOVE_DURATION_MS = 90;
 const CLEAN_REVEAL_DURATION_MS = 170;
-const CLEAN_FLAG_PLACE_DURATION_MS = 155;
-const CLEAN_FLAG_REMOVE_DURATION_MS = 140;
+const CLEAN_FLAG_PLACE_DURATION_MS = 200;
+const CLEAN_FLAG_REMOVE_DURATION_MS = 190;
 export const FLOOD_FILL_MIN_CELLS = 4;
 const FLOOD_FILL_REVEAL_DURATION_MS = 220;
 const FLOOD_FILL_DIST_MS = 22;
@@ -669,6 +669,12 @@ export class BoardAnimationController {
           });
         } else if (next === 'flagged' && prev === 'hidden') {
           newlyFlagged.push(i);
+          this.cellAnims.set(i, {
+            type: 'flag_place',
+            startedAtMs: nowMs,
+            durationMs: flagPlaceDuration,
+          });
+        } else if (next === 'locked_flag' && (prev === 'mine_hit' || prev === 'hidden')) {
           this.cellAnims.set(i, {
             type: 'flag_place',
             startedAtMs: nowMs,
