@@ -353,6 +353,11 @@ export interface ParametricFlagCellParams {
   readonly pBR: number;
   readonly padSameR: boolean;
   readonly padSameB: boolean;
+  readonly snapAttached?: boolean;
+  readonly tuckL?: number;
+  readonly tuckR?: number;
+  readonly tuckT?: number;
+  readonly tuckB?: number;
 }
 
 export const MERGE_CLOSE_PRESENCE = 0.85;
@@ -377,6 +382,11 @@ export function computeParametricFlagCellGeometry(
     pBR,
     padSameR,
     padSameB,
+    snapAttached = false,
+    tuckL = 0,
+    tuckR = 0,
+    tuckT = 0,
+    tuckB = 0,
   } = params;
   const px = x * s;
   const py = y * s;
@@ -385,8 +395,11 @@ export function computeParametricFlagCellGeometry(
   const freeInset = frameW + (1 - scale) * 0.5 * Math.max(0, s - 2 * frameW);
   const rBase = rFlagConvex * scale;
 
-  const mergeM = (pDir: number): number =>
-    Math.min(1, Math.min(pc, Math.max(0, Math.min(1, pDir))) / MERGE_CLOSE_PRESENCE);
+  const mergeM = (pDir: number): number => {
+    const clamped = Math.max(0, Math.min(1, pDir));
+    if (snapAttached && clamped > 0.005) return 1;
+    return Math.min(1, Math.min(pc, clamped) / MERGE_CLOSE_PRESENCE);
+  };
   const mL = mergeM(pL);
   const mR = mergeM(pR);
   const mT = mergeM(pT);
@@ -397,10 +410,10 @@ export function computeParametricFlagCellGeometry(
   const insetX = freeInset + (frameW - freeInset) * vertAlign;
   const insetY = freeInset + (frameW - freeInset) * horizAlign;
 
-  const xL = px + insetX * (1 - mL);
-  const xR = px + s - insetX * (1 - mR);
-  const yT = py + insetY * (1 - mT);
-  const yB = py + s - insetY * (1 - mB);
+  const xL = px + insetX * (1 - mL) - (mL >= 0.999 ? tuckL : 0);
+  const xR = px + s - insetX * (1 - mR) + (mR >= 0.999 ? tuckR : 0);
+  const yT = py + insetY * (1 - mT) - (mT >= 0.999 ? tuckT : 0);
+  const yB = py + s - insetY * (1 - mB) + (mB >= 0.999 ? tuckB : 0);
 
   const effTL = Math.max(0, Math.min(1, pTL));
   const effTR = Math.max(0, Math.min(1, pTR));
@@ -2917,7 +2930,7 @@ export class BoardRenderer {
     ctx.stroke();
   }
 
-  private traceParametricFlagCellPath(
+  private traceParametricFlagCellSubpath(
     ctx: CanvasRenderingContext2D,
     geom: ParametricFlagCellGeometry,
   ): void {
@@ -2931,7 +2944,6 @@ export class BoardRenderer {
     const rBR = clampR(br);
     const rBL = clampR(bl);
 
-    ctx.beginPath();
     if (tl.kind === 'notch') {
       ctx.moveTo(tl.nx, yT);
     } else {
@@ -2978,6 +2990,14 @@ export class BoardRenderer {
       ctx.lineTo(xL, yT);
     }
     ctx.closePath();
+  }
+
+  private traceParametricFlagCellPath(
+    ctx: CanvasRenderingContext2D,
+    geom: ParametricFlagCellGeometry,
+  ): void {
+    ctx.beginPath();
+    this.traceParametricFlagCellSubpath(ctx, geom);
   }
 
   private traceRoundedRectSubpath(
@@ -3146,6 +3166,8 @@ export class BoardRenderer {
       if (cx < 0 || cy < 0 || cx >= w || cy >= h) return 0;
       return flagPresence[cy * w + cx]!;
     };
+    const getSettledP = (cx: number, cy: number): number =>
+      getP(cx, cy) >= 0.995 ? 1 : 0;
     const getFill = (k: number): string =>
       k === 2 ? palette.cleanLockedFlagBg : palette.cleanFlaggedBg;
 
@@ -3167,20 +3189,25 @@ export class BoardRenderer {
       ? `rgba(${lockedRgb.r}, ${lockedRgb.g}, ${lockedRgb.b}, 0.5)`
       : midFlagHex;
 
-    // Cache computed geometries for pass 2 / seam guards without allocating per neighbor check.
-    const geoms = new Map<number, ParametricFlagCellGeometry>();
+    // Cache settled geometries for seam guards without allocating per neighbor check.
+    const settledGeoms = new Map<number, ParametricFlagCellGeometry>();
+    let anyAnimatingFlag = false;
 
-    // Pass 1: Per-cell parametric bodies + per-cell clipped locked <-> normal gradients.
+    // Pass 1: Settled flags (p >= 0.995) rendered strictly against other settled flags at alpha 1.
     for (let y = padMinY; y <= padMaxY; y++) {
       for (let x = padMinX; x <= padMaxX; x++) {
         const idx = y * w + x;
         const p = flagPresence[idx]!;
-        if (p <= 0.005) continue;
+        if (p > 0.005 && p < 0.995) {
+          anyAnimatingFlag = true;
+          continue;
+        }
+        if (p < 0.995) continue;
         const kind = flagKind[idx]!;
-        const pL = getP(x - 1, y);
-        const pR = getP(x + 1, y);
-        const pT = getP(x, y - 1);
-        const pB = getP(x, y + 1);
+        const pL = getSettledP(x - 1, y);
+        const pR = getSettledP(x + 1, y);
+        const pT = getSettledP(x, y - 1);
+        const pB = getSettledP(x, y + 1);
         const kL = x > 0 ? flagKind[idx - 1]! : 0;
         const kR = x + 1 < w ? flagKind[idx + 1]! : 0;
         const kT = y > 0 ? flagKind[idx - w]! : 0;
@@ -3194,48 +3221,38 @@ export class BoardRenderer {
           s,
           frameW,
           rFlagConvex,
-          p,
+          p: 1,
           pL,
           pR,
           pT,
           pB,
-          pTL: getP(x - 1, y - 1),
-          pTR: getP(x + 1, y - 1),
-          pBL: getP(x - 1, y + 1),
-          pBR: getP(x + 1, y + 1),
-          padSameR:
-            x + 1 < w &&
-            kR === kind &&
-            Math.min(p, pR) >= MERGE_CLOSE_PRESENCE &&
-            Math.max(p, pR) >= 0.995,
-          padSameB:
-            y + 1 < h &&
-            kB === kind &&
-            Math.min(p, pB) >= MERGE_CLOSE_PRESENCE &&
-            Math.max(p, pB) >= 0.995,
+          pTL: getSettledP(x - 1, y - 1),
+          pTR: getSettledP(x + 1, y - 1),
+          pBL: getSettledP(x - 1, y + 1),
+          pBR: getSettledP(x + 1, y + 1),
+          padSameR: x + 1 < w && pR >= 0.995 && kR === kind,
+          padSameB: y + 1 < h && pB >= 0.995 && kB === kind,
         });
-        geoms.set(idx, geom);
+        settledGeoms.set(idx, geom);
 
-        ctx.save();
-        if (p < 0.999) ctx.globalAlpha = p;
         this.traceParametricFlagCellPath(ctx, geom);
         ctx.fillStyle = getFill(kind);
         ctx.fill();
 
-        if (hasLockedFlag) {
-          const oppL = x > 0 && pL > 0.01 && kL !== 0 && kL !== kind;
-          const oppR = x + 1 < w && pR > 0.01 && kR !== 0 && kR !== kind;
-          const oppT = y > 0 && pT > 0.01 && kT !== 0 && kT !== kind;
-          const oppB = y + 1 < h && pB > 0.01 && kB !== 0 && kB !== kind;
-          if (supportsGradient && (oppL || oppR || oppT || oppB)) {
+        if (hasLockedFlag && supportsGradient) {
+          const oppL = x > 0 && pL >= 0.995 && kL !== 0 && kL !== kind;
+          const oppR = x + 1 < w && pR >= 0.995 && kR !== 0 && kR !== kind;
+          const oppT = y > 0 && pT >= 0.995 && kT !== 0 && kT !== kind;
+          const oppB = y + 1 < h && pB >= 0.995 && kB !== 0 && kB !== kind;
+          if (oppL || oppR || oppT || oppB) {
             const px = x * s;
             const py = y * s;
             const isLocked = kind === 2;
             const zCol = isLocked ? normalZero : lockedZero;
             const hCol = isLocked ? normalHalf : lockedHalf;
+            ctx.save();
             this.traceParametricFlagCellPath(ctx, geom);
             ctx.clip();
-
             const drawHalf = (
               x0: number,
               y0: number,
@@ -3245,36 +3262,20 @@ export class BoardRenderer {
               ry: number,
               rw: number,
               rh: number,
-              pairAlpha: number,
             ): void => {
-              ctx.save();
-              if (pairAlpha < 0.999) ctx.globalAlpha = pairAlpha;
               const g = ctx.createLinearGradient(x0, y0, x1, y1);
               g.addColorStop(0, zCol);
               g.addColorStop(1, hCol);
               ctx.fillStyle = g;
               ctx.fillRect(rx, ry, rw, rh);
-              ctx.restore();
             };
-
-            if (oppL) {
-              drawHalf(px + halfSpan, py, px, py, px, py, halfSpan, s, Math.min(p, pL));
-            }
-            if (oppR) {
-              const ex = px + s;
-              drawHalf(ex - halfSpan, py, ex, py, ex - halfSpan, py, halfSpan, s, Math.min(p, pR));
-            }
-            if (oppT) {
-              drawHalf(px, py + halfSpan, px, py, px, py, s, halfSpan, Math.min(p, pT));
-            }
-            if (oppB) {
-              const ey = py + s;
-              drawHalf(px, ey - halfSpan, px, ey, px, ey - halfSpan, s, halfSpan, Math.min(p, pB));
-            }
+            if (oppL) drawHalf(px + halfSpan, py, px, py, px, py, halfSpan, s);
+            if (oppR) drawHalf(px + s - halfSpan, py, px + s, py, px + s - halfSpan, py, halfSpan, s);
+            if (oppT) drawHalf(px, py + halfSpan, px, py, px, py, s, halfSpan);
+            if (oppB) drawHalf(px, py + s - halfSpan, px, py + s, px, py + s - halfSpan, s, halfSpan);
+            ctx.restore();
           }
         }
-
-        ctx.restore();
       }
     }
 
@@ -3284,18 +3285,17 @@ export class BoardRenderer {
       for (let y = padMinY; y <= padMaxY; y++) {
         for (let x = padMinX; x <= padMaxX; x++) {
           const idx = y * w + x;
-          if (flagPresence[idx]! < 0.999) continue;
-          const kind = flagKind[idx]!;
-          const geom = geoms.get(idx);
+          const geom = settledGeoms.get(idx);
           if (!geom) continue;
-          if (x + 1 < w && flagPresence[idx + 1]! >= 0.999 && flagKind[idx + 1]! !== kind) {
+          const kind = flagKind[idx]!;
+          if (x + 1 < w && flagPresence[idx + 1]! >= 0.995 && flagKind[idx + 1]! !== kind) {
             const topY = geom.tr.kind === 'notch' ? geom.tr.ny : geom.yT;
             const botY = geom.br.kind === 'notch' ? geom.br.ny : geom.yB;
             if (botY > topY + 0.1) {
               ctx.fillRect((x + 1) * s - 0.25, topY, 0.5, botY - topY);
             }
           }
-          if (y + 1 < h && flagPresence[idx + w]! >= 0.999 && flagKind[idx + w]! !== kind) {
+          if (y + 1 < h && flagPresence[idx + w]! >= 0.995 && flagKind[idx + w]! !== kind) {
             const leftX = geom.bl.kind === 'notch' ? geom.bl.nx : geom.xL;
             const rightX = geom.br.kind === 'notch' ? geom.br.nx : geom.xR;
             if (rightX > leftX + 0.1) {
@@ -3306,7 +3306,7 @@ export class BoardRenderer {
       }
     }
 
-    // Pass 2: Interior L-shape concave fillets & diagonal-only cohesion pinches.
+    // Settled interior L-shape concave fillets (3 settled cells, 4th not settled).
     const vMinX = Math.max(1, visMinX);
     const vMaxX = Math.min(w - 1, visMaxX + 1);
     const vMinY = Math.max(1, visMinY);
@@ -3318,22 +3318,17 @@ export class BoardRenderer {
         const iTR = (gy - 1) * w + gx;
         const iBL = gy * w + (gx - 1);
         const iBR = gy * w + gx;
-        const pTL = flagPresence[iTL]!;
-        const pTR = flagPresence[iTR]!;
-        const pBL = flagPresence[iBL]!;
-        const pBR = flagPresence[iBR]!;
-        const kTL = flagKind[iTL]!;
-        const kTR = flagKind[iTR]!;
-        const kBL = flagKind[iBL]!;
-        const kBR = flagKind[iBR]!;
+        const sTL = flagPresence[iTL]! >= 0.995;
+        const sTR = flagPresence[iTR]! >= 0.995;
+        const sBL = flagPresence[iBL]! >= 0.995;
+        const sBR = flagPresence[iBR]! >= 0.995;
         const vx = gx * s;
         const vy = gy * s;
-
-        const drawLFillet = (
-          pA: number,
-          pCorner: number,
-          pB: number,
-          pEmpty: number,
+        const drawSettledL = (
+          a: boolean,
+          corner: boolean,
+          b: boolean,
+          empty: boolean,
           kA: number,
           kCorner: number,
           kB: number,
@@ -3344,34 +3339,350 @@ export class BoardRenderer {
           dxB: number,
           dyB: number,
         ): void => {
-          if (pA <= 0.005 || pCorner <= 0.005 || pB <= 0.005 || pEmpty >= 0.999) return;
-          const m3 = Math.min(pA, pCorner, pB);
-          const emptyFactor = 1 - pEmpty;
-          const r = rFlagConcave * m3 * emptyFactor;
-          if (r <= 0.15) return;
-          const kx = vx + sxSign * frameW * emptyFactor;
-          const ky = vy + sySign * frameW * emptyFactor;
+          if (!a || !corner || !b || empty) return;
           const allLocked = kA === 2 && kCorner === 2 && kB === 2;
           const allNormal = kA === 1 && kCorner === 1 && kB === 1;
-          ctx.save();
-          if (m3 < 0.999) ctx.globalAlpha = m3;
           ctx.fillStyle = allLocked
             ? palette.cleanLockedFlagBg
             : allNormal
               ? palette.cleanFlaggedBg
               : midFlagHex;
-          this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, r, 0.35);
-          ctx.restore();
+          this.drawConcaveCornerFillet(
+            ctx,
+            vx + sxSign * frameW,
+            vy + sySign * frameW,
+            dxA,
+            dyA,
+            dxB,
+            dyB,
+            rFlagConcave,
+            0.35,
+          );
         };
+        const kTL = flagKind[iTL]!;
+        const kTR = flagKind[iTR]!;
+        const kBL = flagKind[iBL]!;
+        const kBR = flagKind[iBR]!;
+        drawSettledL(sTR, sTL, sBL, sBR, kTR, kTL, kBL, -1, -1, 1, 0, 0, 1);
+        drawSettledL(sTL, sTR, sBR, sBL, kTL, kTR, kBR, 1, -1, -1, 0, 0, 1);
+        drawSettledL(sTL, sBL, sBR, sTR, kTL, kBL, kBR, -1, 1, 1, 0, 0, -1);
+        drawSettledL(sTR, sBR, sBL, sTL, kTR, kBR, kBL, 1, 1, -1, 0, 0, -1);
+      }
+    }
 
-        // Empty BR -> L of (TR, TL, BL)
-        drawLFillet(pTR, pTL, pBL, pBR, kTR, kTL, kBL, -1, -1, 1, 0, 0, 1);
-        // Empty BL -> L of (TL, TR, BR)
-        drawLFillet(pTL, pTR, pBR, pBL, kTL, kTR, kBR, 1, -1, -1, 0, 0, 1);
-        // Empty TR -> L of (TL, BL, BR)
-        drawLFillet(pTL, pBL, pBR, pTR, kTL, kBL, kBR, -1, 1, 1, 0, 0, -1);
-        // Empty TL -> L of (TR, BR, BL)
-        drawLFillet(pTR, pBR, pBL, pTL, kTR, kBR, kBL, 1, 1, -1, 0, 0, -1);
+    // Pass 2: Animating flags + animating L-shape concave fillets batched by (color, alphaBucket)
+    // into single clockwise nonzero union fills (zero vertical seams, zero horizontal fillet notches).
+    if (anyAnimatingFlag) {
+      const tuckAmount = frameW + rFlagConvex;
+      const bucketOf = (alpha: number): number => Math.round(alpha * 256);
+      const unionBuckets = new Map<string, { color: string; alpha: number; draw: Array<() => void> }>();
+      const enqueueFlag = (color: string, alpha: number, draw: () => void): void => {
+        if (alpha <= 0.005) return;
+        const key = `${color}|${bucketOf(alpha)}`;
+        let bucket = unionBuckets.get(key);
+        if (!bucket) {
+          bucket = { color, alpha, draw: [] };
+          unionBuckets.set(key, bucket);
+        }
+        bucket.draw.push(draw);
+      };
+
+      const animGeoms = new Map<number, ParametricFlagCellGeometry>();
+      const animOppEdges: Array<{
+        dir: 'L' | 'R' | 'T' | 'B';
+        px: number;
+        py: number;
+        geom: ParametricFlagCellGeometry;
+        kind: number;
+        alpha: number;
+      }> = [];
+
+      for (let y = padMinY; y <= padMaxY; y++) {
+        for (let x = padMinX; x <= padMaxX; x++) {
+          const idx = y * w + x;
+          const p = flagPresence[idx]!;
+          if (p <= 0.005 || p >= 0.995) continue;
+          const kind = flagKind[idx]!;
+          const myBucket = bucketOf(p);
+
+          const sideInfo = (nx: number, ny: number) => {
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
+              return { pEff: 0, tuck: 0, settledOpp: false, sameBucket: false, nKind: 0 };
+            }
+            const ni = ny * w + nx;
+            const pN = flagPresence[ni]!;
+            const kN = flagKind[ni]!;
+            if (pN >= 0.995) {
+              return {
+                pEff: 1,
+                tuck: kN === kind ? tuckAmount : 0,
+                settledOpp: kN !== kind,
+                sameBucket: false,
+                nKind: kN,
+              };
+            }
+            const sameBucket = pN > 0.005 && kN === kind && bucketOf(pN) === myBucket;
+            return {
+              pEff: sameBucket ? 1 : pN,
+              tuck: 0,
+              settledOpp: false,
+              sameBucket,
+              nKind: kN,
+            };
+          };
+          const diagEff = (nx: number, ny: number): number => {
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) return 0;
+            const ni = ny * w + nx;
+            const pN = flagPresence[ni]!;
+            if (pN >= 0.995) return 1;
+            return pN > 0.005 && flagKind[ni] === kind && bucketOf(pN) === myBucket ? 1 : 0;
+          };
+
+          const sL = sideInfo(x - 1, y);
+          const sR = sideInfo(x + 1, y);
+          const sT = sideInfo(x, y - 1);
+          const sB = sideInfo(x, y + 1);
+
+          const geom = computeParametricFlagCellGeometry({
+            x,
+            y,
+            width: w,
+            height: h,
+            s,
+            frameW,
+            rFlagConvex,
+            p,
+            pL: sL.pEff,
+            pR: sR.pEff,
+            pT: sT.pEff,
+            pB: sB.pEff,
+            pTL: diagEff(x - 1, y - 1),
+            pTR: diagEff(x + 1, y - 1),
+            pBL: diagEff(x - 1, y + 1),
+            pBR: diagEff(x + 1, y + 1),
+            padSameR: sR.sameBucket,
+            padSameB: sB.sameBucket,
+            snapAttached: true,
+            tuckL: sL.tuck,
+            tuckR: sR.tuck,
+            tuckT: sT.tuck,
+            tuckB: sB.tuck,
+          });
+          animGeoms.set(idx, geom);
+
+          enqueueFlag(getFill(kind), p, () => {
+            this.traceParametricFlagCellSubpath(ctx, geom);
+          });
+
+          const px = x * s;
+          const py = y * s;
+          if (sL.settledOpp) {
+            const topY = geom.tl.kind === 'notch' ? geom.tl.ny : py + frameW;
+            const botY = geom.bl.kind === 'notch' ? geom.bl.ny : py + s - frameW;
+            enqueueFlag(getFill(sL.nKind), p, () => {
+              this.traceRoundedRectSubpath(ctx, px - tuckAmount, topY, tuckAmount + 0.4, botY - topY, 0);
+            });
+            animOppEdges.push({ dir: 'L', px, py, geom, kind, alpha: p });
+          }
+          if (sR.settledOpp) {
+            const topY = geom.tr.kind === 'notch' ? geom.tr.ny : py + frameW;
+            const botY = geom.br.kind === 'notch' ? geom.br.ny : py + s - frameW;
+            enqueueFlag(getFill(sR.nKind), p, () => {
+              this.traceRoundedRectSubpath(ctx, px + s - 0.4, topY, tuckAmount + 0.4, botY - topY, 0);
+            });
+            animOppEdges.push({ dir: 'R', px, py, geom, kind, alpha: p });
+          }
+          if (sT.settledOpp) {
+            const leftX = geom.tl.kind === 'notch' ? geom.tl.nx : px + frameW;
+            const rightX = geom.tr.kind === 'notch' ? geom.tr.nx : px + s - frameW;
+            enqueueFlag(getFill(sT.nKind), p, () => {
+              this.traceRoundedRectSubpath(ctx, leftX, py - tuckAmount, rightX - leftX, tuckAmount + 0.4, 0);
+            });
+            animOppEdges.push({ dir: 'T', px, py, geom, kind, alpha: p });
+          }
+          if (sB.settledOpp) {
+            const leftX = geom.bl.kind === 'notch' ? geom.bl.nx : px + frameW;
+            const rightX = geom.br.kind === 'notch' ? geom.br.nx : px + s - frameW;
+            enqueueFlag(getFill(sB.nKind), p, () => {
+              this.traceRoundedRectSubpath(ctx, leftX, py + s - 0.4, rightX - leftX, tuckAmount + 0.4, 0);
+            });
+            animOppEdges.push({ dir: 'B', px, py, geom, kind, alpha: p });
+          }
+        }
+      }
+
+      // Animating L-shape concave fillets join the exact same (color, alphaBucket) union fill.
+      for (let gy = vMinY; gy <= vMaxY; gy++) {
+        for (let gx = vMinX; gx <= vMaxX; gx++) {
+          const iTL = (gy - 1) * w + (gx - 1);
+          const iTR = (gy - 1) * w + gx;
+          const iBL = gy * w + (gx - 1);
+          const iBR = gy * w + gx;
+          const pTL = flagPresence[iTL]!;
+          const pTR = flagPresence[iTR]!;
+          const pBL = flagPresence[iBL]!;
+          const pBR = flagPresence[iBR]!;
+          const kTL = flagKind[iTL]!;
+          const kTR = flagKind[iTR]!;
+          const kBL = flagKind[iBL]!;
+          const kBR = flagKind[iBR]!;
+          const vx = gx * s;
+          const vy = gy * s;
+
+          const queueAnimL = (
+            iA: number,
+            iB: number,
+            pA: number,
+            pCorner: number,
+            pB: number,
+            pEmpty: number,
+            kA: number,
+            kCorner: number,
+            kB: number,
+            sxSign: number,
+            sySign: number,
+            dxA: number,
+            dyA: number,
+            dxB: number,
+            dyB: number,
+          ): void => {
+            if (pA <= 0.005 || pCorner <= 0.005 || pB <= 0.005 || pEmpty >= 0.995) return;
+            const m3 = Math.min(pA, pCorner, pB);
+            if (m3 >= 0.995) return;
+            const kx = vx + sxSign * frameW;
+            const ky = vy + sySign * frameW;
+            let maxArm = rFlagConcave;
+            const checkArm = (cellIdx: number, dx: number, dy: number): void => {
+              const g = animGeoms.get(cellIdx);
+              if (!g) return;
+              if (dx > 0) maxArm = Math.min(maxArm, Math.max(0, g.xR - (g.tr.kind === 'round' ? g.tr.r : 0) - kx));
+              if (dx < 0) maxArm = Math.min(maxArm, Math.max(0, kx - (g.xL + (g.tl.kind === 'round' ? g.tl.r : 0))));
+              if (dy > 0) maxArm = Math.min(maxArm, Math.max(0, g.yB - (g.bl.kind === 'round' ? g.bl.r : 0) - ky));
+              if (dy < 0) maxArm = Math.min(maxArm, Math.max(0, ky - (g.yT + (g.tl.kind === 'round' ? g.tl.r : 0))));
+            };
+            checkArm(iA, dxA, dyA);
+            checkArm(iB, dxB, dyB);
+            const r = Math.min(rFlagConcave, maxArm);
+            if (r <= 0.15) return;
+            const allLocked = kA === 2 && kCorner === 2 && kB === 2;
+            const allNormal = kA === 1 && kCorner === 1 && kB === 1;
+            const filletColor = allLocked
+              ? palette.cleanLockedFlagBg
+              : allNormal
+                ? palette.cleanFlaggedBg
+                : midFlagHex;
+            enqueueFlag(filletColor, m3, () => {
+              this.traceConcaveCornerFilletSubpath(ctx, kx, ky, dxA, dyA, dxB, dyB, r, 0.5);
+            });
+          };
+
+          queueAnimL(iTR, iBL, pTR, pTL, pBL, pBR, kTR, kTL, kBL, -1, -1, 1, 0, 0, 1);
+          queueAnimL(iTL, iBR, pTL, pTR, pBR, pBL, kTL, kTR, kBR, 1, -1, -1, 0, 0, 1);
+          queueAnimL(iBR, iTL, pBR, pBL, pTL, pTR, kBR, kBL, kTL, -1, 1, 1, 0, 0, -1);
+          queueAnimL(iBL, iTR, pBL, pBR, pTR, pTL, kBL, kBR, kTR, 1, 1, -1, 0, 0, -1);
+        }
+      }
+
+      for (const bucket of unionBuckets.values()) {
+        ctx.save();
+        if (bucket.alpha < 0.999) ctx.globalAlpha = bucket.alpha;
+        ctx.fillStyle = bucket.color;
+        ctx.beginPath();
+        for (const emit of bucket.draw) emit();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (hasLockedFlag && supportsGradient && animOppEdges.length > 0) {
+        for (const edge of animOppEdges) {
+          const { dir, px, py, geom, kind, alpha } = edge;
+          const isLocked = kind === 2;
+          const zSelf = isLocked ? normalZero : lockedZero;
+          const hSelf = isLocked ? normalHalf : lockedHalf;
+          const zOpp = isLocked ? lockedZero : normalZero;
+          const hOpp = isLocked ? lockedHalf : normalHalf;
+
+          ctx.save();
+          if (alpha < 0.999) ctx.globalAlpha = alpha;
+          // Self half clipped to animating cell body.
+          ctx.save();
+          this.traceParametricFlagCellPath(ctx, geom);
+          ctx.clip();
+          if (dir === 'L') {
+            const g = ctx.createLinearGradient(px + halfSpan, py, px, py);
+            g.addColorStop(0, zSelf);
+            g.addColorStop(1, hSelf);
+            ctx.fillStyle = g;
+            ctx.fillRect(px, py, halfSpan, s);
+          } else if (dir === 'R') {
+            const ex = px + s;
+            const g = ctx.createLinearGradient(ex - halfSpan, py, ex, py);
+            g.addColorStop(0, zSelf);
+            g.addColorStop(1, hSelf);
+            ctx.fillStyle = g;
+            ctx.fillRect(ex - halfSpan, py, halfSpan, s);
+          } else if (dir === 'T') {
+            const g = ctx.createLinearGradient(px, py + halfSpan, px, py);
+            g.addColorStop(0, zSelf);
+            g.addColorStop(1, hSelf);
+            ctx.fillStyle = g;
+            ctx.fillRect(px, py, s, halfSpan);
+          } else {
+            const ey = py + s;
+            const g = ctx.createLinearGradient(px, ey - halfSpan, px, ey);
+            g.addColorStop(0, zSelf);
+            g.addColorStop(1, hSelf);
+            ctx.fillStyle = g;
+            ctx.fillRect(px, ey - halfSpan, s, halfSpan);
+          }
+          ctx.restore();
+
+          // Opposite settled half over shared bridge edge.
+          if (dir === 'L') {
+            const topY = geom.tl.kind === 'notch' ? geom.tl.ny : py + frameW;
+            const botY = geom.bl.kind === 'notch' ? geom.bl.ny : py + s - frameW;
+            const g = ctx.createLinearGradient(px - halfSpan, py, px, py);
+            g.addColorStop(0, zOpp);
+            g.addColorStop(1, hOpp);
+            ctx.fillStyle = g;
+            ctx.fillRect(px - halfSpan, topY, halfSpan, botY - topY);
+            ctx.fillStyle = midFlagHex;
+            ctx.fillRect(px - 0.25, topY, 0.5, botY - topY);
+          } else if (dir === 'R') {
+            const ex = px + s;
+            const topY = geom.tr.kind === 'notch' ? geom.tr.ny : py + frameW;
+            const botY = geom.br.kind === 'notch' ? geom.br.ny : py + s - frameW;
+            const g = ctx.createLinearGradient(ex + halfSpan, py, ex, py);
+            g.addColorStop(0, zOpp);
+            g.addColorStop(1, hOpp);
+            ctx.fillStyle = g;
+            ctx.fillRect(ex, topY, halfSpan, botY - topY);
+            ctx.fillStyle = midFlagHex;
+            ctx.fillRect(ex - 0.25, topY, 0.5, botY - topY);
+          } else if (dir === 'T') {
+            const leftX = geom.tl.kind === 'notch' ? geom.tl.nx : px + frameW;
+            const rightX = geom.tr.kind === 'notch' ? geom.tr.nx : px + s - frameW;
+            const g = ctx.createLinearGradient(px, py - halfSpan, px, py);
+            g.addColorStop(0, zOpp);
+            g.addColorStop(1, hOpp);
+            ctx.fillStyle = g;
+            ctx.fillRect(leftX, py - halfSpan, rightX - leftX, halfSpan);
+            ctx.fillStyle = midFlagHex;
+            ctx.fillRect(leftX, py - 0.25, rightX - leftX, 0.5);
+          } else {
+            const ey = py + s;
+            const leftX = geom.bl.kind === 'notch' ? geom.bl.nx : px + frameW;
+            const rightX = geom.br.kind === 'notch' ? geom.br.nx : px + s - frameW;
+            const g = ctx.createLinearGradient(px, ey + halfSpan, px, ey);
+            g.addColorStop(0, zOpp);
+            g.addColorStop(1, hOpp);
+            ctx.fillStyle = g;
+            ctx.fillRect(leftX, ey, rightX - leftX, halfSpan);
+            ctx.fillStyle = midFlagHex;
+            ctx.fillRect(leftX, ey - 0.25, rightX - leftX, 0.5);
+          }
+          ctx.restore();
+        }
       }
     }
 

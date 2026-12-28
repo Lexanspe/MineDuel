@@ -2233,6 +2233,51 @@ describe('Clean UI & board theme', () => {
     expect(drawImageSpy).not.toHaveBeenCalled();
     expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG).some((f) => f.alpha > 0 && f.alpha < 1)).toBe(true);
 
+    // 6. T-shape mid-transition: vertical 3-flag column {T, C, B} settled + entering right flag R.
+    // Facing left corners are suppressed (r === 0), R tucks seamlessly into C, yT/yB align flush
+    // with the concave fillets, and R + both concave fillets merge into ONE single union fill.
+    const tGeom = computeParametricFlagCellGeometry({
+      x: 1,
+      y: 1,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: 0.55,
+      pL: 1,
+      pR: 0,
+      pT: 0,
+      pB: 0,
+      pTL: 1,
+      pTR: 0,
+      pBL: 1,
+      pBR: 0,
+      padSameR: false,
+      padSameB: false,
+      snapAttached: true,
+      tuckL: frameW + rFlagConvex,
+    });
+    expect(tGeom.xL).toBeCloseTo(s - frameW - rFlagConvex, 5);
+    expect(tGeom.tl).toEqual({ kind: 'round', r: 0 });
+    expect(tGeom.bl).toEqual({ kind: 'round', r: 0 });
+    expect(tGeom.yT).toBeCloseTo(s + frameW, 5);
+    expect(tGeom.yB).toBeCloseTo(2 * s - frameW, 5);
+
+    const tBase: PublicCellState[] = Array.from({ length: 25 }, () => 'hidden');
+    tBase[0 * 5 + 1] = 'flagged';
+    tBase[1 * 5 + 1] = 'flagged';
+    tBase[2 * 5 + 1] = 'flagged';
+    const tFull = tBase.slice();
+    tFull[1 * 5 + 2] = 'flagged';
+    renderer.render({ boardKey: 'param-t', width: 5, height: 5, cells: tBase, values, nowMs: 3000 });
+    renderer.render({ boardKey: 'param-t', width: 5, height: 5, cells: tFull, values, nowMs: 3010 });
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'param-t', width: 5, height: 5, cells: tFull, values, nowMs: 3055 });
+    const animTFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.alpha > 0 && f.alpha < 1);
+    expect(animTFills).toHaveLength(1);
+    expect(animTFills[0]!.closeCount).toBe(3); // entering cell R + top & bottom concave fillets in one union fill
+
     renderer.destroy();
   });
 });
