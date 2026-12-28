@@ -1967,6 +1967,12 @@ describe('Clean UI & board theme', () => {
     const capped = computeFlagCompositeLayers([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], 4);
     expect(capped.length).toBeLessThanOrEqual(4);
 
+    // Boundary alphas inside (0.005, 0.995) must NEVER quantize away and blink out.
+    const nearOne = computeFlagCompositeLayers([0.993]);
+    expect(nearOne).toEqual([{ threshold: 63 / 64, weight: 63 / 64 }]);
+    const nearZero = computeFlagCompositeLayers([0.006]);
+    expect(nearZero).toEqual([{ threshold: 1 / 64, weight: 1 / 64 }]);
+
     // Offscreen compositing verification with drawImage spy.
     const makeCtx = () => {
       const pathFills: Array<{ style: unknown; rule?: string }> = [];
@@ -2076,6 +2082,12 @@ describe('Clean UI & board theme', () => {
       expect(offscreen.pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
       // Adjacent revealed cell (0, 0) is excluded from the offscreen clip rect list.
       expect(offscreen.clipRects.some((r) => r.x === 0 && r.y === 0)).toBe(false);
+
+      // At t = 146ms (easeOutCubic(146/180) ≈ 0.99326), flag stays composited with zero blink-out frame.
+      main.drawImages.length = 0;
+      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: flagged, values, nowMs: 1010 + 146 });
+      expect(main.drawImages).toHaveLength(1);
+      expect(main.drawImages[0]!.alpha).toBeCloseTo(63 / 64, 5);
 
       renderer.destroy();
     } finally {

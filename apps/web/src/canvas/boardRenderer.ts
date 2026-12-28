@@ -319,14 +319,22 @@ export interface FlagCompositeLayer {
   readonly weight: number;
 }
 
+const FLAG_ALPHA_STEPS = 64;
+
+function quantizeFlagAlpha(alpha: number): number {
+  if (alpha <= 0.005) return 0;
+  if (alpha >= 0.995) return 1;
+  const step = Math.max(1, Math.min(FLAG_ALPHA_STEPS - 1, Math.round(alpha * FLAG_ALPHA_STEPS)));
+  return step / FLAG_ALPHA_STEPS;
+}
+
 export function computeFlagCompositeLayers(
   alphas: readonly number[],
   maxLayers = 6,
 ): FlagCompositeLayer[] {
   const unique = new Set<number>();
   for (const a of alphas) {
-    if (a <= 0.005 || a >= 0.995) continue;
-    const q = Math.round(a * 64) / 64;
+    const q = quantizeFlagAlpha(a);
     if (q > 0 && q < 1) unique.add(q);
   }
   let levels = Array.from(unique).sort((a, b) => b - a);
@@ -2657,7 +2665,7 @@ export class BoardRenderer {
           for (let i = 0; i < totalCells; i++) {
             const k = flagTargetKind[i]!;
             if (k === 0) continue;
-            const q = Math.round(flagAlpha[i]! * 64) / 64;
+            const q = quantizeFlagAlpha(flagAlpha[i]!);
             if (q >= layer.threshold) {
               layerCells[i] = k === 2 ? 'locked_flag' : 'flagged';
             }
