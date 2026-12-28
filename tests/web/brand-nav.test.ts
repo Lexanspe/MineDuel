@@ -475,8 +475,9 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(css).toContain('.desktop-sidebar.is-hover-expanded');
     expect(css).toContain('.sidebar-queue-sep');
     expect(css).toContain('transform: translate3d(3ch, 0, 0);');
-    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-scan[\s\S]*?width:\s*5ch;[\s\S]*?height:\s*3px;/);
-    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-badge[\s\S]*?font-size:\s*14px;/);
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-scan[\s\S]*?width:\s*5ch;/);
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-badge[\s\S]*?transform:\s*translate3d\(-2px,\s*0,\s*0\)\s*scale\(1\.27\);/);
+    expect(css).not.toMatch(/\.sidebar-queue-badge\s*\{[\s\S]*?transition:[^}]*font-size/);
     expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-play-btn\.is-queued \.sidebar-icon-slot[\s\S]*?width:\s*72px;/);
     expect(css).toMatch(/\.sidebar-queue-sec\s*\{[\s\S]*?transition:\s*transform 160ms ease;/);
     expect(css).toMatch(/\.sidebar-queue-sep\s*\{[\s\S]*?transition:\s*opacity 160ms ease,\s*transform 160ms ease;/);

@@ -10141,7 +10141,9 @@ body.replay-inspect-open {
   font-size: 11px;
   font-weight: 700;
   margin-left: calc(21px - 1ch);
-  transition: font-size 160ms ease, margin-left 160ms ease;
+  transform: translate3d(0, 0, 0) scale(1);
+  transform-origin: left center;
+  transition: transform 160ms ease;
 }
 
 .sidebar-queue-time {
@@ -10150,11 +10152,11 @@ body.replay-inspect-open {
   width: 2ch;
   height: 24px;
   line-height: 12px;
-  font-size: inherit;
+  font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text);
-  transition: width 160ms ease, height 160ms ease, line-height 160ms ease;
+  transition: width 160ms ease, height 160ms ease;
 }
 
 .sidebar-queue-min,
@@ -10163,7 +10165,7 @@ body.replay-inspect-open {
   position: absolute;
   top: 0;
   left: 0;
-  line-height: inherit;
+  line-height: 12px;
 }
 
 .sidebar-queue-min {
@@ -10182,7 +10184,6 @@ body.replay-inspect-open {
 .sidebar-queue-sec {
   transform: translate3d(0, 12px, 0);
   transition: transform 160ms ease;
-  will-change: transform;
 }
 
 .sidebar-queue-scan {
@@ -10194,7 +10195,7 @@ body.replay-inspect-open {
   overflow: hidden;
   border-radius: 1px;
   transform: translate3d(calc(1ch - 11px), 0, 0);
-  transition: width 160ms ease, height 160ms ease, margin-top 160ms ease, transform 160ms ease;
+  transition: width 160ms ease, transform 160ms ease;
 }
 
 .sidebar-queue-scan .queue-scan-bar {
@@ -10246,15 +10247,14 @@ body.replay-inspect-open {
   .desktop-sidebar:hover .sidebar-queue-badge,
   .desktop-sidebar:has(:focus-visible) .sidebar-queue-badge,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-badge {
-    font-size: 14px;
+    transform: translate3d(-2px, 0, 0) scale(1.27);
   }
 
   .desktop-sidebar:hover .sidebar-queue-time,
   .desktop-sidebar:has(:focus-visible) .sidebar-queue-time,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-time {
     width: 5ch;
-    height: 15px;
-    line-height: 15px;
+    height: 12px;
   }
 
   .desktop-sidebar:hover .sidebar-queue-sep,
@@ -10274,8 +10274,6 @@ body.replay-inspect-open {
   .desktop-sidebar:has(:focus-visible) .sidebar-queue-scan,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-scan {
     width: 5ch;
-    height: 3px;
-    margin-top: 4px;
     transform: translate3d(0, 0, 0);
   }
 
