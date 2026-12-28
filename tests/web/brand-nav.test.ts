@@ -405,6 +405,7 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     );
     expect(desktopHtml).toContain('class="sidebar-queue-scan"');
     expect(desktopHtml).toContain('id="btn-sidebar-queue-cancel"');
+    expect(desktopHtml).not.toContain('sidebar-queue-label');
 
     const bottomHtml = authBar.renderBottomNav();
     expect(bottomHtml).toContain('class="mobile-play-cta-dock is-queued"');
@@ -474,8 +475,9 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(css).toContain('.desktop-sidebar.is-hover-expanded');
     expect(css).toContain('.sidebar-queue-sep');
     expect(css).toContain('transform: translate3d(3ch, 0, 0);');
-    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-scan[\s\S]*?width:\s*5ch;/);
-    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-play-btn\.is-queued \.sidebar-icon-slot[\s\S]*?width:\s*60px;/);
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-scan[\s\S]*?width:\s*5ch;[\s\S]*?height:\s*3px;/);
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-badge[\s\S]*?font-size:\s*14px;/);
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-play-btn\.is-queued \.sidebar-icon-slot[\s\S]*?width:\s*72px;/);
     expect(css).toMatch(/\.sidebar-queue-sec\s*\{[\s\S]*?transition:\s*transform 160ms ease;/);
     expect(css).toMatch(/\.sidebar-queue-sep\s*\{[\s\S]*?transition:\s*opacity 160ms ease,\s*transform 160ms ease;/);
     expect(css).toMatch(/\.sidebar-queue-text\s*\{[\s\S]*?text-box-trim:\s*trim-both;[\s\S]*?text-box-edge:\s*cap alphabetic;/);
@@ -670,7 +672,7 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
     expect(css).not.toContain('.desktop-sidebar:focus-within');
     const focusVisibleMatches = css.match(/\.desktop-sidebar:has\(:focus-visible\)/g) ?? [];
-    expect(focusVisibleMatches.length).toBe(8);
+    expect(focusVisibleMatches.length).toBe(9);
 
     const authBar = new AuthBarController(
       { getSnapshot: () => makeSnapshot() } as unknown as GameClient,

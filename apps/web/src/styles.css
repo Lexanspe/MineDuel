@@ -10141,6 +10141,7 @@ body.replay-inspect-open {
   font-size: 11px;
   font-weight: 700;
   margin-left: calc(21px - 1ch);
+  transition: font-size 160ms ease, margin-left 160ms ease;
 }
 
 .sidebar-queue-time {
@@ -10149,11 +10150,11 @@ body.replay-inspect-open {
   width: 2ch;
   height: 24px;
   line-height: 12px;
-  font-size: 11px;
+  font-size: inherit;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text);
-  transition: width 160ms ease, height 160ms ease;
+  transition: width 160ms ease, height 160ms ease, line-height 160ms ease;
 }
 
 .sidebar-queue-min,
@@ -10162,7 +10163,7 @@ body.replay-inspect-open {
   position: absolute;
   top: 0;
   left: 0;
-  line-height: 12px;
+  line-height: inherit;
 }
 
 .sidebar-queue-min {
@@ -10193,23 +10194,11 @@ body.replay-inspect-open {
   overflow: hidden;
   border-radius: 1px;
   transform: translate3d(calc(1ch - 11px), 0, 0);
-  transition: width 160ms ease, transform 160ms ease;
+  transition: width 160ms ease, height 160ms ease, margin-top 160ms ease, transform 160ms ease;
 }
 
 .sidebar-queue-scan .queue-scan-bar {
   width: 45%;
-}
-
-.sidebar-queue-label {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-  margin: 0;
-  padding: 0;
-  overflow: visible;
-  color: var(--text);
-  transition: opacity 160ms ease, transform 160ms ease;
 }
 
 .sidebar-queue-text {
@@ -10251,14 +10240,21 @@ body.replay-inspect-open {
   .desktop-sidebar:hover .sidebar-play-btn.is-queued .sidebar-icon-slot,
   .desktop-sidebar:has(:focus-visible) .sidebar-play-btn.is-queued .sidebar-icon-slot,
   .desktop-sidebar.is-hover-expanded .sidebar-play-btn.is-queued .sidebar-icon-slot {
-    width: 60px;
+    width: 72px;
+  }
+
+  .desktop-sidebar:hover .sidebar-queue-badge,
+  .desktop-sidebar:has(:focus-visible) .sidebar-queue-badge,
+  .desktop-sidebar.is-hover-expanded .sidebar-queue-badge {
+    font-size: 14px;
   }
 
   .desktop-sidebar:hover .sidebar-queue-time,
   .desktop-sidebar:has(:focus-visible) .sidebar-queue-time,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-time {
     width: 5ch;
-    height: 12px;
+    height: 15px;
+    line-height: 15px;
   }
 
   .desktop-sidebar:hover .sidebar-queue-sep,
@@ -10278,6 +10274,8 @@ body.replay-inspect-open {
   .desktop-sidebar:has(:focus-visible) .sidebar-queue-scan,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-scan {
     width: 5ch;
+    height: 3px;
+    margin-top: 4px;
     transform: translate3d(0, 0, 0);
   }
 

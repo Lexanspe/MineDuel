@@ -527,7 +527,6 @@ export class AuthBarController {
                   </span>
                 </span>
               </span>
-              <span class="sidebar-label sidebar-queue-label"><span class="sidebar-queue-text">Play</span></span>
             </button>
             <button type="button" class="sidebar-queue-cancel" id="btn-sidebar-queue-cancel" aria-label="Cancel matchmaking queue"><span class="sidebar-queue-text">Cancel</span></button>
           </div>`
