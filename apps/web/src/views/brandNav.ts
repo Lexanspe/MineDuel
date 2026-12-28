@@ -1,4 +1,4 @@
-export type PrimaryTab = 'play' | 'leaderboard' | 'history';
+export type PrimaryTab = 'home' | 'play' | 'leaderboard' | 'history';
 
 export interface BrandNavContext {
   viewingReplay: boolean;

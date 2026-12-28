@@ -87,7 +87,17 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
       () => {},
       () => 'Best 42.10s',
     );
+    // Home dashboard defaults with profile strip, Daily Challenge (board streak only), and stats card
+    const homeHtml = lobby.render(makeSnapshot('u_host'));
+    expect(homeHtml).toContain('id="home-tab-root"');
+    expect(homeHtml).toContain('id="home-login-streak"');
+    expect(homeHtml).toContain('id="home-daily-card"');
+    expect(homeHtml).toContain('id="home-stats-card"');
+    expect(homeHtml).not.toContain('id="btn-play-find-match"');
+
+    lobby.setActiveTab('play');
     const html = lobby.render(makeSnapshot('u_host'));
+    expect(html).not.toContain('id="card-open-daily"');
 
     // Single bright green primary CTA on Play view
     const primaryMatches = html.match(/btn-primary/g) ?? [];
@@ -150,6 +160,7 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
       }),
       () => {},
     );
+    lobbyWithSaved.setActiveTab('play');
     const savedHtml = lobbyWithSaved.render(makeSnapshot('u_host'));
     expect(savedHtml.match(/btn-primary/g) ?? []).toHaveLength(1);
     expect(savedHtml).toContain('id="btn-resume-solo"');
@@ -233,6 +244,7 @@ describe('Minimal Lobby Private Room card & in-room configuration', () => {
       getServerNowMs: () => 0,
     } as unknown as GameClient;
     const lobby = new LobbyViewController(fakeClient, () => {}, () => {}, () => {});
+    lobby.setActiveTab('play');
 
     const nullSnap = makeSnapshot('u_host');
     const liveSnap: ClientSnapshot = { ...nullSnap, onlineCount: 7 };
@@ -819,7 +831,7 @@ describe('Queue ETA display & online count roll animation', () => {
     expect(noEtaHtml).not.toContain('Estimating');
     expect(noEtaHtml).not.toContain('queue-online-indicator');
     expect(noEtaHtml).not.toContain('queue-online-count');
-    expect(noEtaHtml).toMatch(/play-online-indicator is-queued-pulse/);
+    expect(noEtaHtml).toMatch(/play-online-indicator.*is-queued-pulse/);
 
     const queuedWithEta: ClientSnapshot = {
       ...queuedNoEta,
@@ -909,16 +921,19 @@ describe('Queue ETA display & online count roll animation', () => {
     expect(lobby.getRenderKey(activeSnap)).not.toBe(lobby.getRenderKey(idleSnap));
 
     const html = lobby.render(activeSnap);
-    expect(html).toContain('id="active-room-card"');
-    expect(html).toContain('Active room:');
-    expect(html).toContain('XYZ789');
-    expect(html).toContain('Host');
-    expect(html).toContain('2/2 players');
-    expect(html).toContain('id="btn-rejoin-room"');
-    expect(html).toContain('>Return to Room</button>');
-    expect(html).toContain('id="btn-leave-active-room"');
-    expect(html).toContain('>Leave</button>');
-    expect(html).not.toContain('id="btn-create-room"');
+    lobby.setActiveTab('play');
+    const playActiveHtml = lobby.render(activeSnap);
+    expect(html).toContain('id="home-tab-root"');
+    expect(playActiveHtml).toContain('id="active-room-card"');
+    expect(playActiveHtml).toContain('Active room:');
+    expect(playActiveHtml).toContain('XYZ789');
+    expect(playActiveHtml).toContain('Host');
+    expect(playActiveHtml).toContain('2/2 players');
+    expect(playActiveHtml).toContain('id="btn-rejoin-room"');
+    expect(playActiveHtml).toContain('>Return to Room</button>');
+    expect(playActiveHtml).toContain('id="btn-leave-active-room"');
+    expect(playActiveHtml).toContain('>Leave</button>');
+    expect(playActiveHtml).not.toContain('id="btn-create-room"');
 
     const listeners = new Map<string, () => void>();
     const fakeRoot = {
@@ -984,6 +999,7 @@ describe('Queue ETA display & online count roll animation', () => {
 
     // Lobby render key remains stable when entering/leaving queue so CSS grid-template-rows animates cleanly.
     const lobby = new LobbyViewController(fakeClient, () => {}, () => {}, () => {});
+    lobby.setActiveTab('play');
     const idle = makeSnapshot('u_host');
     const queued: ClientSnapshot = { ...idle, queueMode: 'no_guess', queueRanked: true };
     expect(lobby.getRenderKey(queued)).toBe(lobby.getRenderKey(idle));
@@ -994,6 +1010,7 @@ describe('Queue ETA display & online count roll animation', () => {
       getServerNowMs: () => 0,
     } as unknown as GameClient;
     const lobby = new LobbyViewController(fakeClient, () => {}, () => {}, () => {});
+    lobby.setActiveTab('play');
     const snap: ClientSnapshot = {
       ...makeSnapshot('u_host'),
       user: {

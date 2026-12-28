@@ -70,6 +70,7 @@ function normalizePathname(raw: string): string {
 export function routeToUrl(route: AppRoute): string {
   switch (route.view) {
     case 'lobby':
+      if (route.tab === 'play') return '/play';
       if (route.tab === 'leaderboard') return '/leaderboard';
       if (route.tab === 'history') return '/history';
       return '/';
@@ -100,6 +101,9 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   }
 
   const cleanPath = normalizePathname(pathname);
+  if (cleanPath === '/play') {
+    return { view: 'lobby', tab: 'play' };
+  }
   if (cleanPath === '/leaderboard') {
     return { view: 'lobby', tab: 'leaderboard' };
   }
@@ -151,7 +155,7 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   if (cleanPath === '/debug-lab') {
     return { view: 'debug_lab' };
   }
-  return { view: 'lobby', tab: 'play' };
+  return { view: 'lobby', tab: 'home' };
 }
 
 export function routesEqual(a: AppRoute, b: AppRoute): boolean {
@@ -194,7 +198,7 @@ function isValidRoute(value: unknown): value is AppRoute {
   const r = value as Record<string, unknown>;
   switch (r.view) {
     case 'lobby':
-      return r.tab === 'play' || r.tab === 'leaderboard' || r.tab === 'history';
+      return r.tab === 'home' || r.tab === 'play' || r.tab === 'leaderboard' || r.tab === 'history';
     case 'settings':
       return true;
     case 'profile':
@@ -253,7 +257,7 @@ export class HistoryRouter {
   private readonly adapter: HistoryAdapter;
   private minIndex = 0;
   private currentIndex = 0;
-  private currentRoute: AppRoute = { view: 'lobby', tab: 'play' };
+  private currentRoute: AppRoute = { view: 'lobby', tab: 'home' };
   private currentOverlay: OverlayKind | null = null;
   private readonly entries = new Map<number, AppRoute>();
   private pendingDismissToIndex: number | null = null;

@@ -4,42 +4,72 @@ import type { PrimaryTab } from './brandNav';
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
 
-const TOPBAR_ICON_FEEDBACK =
-  '<svg class="topbar-feedback-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+const ICON_HOME =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>';
 
-const TOPBAR_ICON_SETTINGS =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+const ICON_PLAY =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
 
-const TOPBAR_ICON_USER =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+const ICON_DAILY =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg>';
 
-const TOPBAR_ICON_RETRY =
+const ICON_LEADERBOARD =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>';
+
+const ICON_HISTORY =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+
+const ICON_SOCIAL =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+
+const ICON_MORE =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>';
+
+const ICON_FEEDBACK =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
+const ICON_SETTINGS =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+
+const ICON_USER =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+
+const ICON_DEBUG =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v5l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/></svg>';
+
+const ICON_RETRY =
   '<svg class="topbar-retry-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
 
-const NAV_ICON_PLAY =
-  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
+export const ICON_STREAK_FLAME =
+  '<svg class="streak-flame-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.5 2c.3 3.2-1.8 5.2-3.2 7.1C7.8 11 7 12.6 7 14.5a5 5 0 0 0 10 0c0-2.6-1.5-4.7-2.4-6.1-.3 1.4-1.2 2.4-2.1 2.7.5-2.7.9-5.8 0-9.1z"/></svg>';
 
-const NAV_ICON_LEADERBOARD =
-  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>';
+export const LOGIN_STREAK_TOOLTIP =
+  'Daily Login Streak: play any Daily board, 1v1 match, or Solo session each UTC day to keep it alive.';
 
-const NAV_ICON_HISTORY =
-  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
-
-const PRIMARY_TABS: ReadonlyArray<{ id: PrimaryTab; label: string; icon: string }> = [
-  { id: 'play', label: 'Play', icon: NAV_ICON_PLAY },
-  { id: 'leaderboard', label: 'Leaderboard', icon: NAV_ICON_LEADERBOARD },
-  { id: 'history', label: 'History', icon: NAV_ICON_HISTORY },
-];
+/**
+ * Placeholder handler for the Social navigation icon (not implemented yet).
+ * Intentionally does nothing and returns null.
+ */
+export function handleSocialPlaceholderClick(): null {
+  return null;
+}
 
 function formatOnlineAriaLabel(count: number | null): string {
   if (count === null) return '';
   return count === 1 ? '1 player online' : `${count} players online`;
 }
 
+function formatAvatarInitial(username: string | undefined): string {
+  if (!username) return 'M';
+  const ch = username.trim().charAt(0);
+  return ch ? ch.toUpperCase() : 'M';
+}
+
 export class AuthBarController {
   private modalMode: 'login' | 'register' | null = null;
   private modalError = '';
   private modalBusy = false;
+  private moreMenuOpen = false;
   private lastOnlineCount: number | null = null;
 
   constructor(
@@ -66,10 +96,16 @@ export class AuthBarController {
     private readonly onReconnect?: () => void,
     private readonly isOfflineLeaving?: () => boolean,
     private readonly onNetworkError?: (err: unknown) => void,
+    private readonly isViewingDaily?: () => boolean,
+    private readonly onOpenDaily?: () => void,
+    private readonly getLoginStreak?: () => number | null,
+    private readonly shouldShowMobilePlayCta?: () => boolean,
+    private readonly onMobilePlayCta?: () => void,
   ) {}
 
   openModal(mode: 'login' | 'register'): void {
     const wasOpen = this.modalMode !== null;
+    this.moreMenuOpen = false;
     this.modalMode = mode;
     this.modalError = '';
     if (!wasOpen) {
@@ -92,21 +128,33 @@ export class AuthBarController {
     return this.modalMode !== null;
   }
 
+  isMoreMenuOpen(): boolean {
+    return this.moreMenuOpen;
+  }
+
+  closeMoreMenu(): void {
+    if (!this.moreMenuOpen) return;
+    this.moreMenuOpen = false;
+    this.onRerender();
+  }
+
   getRenderKey(snap: ClientSnapshot): string {
+    const streak = this.getLoginStreak?.();
     return [
       snap.user?.userId ?? '',
       snap.user?.username ?? '',
       snap.user?.isGuest ? '1' : '0',
-      // Keep the open auth modal and leaving offline bar mounted during background WS status transitions so Android IME/exit animation never glitches.
       this.modalMode !== null || this.isOfflineLeaving?.() ? '' : snap.connectionStatus,
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
+      this.isViewingDaily?.() ? '1' : '0',
       this.isDebugModeEnabled?.() ? '1' : '0',
       this.isViewingDebugLab?.() ? '1' : '0',
       this.isOffline?.() ? '1' : '0',
       this.isOfflineLeaving?.() ? '1' : '0',
       this.isReconnecting?.() ? '1' : '0',
       this.getActiveTab?.() ?? '',
+      streak === null || streak === undefined ? '' : String(streak),
       this.modalMode ?? '',
       this.modalError,
       this.modalBusy ? '1' : '0',
@@ -114,7 +162,17 @@ export class AuthBarController {
   }
 
   getBottomNavKey(): string {
-    return this.getActiveTab?.() ?? '';
+    return [
+      this.getActiveTab?.() ?? '',
+      this.isViewingDaily?.() ? '1' : '0',
+      this.isViewingSettings?.() ? '1' : '0',
+      this.isViewingOwnProfile?.() ? '1' : '0',
+      this.isDebugModeEnabled?.() ? '1' : '0',
+      this.isViewingDebugLab?.() ? '1' : '0',
+      this.shouldShowMobilePlayCta?.() ? '1' : '0',
+      this.moreMenuOpen ? '1' : '0',
+      this.isOffline?.() ? '1' : '0',
+    ].join('|');
   }
 
   patchOnlineCount(root: HTMLElement, snap: ClientSnapshot): void {
@@ -159,19 +217,97 @@ export class AuthBarController {
   }
 
   renderBottomNav(): string {
+    const snap = typeof this.client.getSnapshot === 'function' ? this.client.getSnapshot() : null;
+    const offline = Boolean(this.isOffline?.());
     const activeTab = this.getActiveTab?.() ?? null;
-    return PRIMARY_TABS.map((tab) => {
-      const isActive = activeTab === tab.id;
-      return `<button type="button" class="bottom-nav-btn${isActive ? ' is-active' : ''}" data-nav-tab="${tab.id}"${isActive ? ' aria-current="page"' : ''}>${tab.icon}<span class="bottom-nav-label">${tab.label}</span></button>`;
-    }).join('');
+    const dailyActive = Boolean(this.isViewingDaily?.());
+    const showPlayCta = Boolean(this.shouldShowMobilePlayCta?.());
+    const debugModeOn = Boolean(this.isDebugModeEnabled?.());
+    const settingsActive = Boolean(this.isViewingSettings?.());
+    const profileActive = Boolean(this.isViewingOwnProfile?.());
+    const debugLabActive = Boolean(this.isViewingDebugLab?.());
+    const moreActive = this.moreMenuOpen || settingsActive || profileActive || debugLabActive;
+
+    const ctaHtml = showPlayCta
+      ? `<div class="mobile-play-cta-dock">
+          <button type="button" class="btn btn-primary mobile-play-cta-btn" id="btn-mobile-play-cta">Play</button>
+        </div>`
+      : '';
+
+    const moreSheetHtml = this.moreMenuOpen
+      ? `<div class="mobile-more-backdrop" id="mobile-more-backdrop"></div>
+        <div class="mobile-more-sheet" id="mobile-more-sheet" role="menu" aria-label="More options">
+          ${
+            snap?.user
+              ? `<button type="button" class="mobile-more-item${profileActive ? ' is-active' : ''}" id="btn-more-profile" role="menuitem">${ICON_USER}<span>${snap.user.isGuest ? 'Guest Profile' : escapeHtml(snap.user.username)}</span></button>`
+              : `<button type="button" class="mobile-more-item" id="btn-more-login" role="menuitem"${offline ? ' disabled' : ''}>${ICON_USER}<span>Sign In</span></button>`
+          }
+          ${this.onOpenSettings ? `<button type="button" class="mobile-more-item${settingsActive ? ' is-active' : ''}" id="btn-more-settings" role="menuitem">${ICON_SETTINGS}<span>Settings</span></button>` : ''}
+          ${this.onOpenFeedback ? `<button type="button" class="mobile-more-item" id="btn-more-feedback" role="menuitem">${ICON_FEEDBACK}<span>Feedback</span></button>` : ''}
+          ${debugModeOn && this.onOpenDebugLab ? `<button type="button" class="mobile-more-item${debugLabActive ? ' is-active' : ''}" id="btn-more-debug-lab" role="menuitem">${ICON_DEBUG}<span>Debug Lab</span></button>` : ''}
+        </div>`
+      : '';
+
+    return `${moreSheetHtml}${ctaHtml}
+      <div class="bottom-nav-bar">
+        <button type="button" class="bottom-nav-btn${activeTab === 'home' ? ' is-active' : ''}" data-nav-tab="home"${activeTab === 'home' ? ' aria-current="page"' : ''}>${ICON_HOME}<span class="bottom-nav-label">Home</span></button>
+        <button type="button" class="bottom-nav-btn${dailyActive ? ' is-active' : ''}" data-nav-action="daily"${dailyActive ? ' aria-current="page"' : ''}>${ICON_DAILY}<span class="bottom-nav-label">Daily</span></button>
+        <button type="button" class="bottom-nav-btn${activeTab === 'leaderboard' ? ' is-active' : ''}" data-nav-tab="leaderboard"${activeTab === 'leaderboard' ? ' aria-current="page"' : ''}>${ICON_LEADERBOARD}<span class="bottom-nav-label">Leaderboard</span></button>
+        <button type="button" class="bottom-nav-btn${activeTab === 'history' ? ' is-active' : ''}" data-nav-tab="history"${activeTab === 'history' ? ' aria-current="page"' : ''}>${ICON_HISTORY}<span class="bottom-nav-label">History</span></button>
+        <button type="button" class="bottom-nav-btn${moreActive ? ' is-active' : ''}" id="btn-bottom-more" aria-expanded="${this.moreMenuOpen ? 'true' : 'false'}" aria-haspopup="menu">${ICON_MORE}<span class="bottom-nav-label">More</span></button>
+      </div>`;
   }
 
   bindBottomNav(root: HTMLElement): void {
+    root.querySelector('#btn-mobile-play-cta')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      if (this.onMobilePlayCta) {
+        this.onMobilePlayCta();
+      } else {
+        this.onSelectTab?.('play');
+      }
+    });
     root.querySelectorAll?.<HTMLElement>('[data-nav-tab]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.moreMenuOpen = false;
         const tab = btn.dataset.navTab as PrimaryTab | undefined;
         if (tab) this.onSelectTab?.(tab);
       });
+    });
+    root.querySelectorAll?.<HTMLElement>('[data-nav-action="daily"]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.moreMenuOpen = false;
+        this.onOpenDaily?.();
+      });
+    });
+    root.querySelector('#btn-bottom-more')?.addEventListener('click', () => {
+      this.moreMenuOpen = !this.moreMenuOpen;
+      this.onRerender();
+    });
+    root.querySelector('#mobile-more-backdrop')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onRerender();
+    });
+    root.querySelector('#btn-more-profile')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenProfile?.();
+    });
+    root.querySelector('#btn-more-login')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.openModal('login');
+    });
+    root.querySelector('#btn-more-settings')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenSettings?.();
+    });
+    root.querySelector('#btn-more-feedback')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenFeedback?.();
+      this.onRerender();
+    });
+    root.querySelector('#btn-more-debug-lab')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenDebugLab?.();
     });
   }
 
@@ -180,7 +316,8 @@ export class AuthBarController {
     const offlineLeaving = !offline && Boolean(this.isOfflineLeaving?.());
     const showOfflineBar = offline || offlineLeaving;
     const reconnecting = Boolean(this.isReconnecting?.());
-    const showTransientConnWarning = !showOfflineBar && Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
+    const showTransientConnWarning =
+      !showOfflineBar && Boolean(snap.user && snap.connectionStatus !== 'CONNECTED');
     const connClass =
       snap.connectionStatus === 'RECONNECTING' || snap.connectionStatus === 'CONNECTING'
         ? 'reconnecting'
@@ -193,7 +330,7 @@ export class AuthBarController {
           : 'Offline';
     const offlineRetryBtnHtml =
       offline && this.onReconnect
-        ? `<button type="button" class="topbar-offline-retry-btn${reconnecting ? ' is-spinning' : ''}" id="btn-offline-reconnect"${reconnecting ? ' disabled' : ''} aria-label="${reconnecting ? 'Connecting' : 'Reconnect'}">${TOPBAR_ICON_RETRY}<span>${reconnecting ? 'Connecting...' : 'Reconnect'}</span></button>`
+        ? `<button type="button" class="topbar-offline-retry-btn${reconnecting ? ' is-spinning' : ''}" id="btn-offline-reconnect"${reconnecting ? ' disabled' : ''} aria-label="${reconnecting ? 'Connecting' : 'Reconnect'}">${ICON_RETRY}<span>${reconnecting ? 'Connecting...' : 'Reconnect'}</span></button>`
         : '';
     const offlineBarHtml = showOfflineBar
       ? `<div class="topbar-offline-bar${offlineLeaving ? ' is-leaving' : ''}" id="topbar-offline-bar" role="status" aria-live="polite">
@@ -208,60 +345,26 @@ export class AuthBarController {
     const hasOnline = !offline && snap.onlineCount !== null;
     const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
     const activeTab = this.getActiveTab?.() ?? null;
+    const dailyActive = Boolean(this.isViewingDaily?.());
     const profileActive = Boolean(this.isViewingOwnProfile?.());
     const settingsActive = Boolean(this.isViewingSettings?.());
     const debugModeOn = Boolean(this.isDebugModeEnabled?.());
     const debugLabActive = Boolean(this.isViewingDebugLab?.());
+    const loginStreak = this.getLoginStreak?.() ?? null;
+    const showMobileStreak = Boolean(snap.user && loginStreak !== null);
+    const avatarInitial = formatAvatarInitial(snap.user?.username);
 
-    const debugStripHtml =
-      debugModeOn && this.onOpenDebugLab
-        ? `<div class="topbar-debug-strip">
-            <button
-              type="button"
-              class="topbar-debug-btn${debugLabActive ? ' is-active' : ''}"
-              id="btn-open-debug-lab"
-              aria-pressed="${debugLabActive ? 'true' : 'false'}"
-            ><span class="topbar-debug-dot" aria-hidden="true"></span><span>Debug Lab</span><span class="topbar-debug-sub">Scenarios</span></button>
-          </div>`
-        : '';
+    const sidebarProfileHtml = snap.user
+      ? `<button type="button" class="sidebar-icon-btn sidebar-profile-btn${snap.user.isGuest ? ' is-guest' : ''}${profileActive ? ' is-active' : ''}" id="btn-open-profile" data-tooltip="${escapeHtml(snap.user.isGuest ? 'Guest Profile' : snap.user.username)}" title="${escapeHtml(snap.user.isGuest ? `${snap.user.username} (Guest)` : `${snap.user.username} · Profile`)}" aria-label="${escapeHtml(snap.user.isGuest ? 'Guest profile' : `Open profile for ${snap.user.username}`)}">${snap.user.isGuest ? ICON_USER : `<span class="sidebar-avatar" aria-hidden="true">${escapeHtml(avatarInitial)}</span>`}</button>`
+      : `<button type="button" class="sidebar-icon-btn" id="btn-open-login" data-tooltip="Sign In" title="${offline ? 'Offline — connect to sign in' : 'Sign In'}" aria-label="Sign In"${offline ? ' disabled' : ''}>${ICON_USER}</button>`;
 
-    const navHtml = this.onSelectTab
-      ? `<nav class="topbar-nav" aria-label="Primary navigation">
-          ${PRIMARY_TABS.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return `<button type="button" class="topbar-nav-btn${isActive ? ' is-active' : ''}" data-nav-tab="${tab.id}"${isActive ? ' aria-current="page"' : ''}>${tab.label}</button>`;
-          }).join('')}
-        </nav>`
+    const mobileProfileHtml = snap.user
+      ? `<button type="button" class="mobile-avatar-btn${snap.user.isGuest ? ' is-guest' : ''}${profileActive ? ' is-active' : ''}" id="btn-mobile-profile" aria-label="${escapeHtml(snap.user.isGuest ? 'Guest profile' : `Open profile for ${snap.user.username}`)}" title="${escapeHtml(snap.user.username)}">${snap.user.isGuest ? ICON_USER : `<span aria-hidden="true">${escapeHtml(avatarInitial)}</span>`}</button>`
+      : `<button type="button" class="mobile-avatar-btn" id="btn-mobile-login" aria-label="Sign In" title="Sign In"${offline ? ' disabled' : ''}>${ICON_USER}</button>`;
+
+    const mobileStreakHtml = showMobileStreak
+      ? `<span class="mobile-streak-pill mono" id="mobile-login-streak" title="${escapeHtml(LOGIN_STREAK_TOOLTIP)}" aria-label="${loginStreak} day login streak">${ICON_STREAK_FLAME}<span>${loginStreak}</span></span>`
       : '';
-
-    const feedbackBtnHtml = this.onOpenFeedback
-      ? `<div class="topbar-center">
-          <button
-            type="button"
-            class="topbar-feedback-pill"
-            id="btn-topbar-feedback"
-            aria-label="Send feedback"
-            title="Send feedback"
-          >${TOPBAR_ICON_FEEDBACK}<span class="topbar-feedback-label">Feedback</span></button>
-        </div>`
-      : `<div class="topbar-center"></div>`;
-
-    const settingsBtnHtml = this.onOpenSettings
-      ? `<button
-          class="topbar-icon-btn${settingsActive ? ' is-active' : ''}"
-          id="btn-open-settings"
-          type="button"
-          aria-pressed="${settingsActive ? 'true' : 'false'}"
-          aria-label="Settings"
-          title="Settings"
-        >${TOPBAR_ICON_SETTINGS}</button>`
-      : '';
-
-    const profileHtml = snap.user
-      ? snap.user.isGuest
-        ? `<button type="button" class="topbar-icon-btn topbar-profile-btn is-guest${profileActive ? ' is-active' : ''}" id="btn-open-profile" aria-label="Guest profile" title="${escapeHtml(snap.user.username)} (Guest)">${TOPBAR_ICON_USER}<span class="topbar-profile-name">Guest</span></button>`
-        : `<button type="button" class="topbar-icon-btn topbar-profile-btn${profileActive ? ' is-active' : ''}" id="btn-open-profile" title="View your profile" aria-label="Open profile for ${escapeHtml(snap.user.username)}">${TOPBAR_ICON_USER}<span class="topbar-profile-name">${escapeHtml(snap.user.username)}</span></button>`
-      : `<button type="button" class="btn btn-sm topbar-signin-btn" id="btn-open-login"${offline ? ' disabled title="Offline — connect to play online"' : ''}>Sign In</button>`;
 
     const modalHtml = this.modalMode
       ? `
@@ -296,32 +399,55 @@ export class AuthBarController {
       : '';
 
     return `
-      <header class="topbar">
-        ${debugStripHtml}
-        <div class="topbar-row">
-          <div class="topbar-left">
-            <button type="button" class="brand" id="btn-brand-home" aria-label="Back to lobby">
+      <aside class="desktop-sidebar" aria-label="Primary navigation">
+        <div class="sidebar-top">
+          <button type="button" class="brand sidebar-brand" id="btn-brand-home" aria-label="Home" title="MineDuel · Home" data-tooltip="Home">
+            <span class="brand-mark" aria-hidden="true">M</span>
+          </button>
+          <span
+            class="online-indicator sidebar-online-indicator${snap.queueMode !== null && this._isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
+            id="online-players-indicator"
+            aria-label="${escapeHtml(onlineAria)}"
+            title="${escapeHtml(onlineAria)}"
+            ${hasOnline ? '' : 'hidden'}
+          ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span></span>
+          ${showTransientConnWarning ? `<span class="topbar-conn-pill sidebar-conn-pill ${connClass}" id="topbar-conn-status" title="${connLabel}"><span class="topbar-status-dot" aria-hidden="true"></span></span>` : ''}
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main sections">
+          <button type="button" class="sidebar-icon-btn${activeTab === 'play' ? ' is-active' : ''}" data-nav-tab="play" data-tooltip="Play" title="Play" aria-label="Play"${activeTab === 'play' ? ' aria-current="page"' : ''}>${ICON_PLAY}</button>
+          <button type="button" class="sidebar-icon-btn${dailyActive ? ' is-active' : ''}" data-nav-action="daily" data-tooltip="Daily" title="Daily Challenge" aria-label="Daily Challenge"${dailyActive ? ' aria-current="page"' : ''}>${ICON_DAILY}</button>
+          <button type="button" class="sidebar-icon-btn${activeTab === 'leaderboard' ? ' is-active' : ''}" data-nav-tab="leaderboard" data-tooltip="Leaderboard" title="Leaderboard" aria-label="Leaderboard"${activeTab === 'leaderboard' ? ' aria-current="page"' : ''}>${ICON_LEADERBOARD}</button>
+          <button type="button" class="sidebar-icon-btn${activeTab === 'history' ? ' is-active' : ''}" data-nav-tab="history" data-tooltip="History" title="History" aria-label="History"${activeTab === 'history' ? ' aria-current="page"' : ''}>${ICON_HISTORY}</button>
+          <button type="button" class="sidebar-icon-btn sidebar-social-btn" id="btn-sidebar-social" data-nav-action="social" data-tooltip="Social" title="Social" aria-label="Social">${ICON_SOCIAL}</button>
+        </nav>
+
+        <div class="sidebar-utils">
+          ${debugModeOn && this.onOpenDebugLab ? `<button type="button" class="sidebar-icon-btn sidebar-debug-btn${debugLabActive ? ' is-active' : ''}" id="btn-open-debug-lab" data-tooltip="Debug Lab" title="Debug Lab" aria-label="Debug Lab" aria-pressed="${debugLabActive ? 'true' : 'false'}">${ICON_DEBUG}</button>` : ''}
+          ${this.onOpenFeedback ? `<button type="button" class="sidebar-icon-btn" id="btn-topbar-feedback" data-tooltip="Feedback" title="Feedback" aria-label="Send feedback">${ICON_FEEDBACK}</button>` : ''}
+          ${this.onOpenSettings ? `<button type="button" class="sidebar-icon-btn${settingsActive ? ' is-active' : ''}" id="btn-open-settings" data-tooltip="Settings" title="Settings" aria-label="Settings" aria-pressed="${settingsActive ? 'true' : 'false'}">${ICON_SETTINGS}</button>` : ''}
+          ${sidebarProfileHtml}
+        </div>
+      </aside>
+
+      <header class="topbar mobile-topbar">
+        <div class="mobile-topbar-row">
+          <div class="mobile-topbar-left">
+            ${mobileProfileHtml}
+            ${mobileStreakHtml}
+            ${showTransientConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="mobile-conn-status" title="${connLabel}"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
+          </div>
+          <div class="mobile-topbar-center">
+            <button type="button" class="brand mobile-brand-btn" id="btn-mobile-home" aria-label="MineDuel Home">
               <span class="brand-mark" aria-hidden="true">M</span>
               <span class="brand-title">MineDuel</span>
             </button>
-            <span
-              class="online-indicator${snap.queueMode !== null && this._isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
-              id="online-players-indicator"
-              aria-label="${escapeHtml(onlineAria)}"
-              title="${escapeHtml(onlineAria)}"
-              ${hasOnline ? '' : 'hidden'}
-            ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-text"><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span></span>
-            ${showTransientConnWarning ? `<span class="topbar-conn-pill ${connClass}" id="topbar-conn-status"><span class="topbar-status-dot" aria-hidden="true"></span><span>${connLabel}</span></span>` : ''}
           </div>
-          ${feedbackBtnHtml}
-          <div class="topbar-right">
-            ${!showOfflineBar && snap.user && snap.connectionStatus === 'DISCONNECTED' ? `<button class="btn btn-sm topbar-reconnect-btn" id="btn-reconnect" type="button">Reconnect</button>` : ''}
-            ${settingsBtnHtml}
-            ${profileHtml}
+          <div class="mobile-topbar-right">
+            <button type="button" class="topbar-icon-btn mobile-social-btn" id="btn-mobile-social" data-nav-action="social" aria-label="Social" title="Social">${ICON_SOCIAL}</button>
           </div>
         </div>
         ${offlineBarHtml}
-        ${navHtml}
       </header>
       ${modalHtml}
     `;
@@ -332,12 +458,29 @@ export class AuthBarController {
     void this._onToggleAnimations;
     void this._onLogout;
 
-    root.querySelector('#btn-brand-home')?.addEventListener('click', () => this.onHome());
+    root.querySelector('#btn-brand-home')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onHome();
+    });
+    root.querySelector('#btn-mobile-home')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onHome();
+    });
     root.querySelector('#btn-open-debug-lab')?.addEventListener('click', () => this.onOpenDebugLab?.());
-    root.querySelectorAll?.<HTMLElement>('.topbar-nav [data-nav-tab]')?.forEach((btn) => {
+    root.querySelectorAll?.<HTMLElement>('.sidebar-nav [data-nav-tab]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.navTab as PrimaryTab | undefined;
         if (tab) this.onSelectTab?.(tab);
+      });
+    });
+    root.querySelectorAll?.<HTMLElement>('[data-nav-action="daily"]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.onOpenDaily?.();
+      });
+    });
+    root.querySelectorAll?.<HTMLElement>('[data-nav-action="social"]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleSocialPlaceholderClick();
       });
     });
     root.querySelector('#btn-topbar-feedback')?.addEventListener('click', () => this.onOpenFeedback?.());
@@ -346,13 +489,10 @@ export class AuthBarController {
       this.client.clearError();
       this.onReconnect?.();
     });
-    root.querySelector('#btn-reconnect')?.addEventListener('click', () => {
-      this.client.clearError();
-      this.client.connectSocket();
-    });
     root.querySelector('#btn-open-login')?.addEventListener('click', () => this.openModal('login'));
-    root.querySelector('#btn-open-register')?.addEventListener('click', () => this.openModal('register'));
+    root.querySelector('#btn-mobile-login')?.addEventListener('click', () => this.openModal('login'));
     root.querySelector('#btn-open-profile')?.addEventListener('click', () => this.onOpenProfile?.());
+    root.querySelector('#btn-mobile-profile')?.addEventListener('click', () => this.onOpenProfile?.());
     root.querySelector('#btn-close-modal')?.addEventListener('click', () => this.closeModal());
     root.querySelector('#auth-backdrop')?.addEventListener('click', (ev) => {
       if (ev.target === ev.currentTarget) this.closeModal();

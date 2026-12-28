@@ -8,6 +8,7 @@ import {
   type MatchSummaryRecord,
 } from '@minesweeper/protocol';
 import type { PrimaryTab } from './brandNav';
+import { ICON_STREAK_FLAME, LOGIN_STREAK_TOOLTIP } from './authBar';
 import {
   loadLobbyMode,
   loadLobbyRanked,
@@ -27,7 +28,7 @@ function formatOnlineAriaLabel(count: number | null): string {
 
 export class LobbyViewController {
   private joinCode = '';
-  private activeTab: PrimaryTab = 'play';
+  private activeTab: PrimaryTab = 'home';
   private selectedMode: GameMode = loadLobbyMode();
   private selectedRanked: boolean | null = loadLobbyRanked();
 
@@ -69,6 +70,7 @@ export class LobbyViewController {
     private readonly onReturnToRoom?: (roomCode: string) => void,
     private readonly onLeaveActiveRoom?: () => void,
     private readonly onOpenDaily?: () => void,
+    private readonly onGoToHistory?: () => void,
   ) {}
 
   private resolveActiveRoom(snap: ClientSnapshot): ActiveRoomSummary | null {
@@ -105,6 +107,10 @@ export class LobbyViewController {
 
   getActiveTab(): PrimaryTab {
     return this.activeTab;
+  }
+
+  getLoginStreak(): number | null {
+    return this.dailyOverview?.streaks?.loginStreak ?? null;
   }
 
   private resolveEffectiveRanked(snap: ClientSnapshot): boolean {
@@ -344,6 +350,188 @@ export class LobbyViewController {
     `;
   }
 
+  private renderHome(snap: ClientSnapshot): string {
+    const offline = Boolean(this.isOffline?.());
+    const dv = this.dailyOverview;
+    const attempt = dv?.myAttempt ?? null;
+    const streaks = dv?.streaks ?? null;
+    const savedSolo = this.getSavedSoloRun?.() ?? null;
+    const soloBest = this.getSoloBestSummary?.() ?? null;
+    const user = snap.user;
+    const isRegistered = Boolean(user && !user.isGuest);
+    const avatarInitial = user?.username ? user.username.trim().charAt(0).toUpperCase() || 'M' : 'M';
+    const hasOnline = !offline && snap.onlineCount !== null;
+    const onlineAria = formatOnlineAriaLabel(snap.onlineCount);
+
+    const loginStreakDays = streaks?.loginStreak ?? 0;
+    const loginStreakBadge = user
+      ? `<span class="streak-pill mono" id="home-login-streak" title="${escapeHtml(LOGIN_STREAK_TOOLTIP)}" aria-label="Daily Login Streak: ${loginStreakDays} ${loginStreakDays === 1 ? 'day' : 'days'}">${ICON_STREAK_FLAME}<span>${loginStreakDays} ${loginStreakDays === 1 ? 'Day' : 'Days'}</span></span>`
+      : '';
+
+    const profileStripHtml = user
+      ? `
+        <section class="play-card home-profile-strip" aria-label="Player overview">
+          <div class="home-profile-left">
+            <button type="button" class="home-avatar-btn" id="btn-home-profile" aria-label="Open profile for ${escapeHtml(user.username)}">
+              <span class="home-avatar" aria-hidden="true">${escapeHtml(avatarInitial)}</span>
+              <span class="home-profile-meta">
+                <strong class="home-username">${escapeHtml(user.username)}</strong>
+                <span class="muted mono home-user-sub">${user.isGuest ? 'Guest account' : `${user.noGuessElo ?? 1200} NG · ${user.classicElo ?? 1200} CL`}</span>
+              </span>
+            </button>
+          </div>
+          <div class="home-profile-right">
+            <span
+              class="play-online-indicator home-online-indicator${!offline && snap.queueMode !== null && this.isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
+              id="play-online-indicator"
+              aria-label="${escapeHtml(onlineAria)}"
+              ${hasOnline ? '' : 'hidden'}
+            ><span class="online-indicator-dot" aria-hidden="true"></span><span class="mono" id="play-online-count">${hasOnline ? String(snap.onlineCount) : ''}</span> online</span>
+            ${loginStreakBadge}
+          </div>
+        </section>
+      `
+      : `
+        <section class="play-card home-profile-strip" aria-label="Welcome">
+          <div class="home-profile-left">
+            <span class="home-avatar" aria-hidden="true">M</span>
+            <span class="home-profile-meta">
+              <strong class="home-username">MineDuel</strong>
+              <span class="muted home-user-sub">${offline ? 'Offline — Solo Play is ready.' : 'Live 1v1 &amp; daily No-Guess Minesweeper.'}</span>
+            </span>
+          </div>
+          <div class="home-profile-right">
+            <button type="button" class="btn btn-sm" id="btn-hero-guest"${offline ? ' disabled' : ''}>Play as Guest</button>
+            <button type="button" class="btn btn-sm" id="btn-home-signin"${offline ? ' disabled' : ''}>Sign In</button>
+          </div>
+        </section>
+      `;
+
+    const resumeCardHtml = savedSolo
+      ? `
+        <section class="play-card home-resume-card" id="home-resume-card" aria-label="Resume solo game">
+          <div class="play-card-head">
+            <h2 class="play-card-title">Resume Solo Game</h2>
+            <span class="play-card-meta mono">${escapeHtml(formatSavedRunClock(savedSolo.elapsedMs))}</span>
+          </div>
+          <div class="solo-play-row">
+            <p class="play-card-desc">${escapeHtml(savedSolo.mode === 'no_guess' ? 'No-Guess' : 'Classic')} · ${savedSolo.boardConfig.width}×${savedSolo.boardConfig.height} / ${savedSolo.boardConfig.mines}</p>
+            <div class="solo-play-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-home-resume-solo">Resume</button>
+              <button type="button" class="btn btn-sm" id="btn-home-open-solo">Solo Menu</button>
+            </div>
+          </div>
+        </section>
+      `
+      : '';
+
+    const dailyStatusLabel = attempt
+      ? attempt.status === 'SOLVED' && attempt.timeMs !== null
+        ? `Solved · ${formatTimeMs(attempt.timeMs, 2)}`
+        : 'DNF'
+      : 'Unplayed';
+    const dailyStatusCls = attempt
+      ? attempt.status === 'SOLVED'
+        ? 'is-win'
+        : 'is-loss'
+      : '';
+    const dailyBoardStreak = streaks?.boardStreak ?? 0;
+    const dailyBodyText = streaks
+      ? `Board Streak: ${dailyBoardStreak} ${dailyBoardStreak === 1 ? 'day' : 'days'}`
+      : '16×16 · 40 mines · No-Guess · One ranked attempt daily.';
+    const dailyCtaText = attempt ? 'View Daily' : 'Play Daily';
+
+    const dailyCardHtml = `
+      <section class="play-card home-daily-card${offline ? ' is-offline-card' : ''}" id="home-daily-card" aria-labelledby="home-daily-title">
+        <div class="play-card-head">
+          <div class="row" style="gap:8px;align-items:center">
+            <h2 class="play-card-title" id="home-daily-title">Daily Challenge</h2>
+            <span class="result-outcome-tag mono ${dailyStatusCls}" id="home-daily-status">${escapeHtml(dailyStatusLabel)}</span>
+          </div>
+          <span class="play-card-meta mono">${dv ? escapeHtml(`${dv.date} UTC`) : '16×16 · 40'}</span>
+        </div>
+        <div class="solo-play-row">
+          <p class="play-card-desc mono" id="home-daily-board-streak">${escapeHtml(dailyBodyText)}</p>
+          <div class="solo-play-actions">
+            <button type="button" class="btn btn-sm play-secondary-btn" id="btn-open-daily"${offline ? ' disabled' : ''}>${dailyCtaText}</button>
+          </div>
+        </div>
+      </section>
+    `;
+
+    const statsCardHtml = `
+      <section class="play-card home-stats-card" id="home-stats-card" aria-labelledby="home-stats-title">
+        <div class="play-card-head">
+          <h2 class="play-card-title" id="home-stats-title">Stats &amp; Ratings</h2>
+          ${soloBest ? `<span class="play-card-meta mono">${escapeHtml(soloBest)}</span>` : ''}
+        </div>
+        <div class="home-stats-grid">
+          <div class="home-stat-cell">
+            <span class="home-stat-label">No-Guess Elo</span>
+            <span class="home-stat-value mono">${isRegistered ? (user?.noGuessElo ?? 1200) : '—'}</span>
+            <span class="home-stat-sub mono muted">${isRegistered ? `${user?.noGuessWins ?? 0}-${user?.noGuessLosses ?? 0}-${user?.noGuessDraws ?? 0}` : 'Registered only'}</span>
+          </div>
+          <div class="home-stat-cell">
+            <span class="home-stat-label">Classic Elo</span>
+            <span class="home-stat-value mono">${isRegistered ? (user?.classicElo ?? 1200) : '—'}</span>
+            <span class="home-stat-sub mono muted">${isRegistered ? `${user?.classicWins ?? 0}-${user?.classicLosses ?? 0}-${user?.classicDraws ?? 0}` : 'Registered only'}</span>
+          </div>
+          <div class="home-stat-cell">
+            <span class="home-stat-label">Best Daily</span>
+            <span class="home-stat-value mono">${streaks && streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—'}</span>
+            <span class="home-stat-sub mono muted">${streaks ? `${streaks.totalDailySolved} solved` : 'Daily board'}</span>
+          </div>
+        </div>
+      </section>
+    `;
+
+    const recentSlice = user ? this.recentMatches.slice(0, 3) : [];
+    const recentHtml =
+      recentSlice.length > 0
+        ? `
+          <section class="play-card home-recent-card" id="home-recent-card" aria-labelledby="home-recent-title">
+            <div class="play-card-head">
+              <h2 class="play-card-title" id="home-recent-title">Recent Activity</h2>
+              <button type="button" class="player-link home-view-all-btn" id="btn-home-view-history">View all</button>
+            </div>
+            ${renderMatchHistoryList(
+              recentSlice.map((m) => {
+                const myId = user!.userId;
+                const selfEntry = m.players.find((p) => p.userId === myId) ?? m.players[0];
+                const oppEntry = m.players.find((p) => p.userId !== myId) ?? m.players[1];
+                const oppName = oppEntry?.username ?? '?';
+                return {
+                  outcome: m.winnerUserId === null ? 'DRAW' : m.winnerUserId === myId ? 'WIN' : 'LOSS',
+                  selfScore: selfEntry ? (m.finalScores[selfEntry.userId] ?? 0) : 0,
+                  opponentScore: oppEntry ? (m.finalScores[oppEntry.userId] ?? 0) : 0,
+                  opponentUsername: oppName,
+                  opponentIsGuest: oppEntry?.isGuest ?? oppName.startsWith('Guest-'),
+                  mode: m.mode,
+                  isRanked: m.isRanked,
+                  bestOf: m.bestOf,
+                  boardConfig: m.boardConfig,
+                  clearTimeMs: null,
+                  eloDelta: null,
+                  replayIds: m.replayIds.filter(Boolean),
+                };
+              }),
+              { showEloColumn: false },
+            )}
+          </section>
+        `
+        : '';
+
+    return `
+      <div class="home-page stack" id="home-tab-root">
+        ${profileStripHtml}
+        ${resumeCardHtml}
+        ${dailyCardHtml}
+        ${statsCardHtml}
+        ${recentHtml}
+      </div>
+    `;
+  }
+
   private renderPlay(snap: ClientSnapshot): string {
     const offline = Boolean(this.isOffline?.());
     const disabledAttr = offline || !snap.user || snap.connectionStatus !== 'CONNECTED' ? 'disabled' : '';
@@ -450,41 +638,6 @@ export class LobbyViewController {
 
           <button type="button" class="${cta.cls}" id="btn-play-find-match"${cta.disabled ? ' disabled' : ''}>${cta.label}</button>
         </section>
-
-        ${
-          this.onOpenDaily
-            ? (() => {
-                const dv = this.dailyOverview;
-                const attempt = dv?.myAttempt ?? null;
-                const streaks = dv?.streaks ?? null;
-                const metaText = attempt
-                  ? attempt.status === 'SOLVED' && attempt.timeMs !== null
-                    ? `Solved · ${formatTimeMs(attempt.timeMs, 2)}`
-                    : 'DNF · Practice'
-                  : dv
-                    ? `${dv.date} UTC`
-                    : `${RANKED_BOARD_CONFIG.width}×${RANKED_BOARD_CONFIG.height} · ${RANKED_BOARD_CONFIG.mines} mines`;
-                const streakNote = streaks
-                  ? `Board streak ${streaks.boardStreak} · Login streak ${streaks.loginStreak}`
-                  : 'One ranked No-Guess board every UTC day.';
-                const btnText = attempt ? 'View Daily' : 'Play Daily';
-                return `
-                  <section class="play-card daily-lobby-card${offline ? ' is-offline-card' : ''}" id="card-open-daily" aria-labelledby="play-daily-title">
-                    <div class="play-card-head">
-                      <h2 class="play-card-title" id="play-daily-title">Daily Challenge</h2>
-                      <span class="play-card-meta mono" id="daily-lobby-meta">${escapeHtml(metaText)}</span>
-                    </div>
-                    <div class="solo-play-row">
-                      <p class="play-card-desc">${escapeHtml(streakNote)}</p>
-                      <div class="solo-play-actions">
-                        <button type="button" class="btn play-secondary-btn" id="btn-open-daily"${offline ? ' disabled' : ''}>${btnText}</button>
-                      </div>
-                    </div>
-                  </section>
-                `;
-              })()
-            : ''
-        }
 
         <section class="play-card solo-play-card" id="card-open-solo" aria-labelledby="play-solo-title">
           <div class="play-card-head">
@@ -672,6 +825,9 @@ export class LobbyViewController {
 
   render(snap: ClientSnapshot): string {
     const queueDock = this.renderQueueDock(snap);
+    if (this.activeTab === 'home') {
+      return `${queueDock}${this.renderHome(snap)}`;
+    }
     if (this.activeTab === 'leaderboard') {
       return `${queueDock}${this.renderLeaderboard()}`;
     }
@@ -842,6 +998,28 @@ export class LobbyViewController {
 
     root.querySelector('#btn-open-daily')?.addEventListener('click', () => {
       this.onOpenDaily?.();
+    });
+    root.querySelector('#btn-home-signin')?.addEventListener('click', () => {
+      this.onOpenAuth('login');
+    });
+    root.querySelector('#btn-home-profile')?.addEventListener('click', () => {
+      const username = this.client.getSnapshot().user?.username;
+      if (username) this.onOpenProfile?.(username);
+    });
+    root.querySelector('#btn-home-resume-solo')?.addEventListener('click', () => {
+      this.onResumeSolo?.();
+    });
+    root.querySelector('#btn-home-open-solo')?.addEventListener('click', () => {
+      this.onOpenSolo?.();
+    });
+    root.querySelector('#btn-home-view-history')?.addEventListener('click', () => {
+      if (this.onGoToHistory) {
+        this.onGoToHistory();
+      } else {
+        this.activeTab = 'history';
+        void this.refreshData();
+        this.onRerender();
+      }
     });
   }
 }

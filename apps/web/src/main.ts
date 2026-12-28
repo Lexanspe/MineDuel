@@ -268,7 +268,7 @@ const triggerPreMatchWipe = (targetMatchId: string, bestOf: number): void => {
   });
 };
 let lastProfileRenderKey = '';
-let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'play';
+let activeTab: PrimaryTab = initialRoute.view === 'lobby' ? initialRoute.tab : 'home';
 let currentNavTab: PrimaryTab | null = activeTab;
 router.init(initialRoute);
 const hydratedInitialRoute = router.getCurrentRoute();
@@ -935,6 +935,11 @@ const render = (): void => {
   }
 
   const hideBottomNav = inGameplay || activeView === 'replay' || activeView === 'debug_lab';
+  const showMobilePlayCta =
+    !hideBottomNav &&
+    activeView !== 'room' &&
+    !(activeView === 'lobby' && activeTab === 'play');
+  appShell.classList.toggle('has-mobile-play-cta', showMobilePlayCta);
   bottomNavSlot.hidden = hideBottomNav;
   if (!hideBottomNav) {
     const bottomNavKey = authBar.getBottomNavKey();
@@ -1214,6 +1219,7 @@ const closeAllOverlaysSilently = (): void => {
   feedbackModal.close(true);
   replayView.closeInspectFromHistory(mainSlot);
   authBar.closeModal(true);
+  authBar.closeMoreMenu();
   confirmModal = null;
 };
 
@@ -1336,6 +1342,10 @@ window.addEventListener('keydown', (ev) => {
     authBar.isModalOpen() ||
     feedbackModal.isModalOpen()
   ) {
+    return;
+  }
+  if (ev.key === 'Escape' && authBar.isMoreMenuOpen()) {
+    authBar.closeMoreMenu();
     return;
   }
   if (ev.key === 'Escape' && confirmModal !== null) {
@@ -1508,7 +1518,7 @@ const applyRoute = (route: AppRoute): void => {
   }
 };
 
-const navigateBackOrFallback = (fallback: AppRoute = { view: 'lobby', tab: 'play' }): void => {
+const navigateBackOrFallback = (fallback: AppRoute = { view: 'lobby', tab: 'home' }): void => {
   router.goBackOrFallback(fallback, (route) => applyRoute(route));
 };
 
@@ -1781,15 +1791,16 @@ const goHome = (): void => {
     !viewingReplay &&
     !viewingProfile &&
     !viewingSolo &&
+    !viewingDaily &&
     !viewingSettings &&
     !viewingDebugLab &&
     !snap.match &&
     !snap.room &&
-    activeTab !== 'play'
+    activeTab !== 'home'
   ) {
-    activeTab = 'play';
-    lobbyView.setActiveTab('play');
-    router.push({ view: 'lobby', tab: 'play' });
+    activeTab = 'home';
+    lobbyView.setActiveTab('home');
+    router.push({ view: 'lobby', tab: 'home' });
     render();
     return;
   }
@@ -1829,10 +1840,10 @@ const goHome = (): void => {
     if (decision.closeDebugLab) viewingDebugLab = false;
     if (decision.leaveRoom) client.leaveRoom();
     if (decision.clearMatch) client.clearMatchView();
-    activeTab = 'play';
-    lobbyView.setActiveTab('play');
+    activeTab = 'home';
+    lobbyView.setActiveTab('home');
     clearRoomQueryParam();
-    router.push({ view: 'lobby', tab: 'play' });
+    router.push({ view: 'lobby', tab: 'home' });
     void lobbyView.refreshData();
     render();
   };
@@ -1862,10 +1873,10 @@ const handleLogout = (): void => {
   viewingDaily = false;
   viewingSettings = false;
   viewingDebugLab = false;
-  activeTab = 'play';
-  lobbyView.setActiveTab('play');
+  activeTab = 'home';
+  lobbyView.setActiveTab('home');
   clearRoomQueryParam();
-  router.replace({ view: 'lobby', tab: 'play' });
+  router.replace({ view: 'lobby', tab: 'home' });
   client.connectPresence();
   render();
 };
@@ -1945,6 +1956,27 @@ const authBar = new AuthBarController(
       networkStatus.reportNetworkFailure();
     }
   },
+  () => viewingDaily,
+  () => openDaily(),
+  () => lobbyView.getLoginStreak(),
+  () => {
+    const snap = client.getSnapshot();
+    const inGameplay =
+      Boolean(snap.match) ||
+      (viewingSolo && soloView.isPlaying()) ||
+      (viewingDaily && dailyView.isPlaying());
+    if (inGameplay || viewingReplay || viewingDebugLab || (viewingRoom && Boolean(snap.room))) {
+      return false;
+    }
+    const isLobbyPlay =
+      !viewingSettings &&
+      !viewingProfile &&
+      !viewingSolo &&
+      !viewingDaily &&
+      activeTab === 'play';
+    return !isLobbyPlay;
+  },
+  () => selectTab('play'),
 );
 const openDebugLab = (pushUrl = true): void => {
   if (!debugModeEnabled) return;
@@ -2209,6 +2241,7 @@ const lobbyView = new LobbyViewController(
     render();
   },
   () => openDaily(),
+  () => selectTab('history'),
 );
 const roomView = new RoomViewController(
   client,
@@ -2218,7 +2251,7 @@ const roomView = new RoomViewController(
     viewingRoom = false;
     client.leaveRoom();
     clearRoomQueryParam();
-    navigateBackOrFallback({ view: 'lobby', tab: 'play' });
+    navigateBackOrFallback({ view: 'lobby', tab: 'home' });
   },
 );
 const toggleUiTheme = (): void => {
@@ -2405,9 +2438,9 @@ const dailyView = new DailyViewController(
   client,
   () => {
     viewingDaily = false;
-    activeTab = 'play';
-    lobbyView.setActiveTab('play');
-    router.push({ view: 'lobby', tab: 'play' });
+    activeTab = 'home';
+    lobbyView.setActiveTab('home');
+    router.push({ view: 'lobby', tab: 'home' });
     void lobbyView.refreshData();
     render();
   },
@@ -2453,10 +2486,10 @@ const replayView = new ReplayViewController(
     if (cur.match && cur.match.matchEnded !== null) {
       client.clearMatchView();
     }
-    activeTab = 'play';
-    lobbyView.setActiveTab('play');
+    activeTab = 'home';
+    lobbyView.setActiveTab('home');
     clearRoomQueryParam();
-    router.push({ view: 'lobby', tab: 'play' });
+    router.push({ view: 'lobby', tab: 'home' });
     void lobbyView.refreshData();
     render();
   },
@@ -2703,7 +2736,7 @@ const handleReconnectOnline = async (): Promise<void> => {
   if (installedAndroidApp && !hasCheckedAppUpdate) {
     void checkForAppUpdate(false);
   }
-  if (lastRenderedView === 'lobby' && (activeTab === 'leaderboard' || activeTab === 'history')) {
+  if (lastRenderedView === 'lobby' && (activeTab === 'home' || activeTab === 'leaderboard' || activeTab === 'history')) {
     void lobbyView.refreshData();
   }
   if (lastRenderedView === 'profile') {

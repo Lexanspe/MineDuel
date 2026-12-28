@@ -593,7 +593,6 @@ export class DailyViewController {
           <span class="solo-metric-chip"><strong>${res.threeBv}</strong> 3BV</span>
           <span class="solo-metric-chip"><strong>${res.threeBvPerSec.toFixed(2)}</strong> /s</span>
           <span class="solo-metric-chip"><strong>${res.streaks.boardStreak}</strong> board streak</span>
-          <span class="solo-metric-chip"><strong>${res.streaks.loginStreak}</strong> login streak</span>
         </div>
         ${this.error ? `<div class="toast-error" style="margin:6px 0 0">${escapeHtml(this.error)}</div>` : ''}
         <div class="row result-actions solo-result-actions">
@@ -686,9 +685,9 @@ export class DailyViewController {
 
     const streaksHtml = streaks
       ? `
-        <section class="play-card daily-streaks-card" aria-label="Daily streaks">
+        <section class="play-card daily-streaks-card" aria-label="Daily stats">
           <div class="play-card-head">
-            <h2 class="play-card-title">Streaks &amp; Stats</h2>
+            <h2 class="play-card-title">Daily Stats</h2>
           </div>
           <div class="daily-streak-grid">
             <div class="daily-streak-cell">
@@ -697,14 +696,14 @@ export class DailyViewController {
               <span class="daily-streak-sub mono muted">Best ${streaks.maxBoardStreak}</span>
             </div>
             <div class="daily-streak-cell">
-              <span class="daily-streak-label">Daily Login Streak</span>
-              <span class="daily-streak-value mono">${streaks.loginStreak} ${streaks.loginStreak === 1 ? 'day' : 'days'}</span>
-              <span class="daily-streak-sub mono muted">Best ${streaks.maxLoginStreak}</span>
-            </div>
-            <div class="daily-streak-cell">
               <span class="daily-streak-label">Best Daily Time</span>
               <span class="daily-streak-value mono">${streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—'}</span>
-              <span class="daily-streak-sub mono muted">${streaks.totalDailySolved} solved</span>
+              <span class="daily-streak-sub mono muted">Personal best</span>
+            </div>
+            <div class="daily-streak-cell">
+              <span class="daily-streak-label">Solved</span>
+              <span class="daily-streak-value mono">${streaks.totalDailySolved}</span>
+              <span class="daily-streak-sub mono muted">Total clears</span>
             </div>
           </div>
         </section>
@@ -737,16 +736,11 @@ export class DailyViewController {
     return `
       <div class="daily-page stack" id="daily-overview-root">
         <div class="play-card daily-header-card">
-          <div class="row" style="gap:10px;align-items:center">
-            <button type="button" class="btn btn-sm" id="btn-daily-back">← Back</button>
-            <div>
-              <div class="row" style="gap:8px;align-items:center">
-                <h1 class="daily-title">Daily Challenge</h1>
-                ${ov ? `<span class="pill mono">${escapeHtml(ov.date)} UTC</span>` : ''}
-              </div>
-              <div class="muted mono" style="font-size:11.5px;margin-top:2px">Resets in <span id="daily-reset-countdown">${countdown}</span></div>
-            </div>
-          </div>
+          <button type="button" class="btn btn-sm" id="btn-daily-back">← Back</button>
+          <h1 class="daily-title">Daily Challenge</h1>
+          ${ov ? `<span class="pill mono daily-date-pill">${escapeHtml(ov.date)} UTC</span>` : ''}
+          <span class="muted mono daily-countdown" id="daily-reset-countdown" title="Time until UTC reset">${countdown}</span>
+          <div class="spacer"></div>
           <button type="button" class="btn btn-sm" id="btn-daily-refresh"${this.isOffline?.() ? ' disabled' : ''}>Refresh</button>
         </div>
 

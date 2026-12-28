@@ -280,6 +280,7 @@ describe('Offline Mode & Service Worker', () => {
       () => {},
       () => offline,
     );
+    lobby.setActiveTab('play');
     const playHtml = lobby.render(makeSnap());
     expect(playHtml).toContain('Offline — connect to play online');
     expect(playHtml).toMatch(/id="btn-play-find-match"[^>]*disabled/);
@@ -615,6 +616,7 @@ describe('Offline Mode & Service Worker', () => {
       () => reconnecting,
       onRetry,
     );
+    lobby.setActiveTab('play');
     const lobbyHtml = lobby.render(cachedUserSnap);
     expect(lobbyHtml).not.toContain('id="btn-hero-guest"');
     expect(lobbyHtml).not.toContain('id="btn-hero-register"');

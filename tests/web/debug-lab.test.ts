@@ -381,7 +381,7 @@ describe('Debug Scenario Sandbox', () => {
     debugOn = true;
     const htmlOn = auth.render(makeSnap());
     expect(htmlOn).toContain('id="btn-open-debug-lab"');
-    expect(htmlOn.indexOf('id="btn-open-debug-lab"')).toBeLessThan(htmlOn.indexOf('class="topbar-nav"'));
+    expect(htmlOn.indexOf('id="btn-open-debug-lab"')).toBeGreaterThan(htmlOn.indexOf('class="sidebar-utils"'));
     expect(auth.getRenderKey(makeSnap())).not.toBe(keyOff);
 
     expect(parseUrlToRoute('/debug-lab', '')).toEqual({ view: 'debug_lab' });

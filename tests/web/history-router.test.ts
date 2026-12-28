@@ -90,7 +90,8 @@ class FakeHistoryHarness {
 describe('HistoryRouter', () => {
   it('parses and serializes every route while preserving ?room invite deep links', () => {
     const cases: Array<{ url: string; route: AppRoute }> = [
-      { url: '/', route: { view: 'lobby', tab: 'play' } },
+      { url: '/', route: { view: 'lobby', tab: 'home' } },
+      { url: '/play', route: { view: 'lobby', tab: 'play' } },
       { url: '/leaderboard', route: { view: 'lobby', tab: 'leaderboard' } },
       { url: '/history', route: { view: 'lobby', tab: 'history' } },
       { url: '/settings', route: { view: 'settings' } },
@@ -123,7 +124,7 @@ describe('HistoryRouter', () => {
 
   it('deduplicates consecutive entries and returns accurately across multi-step Back/Forward stacks', () => {
     const h = new FakeHistoryHarness('/');
-    h.router.push({ view: 'lobby', tab: 'play' }); // duplicate noop
+    h.router.push({ view: 'lobby', tab: 'home' }); // duplicate noop
     expect(h.stack).toHaveLength(1);
 
     h.router.push({ view: 'lobby', tab: 'history' });
@@ -148,10 +149,10 @@ describe('HistoryRouter', () => {
       previousRoute: { view: 'replay', replayId: 'rep_2', seriesReplayIds: ['rep_1', 'rep_2'] },
       closedOverlay: null,
     });
-    // Back from History -> Play
+    // Back from History -> Home
     expect(h.browserBack()).toEqual({
       type: 'navigate',
-      route: { view: 'lobby', tab: 'play' },
+      route: { view: 'lobby', tab: 'home' },
       previousRoute: { view: 'lobby', tab: 'history' },
       closedOverlay: null,
     });
@@ -159,19 +160,19 @@ describe('HistoryRouter', () => {
     expect(h.browserForward()).toEqual({
       type: 'navigate',
       route: { view: 'lobby', tab: 'history' },
-      previousRoute: { view: 'lobby', tab: 'play' },
+      previousRoute: { view: 'lobby', tab: 'home' },
       closedOverlay: null,
     });
   });
 
-  it('falls back to Play when goBackOrFallback is triggered on a direct deep link', () => {
+  it('falls back to Home when goBackOrFallback is triggered on a direct deep link', () => {
     const h = new FakeHistoryHarness('/settings');
     expect(h.router.canGoBack()).toBe(false);
     let fallbackRoute: AppRoute | null = null;
-    h.router.goBackOrFallback({ view: 'lobby', tab: 'play' }, (r) => {
+    h.router.goBackOrFallback({ view: 'lobby', tab: 'home' }, (r) => {
       fallbackRoute = r;
     });
-    expect(fallbackRoute).toEqual({ view: 'lobby', tab: 'play' });
+    expect(fallbackRoute).toEqual({ view: 'lobby', tab: 'home' });
     expect(h.currentUrl()).toBe('/');
   });
 
@@ -219,8 +220,8 @@ describe('HistoryRouter', () => {
     expect(h.router.getCurrentOverlay()).toBe('confirm_leave_match');
     expect(h.currentUrl()).toBe('/match');
 
-    // Accepting "Forfeit & Leave" replaces the confirm overlay entry cleanly with Play (no stale modal entry).
-    h.router.push({ view: 'lobby', tab: 'play' });
+    // Accepting "Forfeit & Leave" replaces the confirm overlay entry cleanly with Home (no stale modal entry).
+    h.router.push({ view: 'lobby', tab: 'home' });
     expect(h.currentUrl()).toBe('/');
     expect(h.router.getCurrentOverlay()).toBeNull();
     expect(h.stack[h.cursor]?.state.overlay).toBeNull();

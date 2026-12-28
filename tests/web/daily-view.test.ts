@@ -120,10 +120,10 @@ describe('DailyViewController', () => {
     const html = ctrl.render(makeSnapshot());
     expect(html).toContain('Daily Board Streak');
     expect(html).toContain('3 days');
-    expect(html).toContain('Daily Login Streak');
-    expect(html).toContain('7 days');
     expect(html).toContain('Best 5');
-    expect(html).toContain('Best 9');
+    expect(html).toContain('Best Daily Time');
+    expect(html).toContain('12');
+    expect(html).not.toContain('Daily Login Streak');
     expect(html).toContain('Replay Private');
     expect(html).toContain('Private');
     expect(html).toContain('id="btn-daily-share"');
