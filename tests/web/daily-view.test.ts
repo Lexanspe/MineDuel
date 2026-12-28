@@ -106,17 +106,21 @@ describe('DailyViewController', () => {
       shareDaily,
     } as unknown as GameClient;
 
+    const onRerender = vi.fn();
     const ctrl = new DailyViewController(
       client,
       vi.fn(),
       vi.fn(),
       vi.fn(),
       vi.fn(),
-      vi.fn(),
+      onRerender,
       () => false,
     );
 
     await ctrl.loadOverview();
+    const rendersAfterFirstLoad = onRerender.mock.calls.length;
+    await ctrl.loadOverview();
+    expect(onRerender.mock.calls.length).toBe(rendersAfterFirstLoad);
     const html = ctrl.render(makeSnapshot());
     expect(html).toContain('Daily Board Streak');
     expect(html).toContain('3 days');

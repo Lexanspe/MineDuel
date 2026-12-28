@@ -1026,7 +1026,17 @@ const render = (): void => {
   renderConfirmModal(snap);
 
   // 4. Handle view transitions cleanly.
+  const TOP_LEVEL_TAB_VIEWS = new Set(['lobby', 'daily', 'profile', 'settings']);
+  const prevRenderedView = lastRenderedView;
   const viewChanged = activeView !== lastRenderedView;
+  const isTabToTabSwitch =
+    viewChanged &&
+    prevRenderedView !== null &&
+    TOP_LEVEL_TAB_VIEWS.has(prevRenderedView) &&
+    TOP_LEVEL_TAB_VIEWS.has(activeView);
+  if (isTabToTabSwitch) {
+    mainSlot.classList.remove('view-enter');
+  }
   if (viewChanged && !isWaitingForPreMatchCover) {
     if (activeView === 'match' && lastRenderedView === 'replay') {
       replayView.dismissInspectForTransition(mainSlot);
@@ -1087,7 +1097,7 @@ const render = (): void => {
     mainSlot.innerHTML = lobbyView.render(snap);
     lobbyView.bind(mainSlot);
     lobbyView.syncQueueTicker(snap, mainSlot);
-    if (viewChanged && !matchWipe.isActive()) triggerMainEnter();
+    if (viewChanged && !isTabToTabSwitch && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -1119,7 +1129,9 @@ const render = (): void => {
     profileView.bind(mainSlot);
     if (profileView.shouldAnimateEnter()) {
       profileView.markEnterAnimated();
-      triggerMainEnter();
+      if (!isTabToTabSwitch && !(prevRenderedView === null && lastRenderedView === 'profile')) {
+        triggerMainEnter();
+      }
     }
     return;
   }
@@ -1144,7 +1156,7 @@ const render = (): void => {
     lastDailyMountKey = dailyMountKey;
     mainSlot.innerHTML = dailyView.render(snap);
     dailyView.bind(mainSlot);
-    if (viewChanged) triggerMainEnter();
+    if (viewChanged && !isTabToTabSwitch) triggerMainEnter();
     return;
   }
 
@@ -1155,7 +1167,7 @@ const render = (): void => {
     }
     mainSlot.innerHTML = settingsView.render(snap);
     settingsView.bind(mainSlot);
-    if (viewChanged && enableAnimations) {
+    if (viewChanged && !isTabToTabSwitch && enableAnimations) {
       mainSlot.querySelector('#settings-root')?.classList.add('settings-enter');
     }
     return;

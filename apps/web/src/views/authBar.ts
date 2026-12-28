@@ -54,6 +54,20 @@ export function handleSocialPlaceholderClick(): null {
   return null;
 }
 
+export const DESKTOP_SIDEBAR_COLLAPSED_PX = 64;
+export const DESKTOP_SIDEBAR_HOVER_TRIGGER_PX = DESKTOP_SIDEBAR_COLLAPSED_PX * 2;
+export const DESKTOP_SIDEBAR_EXPANDED_PX = 212;
+
+export function computeDesktopSidebarExpanded(
+  clientX: number,
+  currentlyExpanded: boolean,
+): boolean {
+  if (!Number.isFinite(clientX) || clientX < 0) return false;
+  return currentlyExpanded
+    ? clientX <= DESKTOP_SIDEBAR_EXPANDED_PX
+    : clientX <= DESKTOP_SIDEBAR_HOVER_TRIGGER_PX;
+}
+
 export function formatQueueParts(elapsedMs: number): {
   readonly mins: string;
   readonly secs: string;
@@ -89,6 +103,8 @@ export class AuthBarController {
   private moreMenuOpen = false;
   private lastOnlineCount: number | null = null;
   private queueTimer: ReturnType<typeof setInterval> | null = null;
+  private sidebarHoverExpanded = false;
+  private sidebarHoverCleanup: (() => void) | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -168,8 +184,16 @@ export class AuthBarController {
     }
   }
 
+  private stopSidebarHoverListeners(): void {
+    if (this.sidebarHoverCleanup) {
+      this.sidebarHoverCleanup();
+      this.sidebarHoverCleanup = null;
+    }
+  }
+
   destroy(): void {
     this.stopQueueTicker();
+    this.stopSidebarHoverListeners();
   }
 
   openModal(mode: 'login' | 'register'): void {
@@ -389,6 +413,7 @@ export class AuthBarController {
     root.querySelector('#btn-more-profile')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
       this.onOpenProfile?.();
+      this.onRerender();
     });
     root.querySelector('#btn-more-login')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
@@ -397,6 +422,7 @@ export class AuthBarController {
     root.querySelector('#btn-more-settings')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
       this.onOpenSettings?.();
+      this.onRerender();
     });
     root.querySelector('#btn-more-feedback')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
@@ -520,7 +546,7 @@ export class AuthBarController {
       : '';
 
     return `
-      <aside class="desktop-sidebar" aria-label="Primary navigation">
+      <aside class="desktop-sidebar${this.sidebarHoverExpanded ? ' is-hover-expanded' : ''}" aria-label="Primary navigation">
         <div class="sidebar-top">
           <button type="button" class="brand sidebar-brand" id="btn-brand-home" aria-label="Home" title="MineDuel · Home">
             <span class="sidebar-icon-slot"><span class="brand-mark" aria-hidden="true">M</span></span>
@@ -579,6 +605,32 @@ export class AuthBarController {
     void this._isAnimationsEnabled;
     void this._onToggleAnimations;
     void this._onLogout;
+
+    this.stopSidebarHoverListeners();
+    const sidebarEl = root.querySelector('.desktop-sidebar') as HTMLElement | null;
+    if (sidebarEl && typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const setExpanded = (expanded: boolean) => {
+        if (this.sidebarHoverExpanded === expanded) return;
+        this.sidebarHoverExpanded = expanded;
+        sidebarEl.classList?.toggle('is-hover-expanded', expanded);
+      };
+      const onPointerMove = (ev: PointerEvent) => {
+        if (ev.pointerType !== 'mouse' || window.innerWidth <= 768) {
+          setExpanded(false);
+          return;
+        }
+        setExpanded(computeDesktopSidebarExpanded(ev.clientX, this.sidebarHoverExpanded));
+      };
+      const onLeave = () => setExpanded(false);
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      document.addEventListener('mouseleave', onLeave);
+      window.addEventListener('blur', onLeave);
+      this.sidebarHoverCleanup = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        document.removeEventListener('mouseleave', onLeave);
+        window.removeEventListener('blur', onLeave);
+      };
+    }
 
     root.querySelector('#btn-brand-home')?.addEventListener('click', () => {
       this.moreMenuOpen = false;

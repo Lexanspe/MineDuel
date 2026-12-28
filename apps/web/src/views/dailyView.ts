@@ -179,16 +179,21 @@ export class DailyViewController {
       return;
     }
     const seq = ++this.loadSeq;
+    const prevSerialized = this.overview ? JSON.stringify(this.overview) : null;
     this.loading = !this.overview;
     this.error = '';
+    let changed = this.loading;
     if (this.loading) this.onRerender();
     try {
       const data = await this.client.fetchDaily();
       if (seq !== this.loadSeq) return;
+      const nextSerialized = JSON.stringify(data);
       this.overview = data;
+      changed = prevSerialized === null || nextSerialized !== prevSerialized;
       this.onNetworkSuccess?.();
     } catch (err) {
       if (seq !== this.loadSeq) return;
+      changed = true;
       const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
       if (offlineErr) this.onNetworkError?.(err);
       this.error = formatOfflineAwareError(
@@ -200,7 +205,9 @@ export class DailyViewController {
     } finally {
       if (seq === this.loadSeq) {
         this.loading = false;
-        this.onRerender();
+        if (changed) {
+          this.onRerender();
+        }
       }
     }
   }

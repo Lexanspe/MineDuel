@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import {
   AuthBarController,
+  computeDesktopSidebarExpanded,
+  DESKTOP_SIDEBAR_EXPANDED_PX,
+  DESKTOP_SIDEBAR_HOVER_TRIGGER_PX,
   formatQueueParts,
   handleSocialPlaceholderClick,
 } from '../../apps/web/src/views/authBar';
@@ -462,6 +465,71 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(mobileIdx).toBeGreaterThan(-1);
     const mobileSlice = css.slice(mobileIdx);
     expect(mobileSlice).toMatch(/\.queue-dock-shell\s*\{\s*display:\s*none\s*!important;\s*\}/);
+    expect(css).toContain('.desktop-sidebar.is-hover-expanded');
+  });
+
+  it('expands desktop sidebar across 2x collapsed width without blocking clicks and closes More menu on active Settings/Profile tap', () => {
+    expect(DESKTOP_SIDEBAR_HOVER_TRIGGER_PX).toBe(128);
+    expect(DESKTOP_SIDEBAR_EXPANDED_PX).toBe(212);
+    expect(computeDesktopSidebarExpanded(-5, false)).toBe(false);
+    expect(computeDesktopSidebarExpanded(64, false)).toBe(true);
+    expect(computeDesktopSidebarExpanded(128, false)).toBe(true);
+    expect(computeDesktopSidebarExpanded(129, false)).toBe(false);
+    expect(computeDesktopSidebarExpanded(212, true)).toBe(true);
+    expect(computeDesktopSidebarExpanded(213, true)).toBe(false);
+
+    const onRerender = vi.fn();
+    const onOpenProfile = vi.fn(); // simulates no-op when already on Profile
+    const onOpenSettings = vi.fn(); // simulates no-op when already on Settings
+    const authBar = new AuthBarController(
+      { getSnapshot: () => makeSnapshot() } as unknown as GameClient,
+      () => {},
+      onRerender,
+      () => true,
+      () => {},
+      undefined,
+      onOpenProfile,
+      () => true,
+      onOpenSettings,
+      () => true,
+    );
+
+    const handlers = new Map<string, () => void>();
+    const makeBtn = (key: string) => ({
+      addEventListener: (ev: string, cb: () => void) => {
+        if (ev === 'click') handlers.set(key, cb);
+      },
+    });
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#btn-bottom-more'
+          ? makeBtn('more')
+          : sel === '#btn-more-profile'
+            ? makeBtn('profile')
+            : sel === '#btn-more-settings'
+              ? makeBtn('settings')
+              : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    authBar.bindBottomNav(fakeRoot);
+    // Open More -> tap active Settings -> menu closes & rerenders
+    handlers.get('more')?.();
+    expect(authBar.isMoreMenuOpen()).toBe(true);
+    onRerender.mockClear();
+    handlers.get('settings')?.();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(authBar.isMoreMenuOpen()).toBe(false);
+    expect(onRerender).toHaveBeenCalledTimes(1);
+
+    // Open More -> tap active Profile -> menu closes & rerenders
+    handlers.get('more')?.();
+    expect(authBar.isMoreMenuOpen()).toBe(true);
+    onRerender.mockClear();
+    handlers.get('profile')?.();
+    expect(onOpenProfile).toHaveBeenCalledTimes(1);
+    expect(authBar.isMoreMenuOpen()).toBe(false);
+    expect(onRerender).toHaveBeenCalledTimes(1);
   });
 });
 
