@@ -527,9 +527,9 @@ export class AuthBarController {
                   </span>
                 </span>
               </span>
-              <span class="sidebar-label sidebar-queue-label">Play</span>
+              <span class="sidebar-label sidebar-queue-label"><span class="sidebar-queue-text">Play</span></span>
             </button>
-            <button type="button" class="sidebar-queue-cancel" id="btn-sidebar-queue-cancel" aria-label="Cancel matchmaking queue">Cancel</button>
+            <button type="button" class="sidebar-queue-cancel" id="btn-sidebar-queue-cancel" aria-label="Cancel matchmaking queue"><span class="sidebar-queue-text">Cancel</span></button>
           </div>`
         : `<button type="button" class="sidebar-icon-btn${activeTab === 'play' ? ' is-active' : ''}" id="btn-sidebar-play" data-nav-tab="play" title="Play" aria-label="Play"${activeTab === 'play' ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_PLAY}</span><span class="sidebar-label">Play</span></button>`;
 

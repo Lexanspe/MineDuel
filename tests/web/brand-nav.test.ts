@@ -481,6 +481,7 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-play-btn\.is-queued \.sidebar-icon-slot[\s\S]*?width:\s*60px;/);
     expect(css).toMatch(/\.sidebar-queue-sec\s*\{[\s\S]*?transition:\s*transform 160ms ease;/);
     expect(css).toMatch(/\.sidebar-queue-sep\s*\{[\s\S]*?transition:\s*opacity 160ms ease,\s*transform 160ms ease;/);
+    expect(css).toMatch(/\.sidebar-queue-text\s*\{[\s\S]*?text-box-trim:\s*trim-both;[\s\S]*?text-box-edge:\s*cap alphabetic;/);
   });
 
   it('expands desktop sidebar across 2x collapsed width without blocking clicks and closes More menu on active Settings/Profile tap', () => {

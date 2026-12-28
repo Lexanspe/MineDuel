@@ -10306,11 +10306,26 @@ body.replay-inspect-open {
 .sidebar-queue-label {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   line-height: 1;
   margin: 0;
   padding: 0;
+  overflow: visible;
   color: var(--text);
   transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.sidebar-queue-text {
+  display: block;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+
+@supports not (text-box-trim: trim-both) {
+  .sidebar-queue-text {
+    transform: translateY(-1px);
+  }
 }
 
 .sidebar-queue-cancel {
@@ -10322,6 +10337,7 @@ body.replay-inspect-open {
   padding: 0 8px;
   margin-right: 7px;
   line-height: 1;
+  overflow: visible;
   border-radius: var(--radius);
   border: 1px solid var(--danger);
   background: var(--danger-subtle);
