@@ -10467,6 +10467,13 @@ body.replay-inspect-open {
   .app-shell.in-match .desktop-sidebar {
     display: none;
   }
+
+  .settings-tabs-sticky {
+    position: static;
+    top: auto;
+    margin: 0;
+    padding: 0;
+  }
 }
 
 /* Mobile shell (<= 768px) */
