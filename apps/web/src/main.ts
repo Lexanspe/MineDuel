@@ -3,8 +3,7 @@ import type { UserSettings } from '@minesweeper/protocol';
 import { createBrowserSocket, createBrowserStorage } from './adapters/browserTransport';
 import { SoundEngine } from './audio/soundEngine';
 import {
-  applySiteColorPreset,
-  BOARD_COLOR_PRESETS,
+  applySyncedColorState,
   clearPendingSettingsSync,
   DEFAULT_MATCH_WIPE_SPEED,
   DEFAULT_SOLO_OPENING_CURVE,
@@ -31,9 +30,8 @@ import {
   normalizeMatchWipeSpeed,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
+  resolveSyncedColorState,
   saveAnimationsEnabled,
-  saveBoardColors,
-  saveColorsSynced,
   saveDangerAlertEnabled,
   saveDebugMode,
   saveLeftClickChord,
@@ -41,7 +39,6 @@ import {
   saveMatchWipeSpeed,
   saveNumberColorMode,
   savePendingSettingsSync,
-  saveSiteColorPreset,
   saveSoloOpeningCurve,
   saveSoloWinCurve,
   saveSoundPreset,
@@ -49,6 +46,7 @@ import {
   saveTouchHoverHighlight,
   saveUiTheme,
   type BoardColors,
+  type ColorUpdateAction,
   type MatchProgressDisplay,
   type NumberColorMode,
   type SoloAnimationCurveConfig,
@@ -450,11 +448,16 @@ let uiTheme: UiTheme = loadUiTheme();
 let boardColors: BoardColors = loadBoardColors();
 let colorsSynced = loadColorsSynced();
 let siteColorPreset: string = loadSiteColorPreset();
-if (colorsSynced) {
-  const matched = matchBoardColorPreset(boardColors);
-  if (matched) siteColorPreset = matched;
-}
-applySiteColorPreset(siteColorPreset);
+const initialColorState = applySyncedColorState(
+  resolveSyncedColorState(
+    { colorsSynced, siteColorPreset, boardColors, uiTheme },
+    { source: 'init' },
+  ),
+  { persist: false },
+);
+colorsSynced = initialColorState.colorsSynced;
+siteColorPreset = initialColorState.siteColorPreset;
+boardColors = initialColorState.boardColors;
 let numberColorMode: NumberColorMode = loadNumberColorMode();
 let touchHoverEnabled = loadTouchHoverHighlight();
 let matchProgressDisplay: MatchProgressDisplay = loadMatchProgressDisplay();
@@ -717,6 +720,12 @@ const setUiTheme = (nextTheme: UiTheme): void => {
   uiTheme = nextTheme;
   saveUiTheme(nextTheme);
   applyUiThemeAttribute(nextTheme);
+  if (colorsSynced && matchBoardColorPreset(boardColors) === null) {
+    applySyncedColorState(
+      { colorsSynced, siteColorPreset, boardColors, uiTheme },
+      { persist: false },
+    );
+  }
 
   if (lastRenderedView === 'match') {
     matchView.setUiTheme(nextTheme, mainSlot);
@@ -731,12 +740,16 @@ const setUiTheme = (nextTheme: UiTheme): void => {
   }
 };
 
-const setBoardColors = (nextColors: BoardColors): void => {
-  boardColors = {
-    unrevealed: nextColors.unrevealed,
-    revealed: nextColors.revealed,
-  };
-  saveBoardColors(boardColors);
+const applyColorChange = (action: ColorUpdateAction): void => {
+  const next = applySyncedColorState(
+    resolveSyncedColorState(
+      { colorsSynced, siteColorPreset, boardColors, uiTheme },
+      action,
+    ),
+  );
+  colorsSynced = next.colorsSynced;
+  siteColorPreset = next.siteColorPreset;
+  boardColors = next.boardColors;
 
   if (lastRenderedView === 'replay') {
     replayView.setBoardColors(boardColors, mainSlot);
@@ -1903,47 +1916,10 @@ const settingsView = new SettingsViewController({
     }
   },
   onChangeUiTheme: (theme) => setUiTheme(theme),
-  onChangeBoardColors: (colors) => setBoardColors(colors),
-  onChangeUnifiedColorPreset: (presetId) => {
-    const preset = BOARD_COLOR_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    siteColorPreset = preset.id;
-    saveSiteColorPreset(siteColorPreset);
-    applySiteColorPreset(siteColorPreset);
-    setBoardColors({ unrevealed: preset.unrevealed, revealed: preset.revealed });
-  },
-  onToggleColorsSynced: () => {
-    if (colorsSynced) {
-      // Turning OFF: keep both Site UI and Board UI initialized to the active color with zero jump.
-      const activeBoardPreset = matchBoardColorPreset(boardColors);
-      if (activeBoardPreset) {
-        siteColorPreset = activeBoardPreset;
-        saveSiteColorPreset(siteColorPreset);
-        applySiteColorPreset(siteColorPreset);
-      }
-      colorsSynced = false;
-      saveColorsSynced(false);
-    } else {
-      // Turning ON: collapse split pickers and re-sync Board UI to match the active Site UI preset.
-      colorsSynced = true;
-      saveColorsSynced(true);
-      const preset = BOARD_COLOR_PRESETS.find((p) => p.id === siteColorPreset) ?? BOARD_COLOR_PRESETS[0]!;
-      applySiteColorPreset(preset.id);
-      setBoardColors({ unrevealed: preset.unrevealed, revealed: preset.revealed });
-    }
-    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
-      settingsView.patch(mainSlot, client.getSnapshot());
-    }
-  },
-  onChangeSiteColorPreset: (presetId) => {
-    if (!BOARD_COLOR_PRESETS.some((p) => p.id === presetId)) return;
-    siteColorPreset = presetId;
-    saveSiteColorPreset(siteColorPreset);
-    applySiteColorPreset(siteColorPreset);
-    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
-      settingsView.patch(mainSlot, client.getSnapshot());
-    }
-  },
+  onChangeBoardColors: (colors) => applyColorChange({ source: 'board', boardColors: colors }),
+  onChangeUnifiedColorPreset: (presetId) => applyColorChange({ source: 'unified', presetId }),
+  onToggleColorsSynced: () => applyColorChange({ source: 'sync', synced: !colorsSynced }),
+  onChangeSiteColorPreset: (presetId) => applyColorChange({ source: 'ui', presetId }),
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
   onToggleTouchHover: toggleTouchHover,
   getMatchProgressDisplay: () => matchProgressDisplay,

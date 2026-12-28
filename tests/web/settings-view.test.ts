@@ -25,6 +25,9 @@ import {
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
   applySiteColorPreset,
+  applySyncedColorState,
+  deriveSitePaletteFromBoardColors,
+  loadBoardColors,
   loadColorsSynced,
   loadDangerAlertEnabled,
   loadDebugMode,
@@ -35,6 +38,7 @@ import {
   matchBoardColorPreset,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
+  resolveSyncedColorState,
   saveColorsSynced,
   saveDangerAlertEnabled,
   saveDebugMode,
@@ -629,6 +633,153 @@ describe('SettingsViewController', () => {
     expect(splitHtml).toContain('settings-split-colors-wrap is-open');
     expect(splitHtml).toMatch(/data-site-color-preset="midnight" aria-pressed="true"/);
     expect(splitHtml).toMatch(/data-board-color-preset="forest" aria-pressed="true"/);
+  });
+
+  it('syncs UI and Board colors bidirectionally from a single source of truth and decouples when sync is off', () => {
+    const store = new Map<string, string>();
+    const attrs = new Map<string, string>();
+    const props = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    vi.stubGlobal('document', {
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        style: {
+          setProperty: (k: string, v: string) => props.set(k, v),
+          removeProperty: (k: string) => props.delete(k),
+        },
+      },
+    });
+
+    // 1. Board -> UI sync (custom hex): updates --accent and surface vars, sets data-site-theme="custom", persists.
+    const customBoard: BoardColors = { unrevealed: '#52327a', revealed: '#221436' };
+    const derived = deriveSitePaletteFromBoardColors(customBoard, 'classic');
+    let state = applySyncedColorState(
+      resolveSyncedColorState(
+        {
+          colorsSynced: true,
+          siteColorPreset: 'default',
+          boardColors: { unrevealed: null, revealed: null },
+          uiTheme: 'classic',
+        },
+        { source: 'board', boardColors: customBoard },
+      ),
+    );
+    expect(state.boardColors).toEqual(customBoard);
+    expect(attrs.get('data-site-theme')).toBe('custom');
+    expect(props.get('--bg')).toBe('#221436');
+    expect(props.get('--accent')).toBe(derived.palette['--accent']);
+    expect(props.get('--accent-hover')).toBe(derived.palette['--accent-hover']);
+    expect(props.get('--accent-active')).toBe(derived.palette['--accent-active']);
+    expect(props.get('--accent-fg')).toBe(derived.palette['--accent-fg']);
+    expect(props.get('--accent-subtle')).toBe(derived.palette['--accent-subtle']);
+    expect(loadBoardColors()).toEqual(customBoard);
+    expect(loadColorsSynced()).toBe(true);
+
+    // Reloading restores the synced custom theme cleanly from localStorage.
+    attrs.clear();
+    props.clear();
+    const reloaded = applySyncedColorState(
+      resolveSyncedColorState(
+        {
+          colorsSynced: loadColorsSynced(),
+          siteColorPreset: loadSiteColorPreset(),
+          boardColors: loadBoardColors(),
+          uiTheme: 'classic',
+        },
+        { source: 'init' },
+      ),
+      { persist: false },
+    );
+    expect(reloaded.boardColors).toEqual(customBoard);
+    expect(attrs.get('data-site-theme')).toBe('custom');
+    expect(props.get('--accent')).toBe(derived.palette['--accent']);
+
+    // Custom board colors leave no unified preset chip highlighted as active.
+    const customHtml = new SettingsViewController({
+      sound: new SoundEngine(),
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      isColorsSynced: () => true,
+      getSiteColorPreset: () => 'forest',
+      getBoardColors: () => customBoard,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    }).render(makeSnapshot());
+    expect(customHtml).not.toMatch(/data-color-preset="[^"]+" aria-pressed="true"/);
+
+    // 2. Board -> UI sync (named preset & reset to default).
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, {
+        source: 'board',
+        boardColors: { unrevealed: '#3d4652', revealed: '#22272e' },
+      }),
+    );
+    expect(state.siteColorPreset).toBe('slate');
+    expect(attrs.get('data-site-theme')).toBe('slate');
+    expect(props.get('--accent')).toBe('#68a7d8');
+    expect(loadSiteColorPreset()).toBe('slate');
+
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, {
+        source: 'board',
+        boardColors: { unrevealed: null, revealed: null },
+      }),
+    );
+    expect(state.siteColorPreset).toBe('default');
+    expect(attrs.get('data-site-theme')).toBe('default');
+    expect(props.has('--accent')).toBe(false);
+
+    // 3. UI -> Board sync: changing UI preset updates board colors and CSS vars.
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, { source: 'ui', presetId: 'midnight' }),
+    );
+    expect(state.siteColorPreset).toBe('midnight');
+    expect(state.boardColors).toEqual({ unrevealed: '#2f374a', revealed: '#1b202b' });
+    expect(attrs.get('data-site-theme')).toBe('midnight');
+    expect(props.get('--accent')).toBe('#6c9ee8');
+    expect(loadBoardColors()).toEqual({ unrevealed: '#2f374a', revealed: '#1b202b' });
+
+    // 4. Sync OFF decouples both directions with no side effects.
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, { source: 'sync', synced: false }),
+    );
+    expect(state.colorsSynced).toBe(false);
+    expect(loadColorsSynced()).toBe(false);
+
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, { source: 'board', boardColors: customBoard }),
+    );
+    expect(state.boardColors).toEqual(customBoard);
+    expect(state.siteColorPreset).toBe('midnight');
+    expect(attrs.get('data-site-theme')).toBe('midnight');
+    expect(props.get('--accent')).toBe('#6c9ee8');
+
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, { source: 'ui', presetId: 'sandstone' }),
+    );
+    expect(state.siteColorPreset).toBe('sandstone');
+    expect(state.boardColors).toEqual(customBoard);
+    expect(attrs.get('data-site-theme')).toBe('sandstone');
+
+    // 5. Turning Sync ON immediately aligns Board colors and DOM to active UI preset.
+    state = applySyncedColorState(
+      resolveSyncedColorState(state, { source: 'sync', synced: true }),
+    );
+    expect(state.colorsSynced).toBe(true);
+    expect(state.siteColorPreset).toBe('sandstone');
+    expect(state.boardColors).toEqual({ unrevealed: '#5a5247', revealed: '#2b2722' });
+    expect(attrs.get('data-site-theme')).toBe('sandstone');
+    expect(loadBoardColors()).toEqual({ unrevealed: '#5a5247', revealed: '#2b2722' });
   });
 
   it('persists Progress Bar display mode and 50%/70% Alerts & Sudden Death toggle under Gameplay (not Debug)', () => {

@@ -522,7 +522,7 @@ export class SettingsViewController {
     const colorsSynced = this.opts.isColorsSynced?.() ?? DEFAULT_COLORS_SYNCED;
     const sitePresetId = this.opts.getSiteColorPreset?.() ?? DEFAULT_SITE_COLOR_PRESET;
     const boardPresetId = matchBoardColorPreset(boardColors);
-    const unifiedPresetId = colorsSynced ? (boardPresetId ?? sitePresetId) : null;
+    const unifiedPresetId = colorsSynced ? boardPresetId : null;
     const effectiveUnrevealed = normalizeHexColor(boardColors.unrevealed) ?? defaultColors.unrevealed;
     const effectiveRevealed = normalizeHexColor(boardColors.revealed) ?? defaultColors.revealed;
     const hasCustomUnrevealed = normalizeHexColor(boardColors.unrevealed) !== null;
@@ -1145,7 +1145,7 @@ export class SettingsViewController {
     const colorsSynced = this.opts.isColorsSynced?.() ?? DEFAULT_COLORS_SYNCED;
     const sitePresetId = this.opts.getSiteColorPreset?.() ?? DEFAULT_SITE_COLOR_PRESET;
     const activePresetId = matchBoardColorPreset(boardColors);
-    const unifiedActiveId = colorsSynced ? (activePresetId ?? sitePresetId) : null;
+    const unifiedActiveId = colorsSynced ? activePresetId : null;
     const syncPresetChips = (selector: string, dataKey: string, targetActive: string | null) => {
       root.querySelectorAll<HTMLButtonElement>(selector).forEach((btn) => {
         const id = btn.dataset[dataKey];

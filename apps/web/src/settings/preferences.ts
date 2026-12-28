@@ -353,6 +353,302 @@ export function matchBoardColorPreset(colors: BoardColors): string | null {
   return null;
 }
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.slice(1);
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function mixHex(a: string, b: string, t: number): string {
+  const k = clamp01(t);
+  const [ar, ag, ab] = hexToRgb(a);
+  const [br, bg, bb] = hexToRgb(b);
+  return rgbToHex(ar + (br - ar) * k, ag + (bg - ag) * k, ab + (bb - ab) * k);
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  const lin = (c: number) => {
+    const s = clamp01(c / 255);
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  if (d === 0) return [0, 0, l];
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+  else h = ((rn - gn) / d + 4) / 6;
+  return [h * 360, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hn = (((h % 360) + 360) % 360) / 360;
+  const sn = clamp01(s);
+  const ln = clamp01(l);
+  if (sn === 0) {
+    const v = Math.round(ln * 255);
+    return [v, v, v];
+  }
+  const q = ln < 0.5 ? ln * (1 + sn) : ln + sn - ln * sn;
+  const p = 2 * ln - q;
+  const hue2rgb = (t: number) => {
+    let tn = t;
+    if (tn < 0) tn += 1;
+    if (tn > 1) tn -= 1;
+    if (tn < 1 / 6) return p + (q - p) * 6 * tn;
+    if (tn < 1 / 2) return q;
+    if (tn < 2 / 3) return p + (q - p) * (2 / 3 - tn) * 6;
+    return p;
+  };
+  return [
+    Math.round(hue2rgb(hn + 1 / 3) * 255),
+    Math.round(hue2rgb(hn) * 255),
+    Math.round(hue2rgb(hn - 1 / 3) * 255),
+  ];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const [r, g, b] = hslToRgb(h, s, l);
+  return rgbToHex(r, g, b);
+}
+
+export function deriveSitePaletteFromBoardColors(
+  boardColors: BoardColors,
+  uiTheme: UiTheme = DEFAULT_UI_THEME,
+): { readonly palette: SiteThemePalette; readonly isLight: boolean } {
+  const defaults = getDefaultBoardColors(uiTheme);
+  const customUnrev = normalizeHexColor(boardColors.unrevealed);
+  const customRev = normalizeHexColor(boardColors.revealed);
+  const unrevHex = customUnrev ?? defaults.unrevealed;
+  const revHex = customRev ?? defaults.revealed;
+
+  const revRgb = hexToRgb(revHex);
+  const unrevRgb = hexToRgb(unrevHex);
+  const isLight = relativeLuminance(revRgb) > 0.42;
+
+  const [unrevH, unrevS] = rgbToHsl(unrevRgb[0], unrevRgb[1], unrevRgb[2]);
+  const [revH, revS] = rgbToHsl(revRgb[0], revRgb[1], revRgb[2]);
+
+  // Prefer customized unrevealed color when chromatic, then revealed, then unrevealed, else default green hue.
+  let accentHue = 90;
+  let accentSat = isLight ? 0.46 : 0.48;
+  if (customUnrev && unrevS >= 0.08) {
+    accentHue = unrevH;
+    accentSat = Math.max(0.36, Math.min(0.68, unrevS * 1.1 + 0.12));
+  } else if (customRev && revS >= 0.08) {
+    accentHue = revH;
+    accentSat = Math.max(0.36, Math.min(0.68, revS * 1.1 + 0.12));
+  } else if (unrevS >= 0.08) {
+    accentHue = unrevH;
+    accentSat = Math.max(0.36, Math.min(0.68, unrevS * 1.1 + 0.12));
+  }
+
+  const accentHex = isLight
+    ? hslToHex(accentHue, accentSat, 0.36)
+    : hslToHex(accentHue, accentSat, 0.62);
+  const accentHoverHex = isLight
+    ? hslToHex(accentHue, accentSat, 0.3)
+    : hslToHex(accentHue, accentSat, 0.69);
+  const accentActiveHex = isLight
+    ? hslToHex(accentHue, accentSat, 0.25)
+    : hslToHex(accentHue, accentSat, 0.54);
+  const accentRgb = hexToRgb(accentHex);
+  const accentFgHex = relativeLuminance(accentRgb) > 0.32 ? '#121614' : '#f6f7f5';
+  const accentSubtle = `rgba(${accentRgb[0]}, ${accentRgb[1]}, ${accentRgb[2]}, 0.18)`;
+
+  const inkHue = revS >= 0.05 ? revH : accentHue;
+  const inkSat = Math.min(0.18, Math.max(0.04, revS * 0.6));
+
+  const bg = revHex;
+  let surface: string;
+  let surfaceHover: string;
+  let surfaceInset: string;
+  if (isLight) {
+    surface = mixHex(revHex, '#ffffff', 0.42);
+    surfaceHover = mixHex(revHex, '#000000', 0.08);
+    surfaceInset = mixHex(revHex, '#000000', 0.06);
+  } else {
+    surface = mixHex(revHex, unrevHex, 0.45);
+    if (Math.abs(relativeLuminance(hexToRgb(surface)) - relativeLuminance(revRgb)) < 0.015) {
+      surface = mixHex(revHex, '#ffffff', 0.06);
+    }
+    surfaceHover = mixHex(surface, '#ffffff', 0.08);
+    surfaceInset = mixHex(revHex, '#000000', 0.18);
+  }
+
+  const borderRgb = isLight ? [32, 32, 32] : [235, 240, 245];
+  const palette: SiteThemePalette = {
+    '--bg': bg,
+    '--surface': surface,
+    '--surface-hover': surfaceHover,
+    '--surface-inset': surfaceInset,
+    '--border': `rgba(${borderRgb[0]}, ${borderRgb[1]}, ${borderRgb[2]}, ${isLight ? '0.14' : '0.1'})`,
+    '--border-strong': `rgba(${borderRgb[0]}, ${borderRgb[1]}, ${borderRgb[2]}, ${isLight ? '0.26' : '0.18'})`,
+    '--text': isLight ? hslToHex(inkHue, inkSat, 0.14) : hslToHex(inkHue, inkSat, 0.94),
+    '--text-muted': isLight ? hslToHex(inkHue, inkSat, 0.34) : hslToHex(inkHue, inkSat, 0.72),
+    '--text-dim': isLight ? hslToHex(inkHue, inkSat, 0.46) : hslToHex(inkHue, inkSat, 0.56),
+    '--accent': accentHex,
+    '--accent-hover': accentHoverHex,
+    '--accent-active': accentActiveHex,
+    '--accent-fg': accentFgHex,
+    '--accent-subtle': accentSubtle,
+    '--loss-text': isLight ? '#b22926' : '#f49b99',
+  };
+  return { palette, isLight };
+}
+
+export function applyCustomSiteTheme(
+  boardColors: BoardColors,
+  uiTheme: UiTheme = DEFAULT_UI_THEME,
+): void {
+  const matched = matchBoardColorPreset(boardColors);
+  if (matched) {
+    applySiteColorPreset(matched);
+    return;
+  }
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const rootEl = document.documentElement;
+  const { palette, isLight } = deriveSitePaletteFromBoardColors(boardColors, uiTheme);
+  rootEl.setAttribute('data-site-theme', 'custom');
+  for (const key of SITE_THEME_CSS_VARS) {
+    rootEl.style.setProperty(key, palette[key]);
+  }
+  syncNativeThemeChrome(palette['--bg'], palette['--bg'], isLight);
+}
+
+export interface ColorThemeState {
+  readonly colorsSynced: boolean;
+  readonly siteColorPreset: string;
+  readonly boardColors: BoardColors;
+  readonly uiTheme: UiTheme;
+}
+
+export type ColorUpdateAction =
+  | { readonly source: 'ui'; readonly presetId: string }
+  | { readonly source: 'board'; readonly boardColors: BoardColors }
+  | { readonly source: 'unified'; readonly presetId: string }
+  | { readonly source: 'sync'; readonly synced: boolean }
+  | { readonly source: 'init' };
+
+export function resolveSyncedColorState(
+  current: ColorThemeState,
+  action: ColorUpdateAction,
+): ColorThemeState {
+  switch (action.source) {
+    case 'ui': {
+      const validPreset = isSiteColorPresetId(action.presetId)
+        ? action.presetId
+        : DEFAULT_SITE_COLOR_PRESET;
+      if (!current.colorsSynced) {
+        return { ...current, siteColorPreset: validPreset };
+      }
+      const preset = BOARD_COLOR_PRESETS.find((p) => p.id === validPreset) ?? BOARD_COLOR_PRESETS[0]!;
+      return {
+        ...current,
+        siteColorPreset: preset.id,
+        boardColors: { unrevealed: preset.unrevealed, revealed: preset.revealed },
+      };
+    }
+    case 'board': {
+      const normalized: BoardColors = {
+        unrevealed: normalizeHexColor(action.boardColors.unrevealed),
+        revealed: normalizeHexColor(action.boardColors.revealed),
+      };
+      if (!current.colorsSynced) {
+        return { ...current, boardColors: normalized };
+      }
+      const matched = matchBoardColorPreset(normalized);
+      return {
+        ...current,
+        siteColorPreset: matched ?? current.siteColorPreset,
+        boardColors: normalized,
+      };
+    }
+    case 'unified': {
+      const preset =
+        BOARD_COLOR_PRESETS.find((p) => p.id === action.presetId) ?? BOARD_COLOR_PRESETS[0]!;
+      return {
+        ...current,
+        siteColorPreset: preset.id,
+        boardColors: { unrevealed: preset.unrevealed, revealed: preset.revealed },
+      };
+    }
+    case 'sync': {
+      if (!action.synced) {
+        const matched = matchBoardColorPreset(current.boardColors);
+        return {
+          ...current,
+          colorsSynced: false,
+          siteColorPreset: matched ?? current.siteColorPreset,
+        };
+      }
+      const preset =
+        BOARD_COLOR_PRESETS.find((p) => p.id === current.siteColorPreset) ??
+        BOARD_COLOR_PRESETS[0]!;
+      return {
+        ...current,
+        colorsSynced: true,
+        siteColorPreset: preset.id,
+        boardColors: { unrevealed: preset.unrevealed, revealed: preset.revealed },
+      };
+    }
+    case 'init': {
+      const validPreset = isSiteColorPresetId(current.siteColorPreset)
+        ? current.siteColorPreset
+        : DEFAULT_SITE_COLOR_PRESET;
+      const normalized: BoardColors = {
+        unrevealed: normalizeHexColor(current.boardColors.unrevealed),
+        revealed: normalizeHexColor(current.boardColors.revealed),
+      };
+      const matched = current.colorsSynced ? matchBoardColorPreset(normalized) : null;
+      return {
+        ...current,
+        siteColorPreset: matched ?? validPreset,
+        boardColors: normalized,
+      };
+    }
+  }
+}
+
+export function applySyncedColorState(
+  state: ColorThemeState,
+  options?: { readonly persist?: boolean },
+): ColorThemeState {
+  if (options?.persist !== false) {
+    saveColorsSynced(state.colorsSynced);
+    saveSiteColorPreset(state.siteColorPreset);
+    saveBoardColors(state.boardColors);
+  }
+  if (state.colorsSynced) {
+    applyCustomSiteTheme(state.boardColors, state.uiTheme);
+  } else {
+    applySiteColorPreset(state.siteColorPreset);
+  }
+  return state;
+}
+
 export const CLASSIC_DEFAULT_UNREVEALED_COLOR = '#363430';
 export const CLASSIC_DEFAULT_REVEALED_COLOR = '#22211e';
 export const CLEAN_DEFAULT_UNREVEALED_COLOR = '#35332f';
