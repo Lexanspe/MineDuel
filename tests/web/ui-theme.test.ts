@@ -12,7 +12,6 @@ import {
   resolveBoardPalette,
 } from '../../apps/web/src/canvas/boardColors';
 import {
-  BOARD_WALL_SNAP_PRESENCE,
   BoardRenderer,
   CLEAN_FLAGGED_BG,
   CLEAN_FLAGGED_CONTOUR,
@@ -637,7 +636,8 @@ describe('Clean UI & board theme', () => {
     expect(dividerStrokes[0]?.lineCap).toBe('round');
     expect(dividerStrokes[0]?.moveCount).toBe(1);
 
-    // Diagonal flagged cells get single-pass inset rounded bodies + concave diagonal cohesion pinch (quadraticCurveTo).
+    // Diagonal flagged cells keep separate rounded inner grey squares (zero inner-grey quadCurves);
+    // the dark outer border curves around adjacent hidden cells via unrevLoops (evenodd).
     pathFills.length = 0;
     pathStrokes.length = 0;
     const diagBoard: PublicCellState[] = [
@@ -656,13 +656,13 @@ describe('Clean UI & board theme', () => {
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
     const diagFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG);
-    expect(diagFlagFills.length).toBeGreaterThanOrEqual(2);
+    expect(diagFlagFills).toHaveLength(2);
     expect(
       diagFlagFills[0]?.arcTos.some(
         (pt) => Math.abs(pt.x1 - (cellSize - expectedFrameW)) < 0.01 && Math.abs(pt.y1 - (cellSize - expectedFrameW)) < 0.01,
       ),
     ).toBe(true);
-    expect(diagFlagFills.some((f) => f.quadCurves.length >= 2)).toBe(true);
+    expect(diagFlagFills.some((f) => f.quadCurves.length > 0)).toBe(false);
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
@@ -1548,7 +1548,8 @@ describe('Clean UI & board theme', () => {
     // Waiting cells must not produce settled divider ticks ahead of the wave.
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
 
-    // Mid-wave (t = 1320): (2,1) and (1,2) are actively revealing, so vertex (2,2) interpolates 0 < r < rOuter.
+    // Mid-wave (t = 1320): (2,1) and (1,2) are actively revealing; vertex (2,2) stays at full rOuter
+    // while the superset convex spandrel cover fades out smoothly in front of it (zero sharp square flash).
     fills.length = 0;
     pathFills.length = 0;
     renderer.render({
@@ -1564,8 +1565,9 @@ describe('Clean UI & board theme', () => {
     );
     const midCorner22 = midHiddenFill?.arcTos.find(isCorner22);
     expect(midCorner22).toBeDefined();
-    expect(midCorner22!.r).toBeGreaterThan(0);
-    expect(midCorner22!.r).toBeLessThan(rOuter);
+    expect(midCorner22!.r).toBeCloseTo(rOuter, 3);
+    const midCovers = pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined);
+    expect(midCovers.some((c) => c.alpha > 0 && c.alpha < 1)).toBe(true);
 
     // After reveal wave finishes at t = 2000, vertex (2,2) reaches exact rOuter and settled divider ticks render.
     fills.length = 0;
@@ -1941,7 +1943,7 @@ describe('Clean UI & board theme', () => {
       a.x1 >= s - 0.5 && a.x1 <= 2 * s + 0.5 && a.y1 >= s - 0.5 && a.y1 <= 2 * s + 0.5;
 
     // Early frame (nowMs = 1020, raw = 10/180): digit already renders (no 0.22 pop delay),
-    // cover is flush full-cell fillRect (zero shrinking dark moat), and all 4 concave radii satisfy 0 < r < rConcave.
+    // per-corner cover dissolves in place, and all 4 concave hole radii stay at full rConcave (zero sharp square flash).
     fills.length = 0;
     pathFills.length = 0;
     texts.length = 0;
@@ -1950,24 +1952,28 @@ describe('Clean UI & board theme', () => {
     const earlyInner = earlyUnrev.arcTos.filter(isInnerHoleCorner);
     expect(earlyInner).toHaveLength(4);
     for (const a of earlyInner) {
-      expect(a.r).toBeGreaterThan(0);
-      expect(a.r).toBeLessThan(rConcave);
+      expect(a.r).toBeCloseTo(rConcave, 3);
     }
-    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w >= s && f.h >= s)).toBe(true);
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
+    const earlyCover = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined);
+    expect(earlyCover).toBeDefined();
+    expect(earlyCover!.alpha).toBeGreaterThan(0);
+    expect(earlyCover!.alpha).toBeLessThan(1);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
     expect(texts.some((t) => t.text === '3')).toBe(true);
 
-    // Mid frame (nowMs = 1070): concave radii grow strictly larger than early frame and stay < rConcave.
+    // Mid frame (nowMs = 1070): concave radii remain full rConcave while cover alpha continues dissolving smoothly.
     fills.length = 0;
     pathFills.length = 0;
     renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: centerOpen, values, nowMs: 1070 });
     const midUnrev = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!;
     const midInner = midUnrev.arcTos.filter(isInnerHoleCorner);
     expect(midInner).toHaveLength(4);
-    expect(midInner[0]!.r).toBeGreaterThan(earlyInner[0]!.r);
-    expect(midInner[0]!.r).toBeLessThan(rConcave);
+    expect(midInner[0]!.r).toBeCloseTo(rConcave, 3);
+    const midCover = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined);
+    expect(midCover).toBeDefined();
+    expect(midCover!.alpha).toBeLessThan(earlyCover!.alpha);
 
-    // Settled frame (nowMs = 1300): radii hit exact rConcave and flush cover disappears.
+    // Settled frame (nowMs = 1300): radii hit exact rConcave and cover disappears.
     fills.length = 0;
     pathFills.length = 0;
     renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: centerOpen, values, nowMs: 1300 });
@@ -1975,6 +1981,7 @@ describe('Clean UI & board theme', () => {
     const settledInner = settledUnrev.arcTos.filter(isInnerHoleCorner);
     expect(settledInner).toHaveLength(4);
     expect(settledInner[0]!.r).toBeCloseTo(rConcave, 3);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
   });
 
@@ -2109,8 +2116,8 @@ describe('Clean UI & board theme', () => {
     });
     expect(lCorner.br).toEqual({ kind: 'notch', nx: 2 * s - frameW, ny: 2 * s - frameW });
 
-    // 4. Board-wall cell stays exact s x s and snaps flush to wall by BOARD_WALL_SNAP_PRESENCE.
-    const wallAtSnap = computeParametricFlagCellGeometry({
+    // 4. Board-wall cell keeps its inner grey rounded square completely intact (never stretched into the wall).
+    const wallFlag = computeParametricFlagCellGeometry({
       x: 0,
       y: 0,
       width: 5,
@@ -2118,7 +2125,7 @@ describe('Clean UI & board theme', () => {
       s,
       frameW,
       rFlagConvex,
-      p: BOARD_WALL_SNAP_PRESENCE,
+      p: 1,
       pL: 0,
       pR: 0,
       pT: 0,
@@ -2130,11 +2137,12 @@ describe('Clean UI & board theme', () => {
       padSameR: false,
       padSameB: false,
     });
-    expect(wallAtSnap.xL).toBe(0);
-    expect(wallAtSnap.yT).toBe(0);
-    expect(wallAtSnap.tl).toEqual({ kind: 'round', r: 0 });
+    expect(wallFlag.xL).toBeCloseTo(frameW, 5);
+    expect(wallFlag.yT).toBeCloseTo(frameW, 5);
+    expect(wallFlag.tl).toEqual({ kind: 'round', r: rFlagConvex });
 
-    // 5. Renderer draws single-pass with zero drawImage offscreen compositing and smooth diagonal pinch transitions.
+    // 5. Renderer draws single-pass with zero drawImage offscreen compositing, no diagonal inner-grey fill,
+    // full rOuter/rConcaveOuter on frame 0 and final frame, and smooth diagonal disconnect webs.
     const { canvas, ctx, pathFills, quadCurves } = createMockCanvas();
     const drawImageSpy = vi.fn();
     (ctx as unknown as { drawImage?: unknown }).drawImage = drawImageSpy;
@@ -2150,39 +2158,69 @@ describe('Clean UI & board theme', () => {
     diagBase[1 * 5 + 1] = 'flagged';
     diagBase[2 * 5 + 2] = 'flagged';
 
-    // Settled diagonal pair renders hourglass pinch (2 quadCurves).
+    // Settled diagonal pair keeps 2 separate inner grey squares (zero quadCurves) while unrevLoops forms the dark outer bridge.
     renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: diagBase, values, nowMs: 1000 });
     expect(drawImageSpy).not.toHaveBeenCalled();
-    expect(quadCurves.length).toBeGreaterThanOrEqual(2);
+    expect(quadCurves).toHaveLength(0);
+    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG)).toHaveLength(2);
 
-    // Filling the orthogonal corner (2, 1) animates pinch out and transitions to L-shape + smooth concave fillets.
+    // Diagonal disconnect: unflag (2, 2) -> mid-flight and final frame draw smooth superset cover webs (no sharp corner pop on (1, 1)).
+    const diagOne = diagBase.slice();
+    diagOne[2 * 5 + 2] = 'hidden';
+    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: diagOne, values, nowMs: 1010 });
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: diagOne, values, nowMs: 1070 });
+    const discCovers = pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined);
+    // Per-cell cover (1) + convex spandrels (2) + concave web on (1, 1) (1) = 4 smooth fading pieces.
+    expect(discCovers.length).toBeGreaterThanOrEqual(4);
+    expect(discCovers.every((c) => c.alpha > 0 && c.alpha < 1)).toBe(true);
+
+    // Frame 0 of placing and final frame of removing an isolated flag keep full rConcaveOuter hole corners.
+    const allHidden: PublicCellState[] = Array.from({ length: 25 }, () => 'hidden');
+    const oneCenter = allHidden.slice();
+    oneCenter[2 * 5 + 2] = 'flagged';
+    const cellS = canvas.width / 5;
+    const rConcave = Math.max(2.6, Math.min(6.0, cellS * 0.19));
+    const inCenterHole = (a: { x1: number; y1: number }) =>
+      a.x1 >= 2 * cellS - 0.5 && a.x1 <= 3 * cellS + 0.5 && a.y1 >= 2 * cellS - 0.5 && a.y1 <= 3 * cellS + 0.5;
+    renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: allHidden, values, nowMs: 1500 });
+    renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: oneCenter, values, nowMs: 1510 });
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: oneCenter, values, nowMs: 1520 });
+    const f0Hole = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!.arcTos.filter(inCenterHole);
+    expect(f0Hole).toHaveLength(4);
+    expect(f0Hole.every((a) => Math.abs(a.r - rConcave) < 0.01)).toBe(true);
+
+    renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: oneCenter, values, nowMs: 1900 });
+    renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: allHidden, values, nowMs: 1910 });
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'iso-round', width: 5, height: 5, cells: allHidden, values, nowMs: 1910 + 120 });
+    const finalHole = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!.arcTos.filter(inCenterHole);
+    expect(finalHole).toHaveLength(4);
+    expect(finalHole.every((a) => Math.abs(a.r - rConcave) < 0.01)).toBe(true);
+
+    // Filling the orthogonal corner (2, 1) transitions smoothly to L-shape + smooth concave fillets.
     const lFill = diagBase.slice();
     lFill[1 * 5 + 2] = 'flagged';
-    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: lFill, values, nowMs: 1010 });
-
-    // Mid-animation at 40ms (p < 0.5 -> still fading, zero drawImage).
+    renderer.render({ boardKey: 'param-l', width: 5, height: 5, cells: diagBase, values, nowMs: 2000 });
+    renderer.render({ boardKey: 'param-l', width: 5, height: 5, cells: lFill, values, nowMs: 2010 });
     pathFills.length = 0;
     quadCurves.length = 0;
-    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: lFill, values, nowMs: 1050 });
+    renderer.render({ boardKey: 'param-l', width: 5, height: 5, cells: lFill, values, nowMs: 2050 });
     expect(drawImageSpy).not.toHaveBeenCalled();
-    const midFlagDraws = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG);
-    expect(midFlagDraws.some((f) => f.alpha > 0 && f.alpha < 1)).toBe(true);
-
-    // Settled L-shape has ZERO diagonal pinch curves remaining (replaced by crisp L-shape concave fillet).
-    quadCurves.length = 0;
-    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: lFill, values, nowMs: 1400 });
+    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG).some((f) => f.alpha > 0 && f.alpha < 1)).toBe(true);
     expect(quadCurves).toHaveLength(0);
 
     // Insert between two horizontally separated flags ((1, 3) & (3, 3) -> fill (2, 3)) animates smoothly with zero ghost layer.
     const pairBase: PublicCellState[] = Array.from({ length: 25 }, () => 'hidden');
     pairBase[3 * 5 + 1] = 'flagged';
     pairBase[3 * 5 + 3] = 'flagged';
-    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: pairBase, values, nowMs: 2000 });
+    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: pairBase, values, nowMs: 2500 });
     const triplet = pairBase.slice();
     triplet[3 * 5 + 2] = 'flagged';
-    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: triplet, values, nowMs: 2010 });
+    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: triplet, values, nowMs: 2510 });
     pathFills.length = 0;
-    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: triplet, values, nowMs: 2070 });
+    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: triplet, values, nowMs: 2570 });
     expect(drawImageSpy).not.toHaveBeenCalled();
     expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG).some((f) => f.alpha > 0 && f.alpha < 1)).toBe(true);
 

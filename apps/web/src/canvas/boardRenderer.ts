@@ -355,7 +355,6 @@ export interface ParametricFlagCellParams {
   readonly padSameB: boolean;
 }
 
-export const BOARD_WALL_SNAP_PRESENCE = 0.625;
 export const MERGE_CLOSE_PRESENCE = 0.85;
 
 export function computeParametricFlagCellGeometry(
@@ -364,8 +363,6 @@ export function computeParametricFlagCellGeometry(
   const {
     x,
     y,
-    width,
-    height,
     s,
     frameW,
     rFlagConvex,
@@ -388,21 +385,15 @@ export function computeParametricFlagCellGeometry(
   const freeInset = frameW + (1 - scale) * 0.5 * Math.max(0, s - 2 * frameW);
   const rBase = rFlagConvex * scale;
 
-  const isWallL = x === 0;
-  const isWallR = x === width - 1;
-  const isWallT = y === 0;
-  const isWallB = y === height - 1;
-
-  const wallM = Math.min(1, pc / BOARD_WALL_SNAP_PRESENCE);
   const mergeM = (pDir: number): number =>
     Math.min(1, Math.min(pc, Math.max(0, Math.min(1, pDir))) / MERGE_CLOSE_PRESENCE);
-  const mL = isWallL ? wallM : mergeM(pL);
-  const mR = isWallR ? wallM : mergeM(pR);
-  const mT = isWallT ? wallM : mergeM(pT);
-  const mB = isWallB ? wallM : mergeM(pB);
+  const mL = mergeM(pL);
+  const mR = mergeM(pR);
+  const mT = mergeM(pT);
+  const mB = mergeM(pB);
 
-  const horizAlign = Math.max(isWallL ? 0 : mL, isWallR ? 0 : mR);
-  const vertAlign = Math.max(isWallT ? 0 : mT, isWallB ? 0 : mB);
+  const horizAlign = Math.max(mL, mR);
+  const vertAlign = Math.max(mT, mB);
   const insetX = freeInset + (frameW - freeInset) * vertAlign;
   const insetY = freeInset + (frameW - freeInset) * horizAlign;
 
@@ -411,10 +402,10 @@ export function computeParametricFlagCellGeometry(
   const yT = py + insetY * (1 - mT);
   const yB = py + s - insetY * (1 - mB);
 
-  const effTL = isWallT || isWallL ? 1 : Math.max(0, Math.min(1, pTL));
-  const effTR = isWallT || isWallR ? 1 : Math.max(0, Math.min(1, pTR));
-  const effBR = isWallB || isWallR ? 1 : Math.max(0, Math.min(1, pBR));
-  const effBL = isWallB || isWallL ? 1 : Math.max(0, Math.min(1, pBL));
+  const effTL = Math.max(0, Math.min(1, pTL));
+  const effTR = Math.max(0, Math.min(1, pTR));
+  const effBR = Math.max(0, Math.min(1, pBR));
+  const effBL = Math.max(0, Math.min(1, pBL));
 
   const cornerTL = (): ParametricCornerGeom => {
     if (mT > 0.001 && mL > 0.001 && effTL < 0.999) {
@@ -2374,10 +2365,9 @@ export class BoardRenderer {
     ctx.fillStyle = palette.cleanRevealedBg;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Sample per-cell reveal progress once when animations are active so contour radii, flush cover
+    // Sample per-cell reveal progress once when animations are active so contour, cover
     // dissolve, divider ticks, and digits all stay in exact lockstep from t = 0.
     let revealProg: Float32Array | null = null;
-    let anyRevealActive = false;
     if (this.anim.hasCellAnims()) {
       for (let i = 0; i < data.cells.length; i++) {
         if (data.cells[i] !== 'revealed') continue;
@@ -2387,7 +2377,6 @@ export class BoardRenderer {
             revealProg = new Float32Array(data.cells.length).fill(1);
           }
           revealProg[i] = ca.waiting ? 0 : ca.progress;
-          anyRevealActive = true;
         }
       }
     }
@@ -2479,69 +2468,115 @@ export class BoardRenderer {
       }
     }
 
-    // Single scan builds baseCells (settled state on main canvas) and per-cell parametric flag presence.
+    // Single scan builds baseCells (S_open for unrevLoops), unified openProg (shared by reveals &
+    // flags), and per-cell parametric flag presence. Out-of-bounds board walls are treated as
+    // virtual occupied (non-hidden) neighbors by traceIslandLoops so only the dark outer contour
+    // curves into walls while inner flag squares remain intact.
     const totalCells = data.width * data.height;
+    const openProg = new Float32Array(totalCells);
     const flagPresence = new Float32Array(totalCells);
     const flagKind = new Uint8Array(totalCells); // 0 = none, 1 = flagged, 2 = locked_flag
-    const flagUnderHidden = new Uint8Array(totalCells); // 1 when transitioning to/from hidden (0.005 < p < 0.995)
     let baseCells: readonly PublicCellState[] = visualCells;
     let anyFlagPresent = false;
-    let anyFlagUnderHidden = false;
+    let anyAnimatingOpen = false;
     let hasLockedFlag = false;
 
     for (let i = 0; i < totalCells; i++) {
       const cellState = visualCells[i] ?? 'hidden';
-      if (cellState === 'flagged' || cellState === 'locked_flag') {
+      if (cellState === 'revealed') {
+        const rp = revealProg ? revealProg[i]! : 1;
+        if (rp <= 0.005) {
+          openProg[i] = 0;
+          if (baseCells === visualCells) baseCells = visualCells.slice();
+          (baseCells as PublicCellState[])[i] = 'hidden';
+        } else if (rp < 0.995) {
+          openProg[i] = rp;
+          anyAnimatingOpen = true;
+        } else {
+          openProg[i] = 1;
+        }
+      } else if (cellState === 'flagged') {
+        const ca = this.anim.getCellAnim(i, nowMs);
+        if (ca && ca.type === 'flag_place' && !ca.waiting) {
+          const a = ca.alpha ?? ca.progress;
+          if (a >= 0.995) {
+            openProg[i] = 1;
+            flagPresence[i] = 1;
+            flagKind[i] = 1;
+            anyFlagPresent = true;
+          } else if (a > 0.005) {
+            openProg[i] = a;
+            flagPresence[i] = a;
+            flagKind[i] = 1;
+            anyFlagPresent = true;
+            anyAnimatingOpen = true;
+            if (baseCells === visualCells) baseCells = visualCells.slice();
+            (baseCells as PublicCellState[])[i] = 'revealed';
+          } else {
+            openProg[i] = 0;
+            if (baseCells === visualCells) baseCells = visualCells.slice();
+            (baseCells as PublicCellState[])[i] = 'hidden';
+          }
+        } else {
+          openProg[i] = 1;
+          flagPresence[i] = 1;
+          flagKind[i] = 1;
+          anyFlagPresent = true;
+        }
+      } else if (cellState === 'locked_flag') {
+        openProg[i] = 1;
         const ca = this.anim.getCellAnim(i, nowMs);
         if (ca && ca.type === 'flag_place' && !ca.waiting) {
           const a = ca.alpha ?? ca.progress;
           if (a >= 0.995) {
             flagPresence[i] = 1;
-            flagKind[i] = cellState === 'locked_flag' ? 2 : 1;
+            flagKind[i] = 2;
             anyFlagPresent = true;
-            if (cellState === 'locked_flag') hasLockedFlag = true;
+            hasLockedFlag = true;
           } else if (a > 0.005) {
             flagPresence[i] = a;
-            flagKind[i] = cellState === 'locked_flag' ? 2 : 1;
+            flagKind[i] = 2;
             anyFlagPresent = true;
-            if (cellState === 'locked_flag') hasLockedFlag = true;
+            hasLockedFlag = true;
             if (baseCells === visualCells) baseCells = visualCells.slice();
-            // Exclude animating normal flag from unrevLoops so per-corner cover + parametric body take over smoothly.
             (baseCells as PublicCellState[])[i] = 'revealed';
-            if (cellState === 'flagged') {
-              flagUnderHidden[i] = 1;
-              anyFlagUnderHidden = true;
-            }
           } else {
             if (baseCells === visualCells) baseCells = visualCells.slice();
-            (baseCells as PublicCellState[])[i] = cellState === 'flagged' ? 'hidden' : 'revealed';
+            (baseCells as PublicCellState[])[i] = 'revealed';
           }
         } else {
           flagPresence[i] = 1;
-          flagKind[i] = cellState === 'locked_flag' ? 2 : 1;
+          flagKind[i] = 2;
           anyFlagPresent = true;
-          if (cellState === 'locked_flag') hasLockedFlag = true;
+          hasLockedFlag = true;
         }
       } else if (cellState === 'hidden') {
         const ca = this.anim.getCellAnim(i, nowMs);
         if (ca && ca.type === 'flag_remove') {
           const a = ca.alpha ?? (1 - ca.progress);
           if (a >= 0.995) {
+            openProg[i] = 1;
             flagPresence[i] = 1;
             flagKind[i] = 1;
             anyFlagPresent = true;
             if (baseCells === visualCells) baseCells = visualCells.slice();
             (baseCells as PublicCellState[])[i] = 'flagged';
           } else if (a > 0.005) {
+            openProg[i] = a;
             flagPresence[i] = a;
             flagKind[i] = 1;
-            flagUnderHidden[i] = 1;
             anyFlagPresent = true;
-            anyFlagUnderHidden = true;
+            anyAnimatingOpen = true;
             if (baseCells === visualCells) baseCells = visualCells.slice();
             (baseCells as PublicCellState[])[i] = 'revealed';
+          } else {
+            openProg[i] = 0;
           }
+        } else {
+          openProg[i] = 0;
         }
+      } else {
+        openProg[i] = 1;
       }
     }
 
@@ -2594,77 +2629,55 @@ export class BoardRenderer {
 
     const rFlagConvex = Math.max(1.4, rOuter - frameW);
     const rFlagConcave = Math.max(1.4, rConcaveOuter + frameW);
-    const rWall = Math.min(rConcaveOuter, s * 0.2);
 
-    // Layer 2: Unrevealed (`hidden`) contour with per-vertex corner radii driven directly by
-    // adjacent reveal/flag progress so corners and borders morph smoothly from frame 0.
-    const unrevLoops = tracePaddedUnrevealedLoops(baseCells, data.width, data.height, 'split');
+    // Layer 2: Unrevealed (`hidden`) contour at full rOuter / rConcaveOuter on every frame.
+    // Reusing traceIslandLoops treats out-of-bounds board walls identically to adjacent open cells,
+    // so only the dark outer border curves into walls and across diagonal flag gaps.
+    const unrevLoops = traceIslandLoops(baseCells, data.width, data.height, 'hidden', 'split');
     if (unrevLoops.length > 0) {
-      let unrevCornerScales: number[][] | null = null;
-      if (anyRevealActive || anyFlagUnderHidden) {
-        const getCellOpenProgress = (cx: number, cy: number): number => {
-          if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return 1;
-          const ci = cy * data.width + cx;
-          if (baseCells[ci] === 'hidden') return 0;
-          if (flagUnderHidden[ci] === 1) return flagPresence[ci]!;
-          if (revealProg && data.cells[ci] === 'revealed') return revealProg[ci]!;
-          return 1;
-        };
-        unrevCornerScales = unrevLoops.map((loop) => {
-          const len = loop.length;
-          const scales = new Array<number>(len);
-          for (let i = 0; i < len; i++) {
-            const prev = loop[(i - 1 + len) % len]!;
-            const curr = loop[i]!;
-            const next = loop[(i + 1) % len]!;
-            const ux = Math.sign(curr.x - prev.x);
-            const uy = Math.sign(curr.y - prev.y);
-            const vx = Math.sign(next.x - curr.x);
-            const vy = Math.sign(next.y - curr.y);
-            const c1x = Math.floor(curr.x - 0.5 * ux + 0.5 * uy);
-            const c1y = Math.floor(curr.y - 0.5 * uy - 0.5 * ux);
-            const c2x = Math.floor(curr.x + 0.5 * vx + 0.5 * vy);
-            const c2y = Math.floor(curr.y + 0.5 * vy - 0.5 * vx);
-            scales[i] = sampleCleanTileTransition(
-              Math.min(getCellOpenProgress(c1x, c1y), getCellOpenProgress(c2x, c2y)),
-            ).contourRadiusFactor;
-          }
-          return scales;
-        });
-      }
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
-      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter, unrevCornerScales);
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
       ctx.fillStyle = palette.cleanHiddenBg;
       ctx.fill('evenodd');
 
       ctx.save();
-      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter, unrevCornerScales);
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
       ctx.clip('evenodd');
       drawHiddenCellOverlay(ctx, baseCells, visMinX, visMaxX, visMinY, visMaxY);
       ctx.restore();
     }
 
-    // Layer 2.i & 2.ii: Per-corner flush hidden cover & dissolving concave web underneath animating flags.
-    if (anyFlagUnderHidden) {
-      const isHiddenOrWall = (cx: number, cy: number): boolean => {
-        if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return true;
-        return baseCells[cy * data.width + cx] === 'hidden';
+    // Layer 2a: Unified superset cover (S_hidden \ S_open) shared identically by reveals & flags.
+    // Keeps every corner at full rOuter / rConcaveOuter from frame 0 through the final frame
+    // (eliminating sharp-square flashes and diagonal-disconnect corner pops).
+    if (anyAnimatingOpen) {
+      const w = data.width;
+      const h = data.height;
+      const getOpen = (cx: number, cy: number): number => {
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h) return 1;
+        return openProg[cy * w + cx]!;
       };
-      const isHiddenInBounds = (cx: number, cy: number): boolean => {
-        if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return false;
-        return baseCells[cy * data.width + cx] === 'hidden';
+      const isClosedOrWall = (cx: number, cy: number): boolean => {
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h) return true;
+        return openProg[cy * w + cx]! <= 0.005;
       };
+      const isSettledHidden = (cx: number, cy: number): boolean => {
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h) return false;
+        return baseCells[cy * w + cx] === 'hidden';
+      };
+
+      // 2a.i: Per-cell flush cover for animating reveals & flags (zero pad into other animating cells).
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
-          const idx = y * data.width + x;
-          if (flagUnderHidden[idx] !== 1) continue;
-          const p = flagPresence[idx]!;
+          const idx = y * w + x;
+          const p = openProg[idx]!;
+          if (p <= 0.005 || p >= 0.995) continue;
           const coverAlpha = 1 - p;
           if (coverAlpha <= 0.01) continue;
-          const hL = isHiddenOrWall(x - 1, y);
-          const hR = isHiddenOrWall(x + 1, y);
-          const hT = isHiddenOrWall(x, y - 1);
-          const hB = isHiddenOrWall(x, y + 1);
+          const cL = isClosedOrWall(x - 1, y);
+          const cR = isClosedOrWall(x + 1, y);
+          const cT = isClosedOrWall(x, y - 1);
+          const cB = isClosedOrWall(x, y + 1);
           this.drawCleanPerCornerCover(
             ctx,
             x * s,
@@ -2673,74 +2686,28 @@ export class BoardRenderer {
             rOuter,
             palette.cleanHiddenBg,
             coverAlpha,
-            !hT && !hL,
-            !hT && !hR,
-            !hB && !hR,
-            !hB && !hL,
-            isHiddenInBounds(x - 1, y) ? 0.5 : 0,
-            isHiddenInBounds(x + 1, y) ? 0.5 : 0,
-            isHiddenInBounds(x, y - 1) ? 0.5 : 0,
-            isHiddenInBounds(x, y + 1) ? 0.5 : 0,
+            !cT && !cL,
+            !cT && !cR,
+            !cB && !cR,
+            !cB && !cL,
+            isSettledHidden(x - 1, y) ? 0.5 : 0,
+            isSettledHidden(x + 1, y) ? 0.5 : 0,
+            isSettledHidden(x, y - 1) ? 0.5 : 0,
+            isSettledHidden(x, y + 1) ? 0.5 : 0,
           );
         }
       }
 
-      // Layer 2.ii: Smoothly dissolve unrevLoops' old concave corner web when one neighbor of a
-      // settled flag transitions between hidden and flagged.
-      const vMinX = Math.max(1, visMinX);
-      const vMaxX = Math.min(data.width - 1, visMaxX + 1);
-      const vMinY = Math.max(1, visMinY);
-      const vMaxY = Math.min(data.height - 1, visMaxY + 1);
+      // 2a.ii: Convex corner spandrels (rOuter) on settled hidden cells adjacent to animating cells
+      // (covers orthogonal merges, diagonal bridges, and board-wall curves with one rule).
+      const spMinX = Math.max(0, visMinX - 1);
+      const spMaxX = Math.min(w - 1, visMaxX + 1);
+      const spMinY = Math.max(0, visMinY - 1);
+      const spMaxY = Math.min(h - 1, visMaxY + 1);
       ctx.fillStyle = palette.cleanHiddenBg;
-      for (let gy = vMinY; gy <= vMaxY; gy++) {
-        for (let gx = vMinX; gx <= vMaxX; gx++) {
-          const iTL = (gy - 1) * data.width + (gx - 1);
-          const iTR = (gy - 1) * data.width + gx;
-          const iBL = gy * data.width + (gx - 1);
-          const iBR = gy * data.width + gx;
-          const vx = gx * s;
-          const vy = gy * s;
-          const checkWeb = (
-            flagIdx: number,
-            sideAIdx: number,
-            sideBIdx: number,
-            oppIdx: number,
-            dxA: number,
-            dyA: number,
-            dxB: number,
-            dyB: number,
-          ): void => {
-            if (flagPresence[flagIdx]! < 0.995 || baseCells[oppIdx] !== 'hidden') return;
-            const aHid = baseCells[sideAIdx] === 'hidden';
-            const bHid = baseCells[sideBIdx] === 'hidden';
-            const aAnim = flagUnderHidden[sideAIdx] === 1;
-            const bAnim = flagUnderHidden[sideBIdx] === 1;
-            if ((aHid && bAnim) || (bHid && aAnim)) {
-              const pAnim = aAnim ? flagPresence[sideAIdx]! : flagPresence[sideBIdx]!;
-              const w = 1 - pAnim;
-              const r = rConcaveOuter * w;
-              if (r > 0.15) {
-                ctx.save();
-                ctx.globalAlpha = w;
-                this.drawConcaveCornerFillet(ctx, vx, vy, dxA, dyA, dxB, dyB, r);
-                ctx.restore();
-              }
-            }
-          };
-          checkWeb(iTL, iTR, iBL, iBR, -1, 0, 0, -1);
-          checkWeb(iTR, iTL, iBR, iBL, 1, 0, 0, -1);
-          checkWeb(iBL, iTL, iBR, iTR, -1, 0, 0, 1);
-          checkWeb(iBR, iTR, iBL, iTL, 1, 0, 0, 1);
-        }
-      }
-    }
-
-    // Layer 2.iii: Board-wall hidden-corner carve so wall flag fillets keep a uniform frameW dark moat.
-    if (anyFlagPresent) {
-      ctx.fillStyle = palette.cleanRevealedBg;
-      const carveIfHidden = (
-        flagIdx: number,
-        neighborIdx: number,
+      const drawConvexSpandrel = (
+        pA: number,
+        pB: number,
         kx: number,
         ky: number,
         dxA: number,
@@ -2748,103 +2715,68 @@ export class BoardRenderer {
         dxB: number,
         dyB: number,
       ): void => {
-        const pf = flagPresence[flagIdx]!;
-        if (pf <= BOARD_WALL_SNAP_PRESENCE) return;
-        const nIsHidden = baseCells[neighborIdx] === 'hidden';
-        const nIsUnderHidden = flagUnderHidden[neighborIdx] === 1;
-        if (!nIsHidden && !nIsUnderHidden) return;
-        const wf =
-          Math.max(0, (pf - BOARD_WALL_SNAP_PRESENCE) / (1 - BOARD_WALL_SNAP_PRESENCE)) *
-          (1 - flagPresence[neighborIdx]!);
-        const rf = rWall * wf;
-        if (rf > 0.15) {
-          this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, rf);
-        }
+        if (pA <= 0.005 || pB <= 0.005) return;
+        const minP = Math.min(pA, pB);
+        if (minP >= 0.995) return;
+        ctx.save();
+        ctx.globalAlpha = 1 - minP;
+        this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, rOuter);
+        ctx.restore();
       };
+      for (let y = spMinY; y <= spMaxY; y++) {
+        for (let x = spMinX; x <= spMaxX; x++) {
+          if (baseCells[y * w + x] !== 'hidden') continue;
+          const pL = getOpen(x - 1, y);
+          const pR = getOpen(x + 1, y);
+          const pT = getOpen(x, y - 1);
+          const pB = getOpen(x, y + 1);
+          const px = x * s;
+          const py = y * s;
+          drawConvexSpandrel(pL, pT, px, py, 1, 0, 0, 1);
+          drawConvexSpandrel(pR, pT, px + s, py, -1, 0, 0, 1);
+          drawConvexSpandrel(pR, pB, px + s, py + s, -1, 0, 0, -1);
+          drawConvexSpandrel(pL, pB, px, py + s, 1, 0, 0, -1);
+        }
+      }
 
-      if (visMinY === 0) {
-        for (let x = visMinX; x <= visMaxX; x++) {
-          if (x > 0) carveIfHidden(x, x - 1, x * s, 0, -1, 0, 0, 1);
-          if (x + 1 < data.width) carveIfHidden(x, x + 1, (x + 1) * s, 0, 1, 0, 0, 1);
-        }
-      }
-      if (visMaxY === data.height - 1) {
-        const rowOff = (data.height - 1) * data.width;
-        const by = data.height * s;
-        for (let x = visMinX; x <= visMaxX; x++) {
-          if (x > 0) carveIfHidden(rowOff + x, rowOff + x - 1, x * s, by, -1, 0, 0, -1);
-          if (x + 1 < data.width) carveIfHidden(rowOff + x, rowOff + x + 1, (x + 1) * s, by, 1, 0, 0, -1);
-        }
-      }
-      if (visMinX === 0) {
-        for (let y = visMinY; y <= visMaxY; y++) {
-          if (y > 0) carveIfHidden(y * data.width, (y - 1) * data.width, 0, y * s, 0, -1, 1, 0);
-          if (y + 1 < data.height) carveIfHidden(y * data.width, (y + 1) * data.width, 0, (y + 1) * s, 0, 1, 1, 0);
-        }
-      }
-      if (visMaxX === data.width - 1) {
-        const colX = data.width - 1;
-        const rx = data.width * s;
-        for (let y = visMinY; y <= visMaxY; y++) {
-          if (y > 0) carveIfHidden(y * data.width + colX, (y - 1) * data.width + colX, rx, y * s, 0, -1, -1, 0);
-          if (y + 1 < data.height) carveIfHidden(y * data.width + colX, (y + 1) * data.width + colX, rx, (y + 1) * s, 0, 1, -1, 0);
-        }
-      }
-    }
-
-    // Layer 2a: Unrevealed cover-wave overlay drawn over the final 100%-opaque revealed slab.
-    if (revealProg && anyRevealActive) {
-      const isHiddenOrWaiting = (cx: number, cy: number): boolean => {
-        if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return false;
-        const ci = cy * data.width + cx;
-        return baseCells[ci] === 'hidden' || (data.cells[ci] === 'revealed' && revealProg![ci] === 0);
+      // 2a.iii: Concave corner webs (full rConcaveOuter) inside settled open cells so corners
+      // transition smoothly during orthogonal merges, reveals, and diagonal connect/disconnect.
+      const vMinX = Math.max(1, visMinX);
+      const vMaxX = Math.min(w - 1, visMaxX + 1);
+      const vMinY = Math.max(1, visMinY);
+      const vMaxY = Math.min(h - 1, visMaxY + 1);
+      const drawConcaveWeb = (
+        pQ: number,
+        pS1: number,
+        pS2: number,
+        pOpp: number,
+        vx: number,
+        vy: number,
+        dxA: number,
+        dyA: number,
+        dxB: number,
+        dyB: number,
+      ): void => {
+        if (pQ < 0.995 || pS1 >= 0.995 || pS2 >= 0.995 || pOpp >= 0.995) return;
+        const maxOther = Math.max(pS1, pS2, pOpp);
+        if (maxOther <= 0.005) return;
+        ctx.save();
+        ctx.globalAlpha = 1 - maxOther;
+        this.drawConcaveCornerFillet(ctx, vx, vy, dxA, dyA, dxB, dyB, rConcaveOuter);
+        ctx.restore();
       };
-
-      // Part A: Single unified zero-seam cover for waiting reveal cells (no double-drawn seams).
-      ctx.beginPath();
-      let hasWaitingCover = false;
-      for (let y = visMinY; y <= visMaxY; y++) {
-        for (let x = visMinX; x <= visMaxX; x++) {
-          const idx = y * data.width + x;
-          if (data.cells[idx] !== 'revealed' || revealProg[idx] !== 0) continue;
-          const padL = isHiddenOrWaiting(x - 1, y) ? 0.5 : 0;
-          const padR = isHiddenOrWaiting(x + 1, y) ? 0.5 : 0;
-          const padT = isHiddenOrWaiting(x, y - 1) ? 0.5 : 0;
-          const padB = isHiddenOrWaiting(x, y + 1) ? 0.5 : 0;
-          ctx.rect(x * s - padL, y * s - padT, s + padL + padR, s + padT + padB);
-          hasWaitingCover = true;
-        }
-      }
-      if (hasWaitingCover) {
-        ctx.fillStyle = palette.cleanHiddenBg;
-        ctx.fill();
-      }
-
-      // Part B: Flush in-place unrevealed cover dissolve for actively animating reveal cells
-      // (zero inward shrink / zero premature dark moat).
-      for (let y = visMinY; y <= visMaxY; y++) {
-        for (let x = visMinX; x <= visMaxX; x++) {
-          const idx = y * data.width + x;
-          if (data.cells[idx] !== 'revealed') continue;
-          const p = revealProg[idx]!;
-          if (p <= 0 || p >= 1) continue;
-          const padL = isHiddenOrWaiting(x - 1, y) ? 0.5 : 0;
-          const padR = isHiddenOrWaiting(x + 1, y) ? 0.5 : 0;
-          const padT = isHiddenOrWaiting(x, y - 1) ? 0.5 : 0;
-          const padB = isHiddenOrWaiting(x, y + 1) ? 0.5 : 0;
-          this.drawCleanFlushCover(
-            ctx,
-            x * s,
-            y * s,
-            s,
-            rOuter,
-            palette.cleanHiddenBg,
-            sampleCleanTileTransition(p).coverAlpha,
-            padL,
-            padR,
-            padT,
-            padB,
-          );
+      for (let gy = vMinY; gy <= vMaxY; gy++) {
+        for (let gx = vMinX; gx <= vMaxX; gx++) {
+          const pTL = openProg[(gy - 1) * w + (gx - 1)]!;
+          const pTR = openProg[(gy - 1) * w + gx]!;
+          const pBL = openProg[gy * w + (gx - 1)]!;
+          const pBR = openProg[gy * w + gx]!;
+          const vx = gx * s;
+          const vy = gy * s;
+          drawConcaveWeb(pTL, pTR, pBL, pBR, vx, vy, -1, 0, 0, -1);
+          drawConcaveWeb(pTR, pTL, pBR, pBL, vx, vy, 1, 0, 0, -1);
+          drawConcaveWeb(pBL, pTL, pBR, pTR, vx, vy, -1, 0, 0, 1);
+          drawConcaveWeb(pBR, pTR, pBL, pTL, vx, vy, 1, 0, 0, 1);
         }
       }
     }
@@ -2882,10 +2814,8 @@ export class BoardRenderer {
         palette,
         s,
         frameW,
-        rOuter,
         rFlagConvex,
         rFlagConcave,
-        rWall,
         flagPresence,
         flagKind,
         hasLockedFlag,
@@ -3097,186 +3027,14 @@ export class BoardRenderer {
     ctx.fill();
   }
 
-  private drawQuadCurve(
-    ctx: CanvasRenderingContext2D,
-    cpx: number,
-    cpy: number,
-    x: number,
-    y: number,
-  ): void {
-    if (typeof ctx.quadraticCurveTo === 'function') {
-      ctx.quadraticCurveTo(cpx, cpy, x, y);
-    } else {
-      ctx.lineTo(x, y);
-    }
-  }
-
-  private drawDiagonalCohesionPinch(
-    ctx: CanvasRenderingContext2D,
-    vx: number,
-    vy: number,
-    isAnti: boolean,
-    t: number,
-    insetA: number,
-    insetB: number,
-    rA: number,
-    rB: number,
-    frameW: number,
-    rOuter: number,
-    s: number,
-    fillA: string,
-    fillB: string,
-  ): void {
-    const tt = Math.max(0, Math.min(1, t));
-    if (tt <= 0.01) return;
-
-    const d = Math.max(0.55, Math.min(frameW * 0.42, rOuter * 0.293 - frameW * 0.42));
-    const span = Math.max(Math.max(insetA + rA, insetB + rB), Math.min(s * 0.45 - frameW, 2 * frameW + 4 * d));
-    const midOff = (insetB - insetA) * 0.5;
-    const mx = midOff;
-    const my = midOff;
-
-    const p1Ax = -insetA;
-    const p1Ay = -Math.max(insetA + rA, span);
-    const p1Bx = Math.max(insetB + rB, span);
-    const p1By = insetB;
-
-    const p2Ax = -Math.max(insetA + rA, span);
-    const p2Ay = -insetA;
-    const p2Bx = insetB;
-    const p2By = Math.max(insetB + rB, span);
-
-    const aCenterX = -insetA - rA;
-    const aCenterY = -insetA - rA;
-    const aRightX = -insetA;
-    const aRightY = -insetA - rA;
-    const aTopX = -insetA - rA;
-    const aTopY = -insetA;
-    const aDiagX = aCenterX + rA * Math.SQRT1_2;
-    const aDiagY = aCenterY + rA * Math.SQRT1_2;
-
-    const bCenterX = insetB + rB;
-    const bCenterY = insetB + rB;
-    const bLeftX = insetB;
-    const bLeftY = insetB + rB;
-    const bBotX = insetB + rB;
-    const bBotY = insetB;
-    const bDiagX = bCenterX - rB * Math.SQRT1_2;
-    const bDiagY = bCenterY - rB * Math.SQRT1_2;
-
-    const invSqrt2 = Math.SQRT1_2;
-
-    ctx.save();
-    ctx.translate(vx, vy);
-    if (isAnti) ctx.scale(-1, 1);
-    ctx.globalAlpha = tt;
-
-    if (fillA === fillB || typeof ctx.createLinearGradient !== 'function') {
-      ctx.fillStyle = fillA;
-    } else {
-      const grad = ctx.createLinearGradient(-insetA, -insetA, insetB, insetB);
-      grad.addColorStop(0, fillA);
-      grad.addColorStop(1, fillB);
-      ctx.fillStyle = grad;
-    }
-
-    if (tt <= 0.5) {
-      const u = tt * 2;
-      const lerp = (a: number, b: number) => a + (b - a) * u;
-
-      // C1-matched subdivision endpoint control points for Phase 2 at v = 0.
-      const c1v0x = 2 * mx - 0.5 * (p1Ax + p1Bx);
-      const c1v0y = 2 * my - 0.5 * (p1Ay + p1By);
-      const c2v0x = 2 * mx - 0.5 * (p2Ax + p2Bx);
-      const c2v0y = 2 * my - 0.5 * (p2Ay + p2By);
-
-      // Bud A growing from A's outer corner arc toward midpoint M.
-      const e1Ax = lerp(aRightX, p1Ax);
-      const e1Ay = lerp(aRightY, p1Ay);
-      const e2Ax = lerp(aTopX, p2Ax);
-      const e2Ay = lerp(aTopY, p2Ay);
-      const tipAx = lerp(aDiagX, mx);
-      const tipAy = lerp(aDiagY, my);
-      const c1Ax = lerp((e1Ax + aDiagX) * 0.5, 0.5 * (p1Ax + c1v0x));
-      const c1Ay = lerp((e1Ay + aDiagY) * 0.5, 0.5 * (p1Ay + c1v0y));
-      const c2Ax = lerp((e2Ax + aDiagX) * 0.5, 0.5 * (p2Ax + c2v0x));
-      const c2Ay = lerp((e2Ay + aDiagY) * 0.5, 0.5 * (p2Ay + c2v0y));
-
-      ctx.beginPath();
-      ctx.moveTo(e1Ax, e1Ay);
-      this.drawQuadCurve(ctx, c1Ax, c1Ay, tipAx, tipAy);
-      this.drawQuadCurve(ctx, c2Ax, c2Ay, e2Ax, e2Ay);
-      ctx.lineTo(aTopX, aTopY);
-      if (rA > 0.05) {
-        ctx.arc(aCenterX, aCenterY, rA, Math.PI / 2, 0, true);
-      }
-      ctx.closePath();
-      ctx.fill();
-
-      // Bud B growing from B's outer corner arc toward midpoint M.
-      const e1Bx = lerp(bBotX, p1Bx);
-      const e1By = lerp(bBotY, p1By);
-      const e2Bx = lerp(bLeftX, p2Bx);
-      const e2By = lerp(bLeftY, p2By);
-      const tipBx = lerp(bDiagX, mx);
-      const tipBy = lerp(bDiagY, my);
-      const c1Bx = lerp((e1Bx + bDiagX) * 0.5, 0.5 * (p1Bx + c1v0x));
-      const c1By = lerp((e1By + bDiagY) * 0.5, 0.5 * (p1By + c1v0y));
-      const c2Bx = lerp((e2Bx + bDiagX) * 0.5, 0.5 * (p2Bx + c2v0x));
-      const c2By = lerp((e2By + bDiagY) * 0.5, 0.5 * (p2By + c2v0y));
-
-      ctx.beginPath();
-      ctx.moveTo(e1Bx, e1By);
-      this.drawQuadCurve(ctx, c1Bx, c1By, tipBx, tipBy);
-      this.drawQuadCurve(ctx, c2Bx, c2By, e2Bx, e2By);
-      ctx.lineTo(bLeftX, bLeftY);
-      if (rB > 0.05) {
-        ctx.arc(bCenterX, bCenterY, rB, Math.PI, -Math.PI / 2, false);
-      }
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      const v = (tt - 0.5) * 2;
-      const w = d * v;
-      const w1x = mx + w * invSqrt2;
-      const w1y = my - w * invSqrt2;
-      const w2x = mx - w * invSqrt2;
-      const w2y = my + w * invSqrt2;
-      const c1x = 2 * w1x - 0.5 * (p1Ax + p1Bx);
-      const c1y = 2 * w1y - 0.5 * (p1Ay + p1By);
-      const c2x = 2 * w2x - 0.5 * (p2Ax + p2Bx);
-      const c2y = 2 * w2y - 0.5 * (p2Ay + p2By);
-
-      ctx.beginPath();
-      ctx.moveTo(p1Ax, p1Ay);
-      this.drawQuadCurve(ctx, c1x, c1y, p1Bx, p1By);
-      ctx.lineTo(bBotX, bBotY);
-      if (rB > 0.05) {
-        ctx.arc(bCenterX, bCenterY, rB, -Math.PI / 2, Math.PI, true);
-      }
-      ctx.lineTo(p2Bx, p2By);
-      this.drawQuadCurve(ctx, c2x, c2y, p2Ax, p2Ay);
-      ctx.lineTo(aTopX, aTopY);
-      if (rA > 0.05) {
-        ctx.arc(aCenterX, aCenterY, rA, Math.PI / 2, 0, true);
-      }
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    ctx.restore();
-  }
-
   private renderCleanParametricFlags(args: {
     ctx: CanvasRenderingContext2D;
     data: BoardRenderData;
     palette: ResolvedBoardPalette;
     s: number;
     frameW: number;
-    rOuter: number;
     rFlagConvex: number;
     rFlagConcave: number;
-    rWall: number;
     flagPresence: Float32Array;
     flagKind: Uint8Array;
     hasLockedFlag: boolean;
@@ -3293,10 +3051,8 @@ export class BoardRenderer {
       palette,
       s,
       frameW,
-      rOuter,
       rFlagConvex,
       rFlagConcave,
-      rWall,
       flagPresence,
       flagKind,
       hasLockedFlag,
@@ -3316,7 +3072,7 @@ export class BoardRenderer {
     const padMaxY = Math.min(h - 1, visMaxY + 1);
 
     const getP = (cx: number, cy: number): number => {
-      if (cx < 0 || cy < 0 || cx >= w || cy >= h) return 1;
+      if (cx < 0 || cy < 0 || cx >= w || cy >= h) return 0;
       return flagPresence[cy * w + cx]!;
     };
     const getFill = (k: number): string =>
@@ -3368,10 +3124,10 @@ export class BoardRenderer {
           frameW,
           rFlagConvex,
           p,
-          pL: x > 0 ? pL : 1,
-          pR: x + 1 < w ? pR : 1,
-          pT: y > 0 ? pT : 1,
-          pB: y + 1 < h ? pB : 1,
+          pL,
+          pR,
+          pT,
+          pB,
           pTL: getP(x - 1, y - 1),
           pTR: getP(x + 1, y - 1),
           pBL: getP(x - 1, y + 1),
@@ -3545,119 +3301,10 @@ export class BoardRenderer {
         drawLFillet(pTL, pBL, pBR, pTR, kTL, kBL, kBR, -1, 1, 1, 0, 0, -1);
         // Empty TL -> L of (TR, BR, BL)
         drawLFillet(pTR, pBR, pBL, pTL, kTR, kBR, kBL, 1, 1, -1, 0, 0, -1);
-
-        // Diagonal-only cohesion pinch: main diagonal TL <-> BR.
-        const tMain = Math.min(pTL, pBR) * (1 - pTR) * (1 - pBL);
-        if (tMain > 0.01) {
-          const gTL = geoms.get(iTL);
-          const gBR = geoms.get(iBR);
-          if (gTL && gBR) {
-            const rA = gTL.br.kind === 'round' ? gTL.br.r : 0;
-            const rB = gBR.tl.kind === 'round' ? gBR.tl.r : 0;
-            this.drawDiagonalCohesionPinch(
-              ctx,
-              vx,
-              vy,
-              false,
-              tMain,
-              gTL.freeInset,
-              gBR.freeInset,
-              rA,
-              rB,
-              frameW,
-              rOuter,
-              s,
-              getFill(kTL),
-              getFill(kBR),
-            );
-          }
-        }
-
-        // Diagonal-only cohesion pinch: anti-diagonal TR <-> BL.
-        const tAnti = Math.min(pTR, pBL) * (1 - pTL) * (1 - pBR);
-        if (tAnti > 0.01) {
-          const gTR = geoms.get(iTR);
-          const gBL = geoms.get(iBL);
-          if (gTR && gBL) {
-            const rA = gTR.bl.kind === 'round' ? gTR.bl.r : 0;
-            const rB = gBL.tr.kind === 'round' ? gBL.tr.r : 0;
-            this.drawDiagonalCohesionPinch(
-              ctx,
-              vx,
-              vy,
-              true,
-              tAnti,
-              gTR.freeInset,
-              gBL.freeInset,
-              rA,
-              rB,
-              frameW,
-              rOuter,
-              s,
-              getFill(kTR),
-              getFill(kBL),
-            );
-          }
-        }
       }
     }
 
-    // Pass 3: Board-wall concave fillets (outer cells stay exact s x s).
-    const drawWallFillet = (
-      flagIdx: number,
-      neighborIdx: number,
-      kx: number,
-      ky: number,
-      dxA: number,
-      dyA: number,
-      dxB: number,
-      dyB: number,
-    ): void => {
-      const pf = flagPresence[flagIdx]!;
-      if (pf <= BOARD_WALL_SNAP_PRESENCE) return;
-      const pN = flagPresence[neighborIdx]!;
-      if (pN >= 0.999) return;
-      const wf =
-        Math.max(0, (pf - BOARD_WALL_SNAP_PRESENCE) / (1 - BOARD_WALL_SNAP_PRESENCE)) * (1 - pN);
-      const rf = rWall * wf;
-      if (rf <= 0.15) return;
-      ctx.save();
-      if (pf < 0.999) ctx.globalAlpha = pf;
-      ctx.fillStyle = getFill(flagKind[flagIdx]!);
-      this.drawConcaveCornerFillet(ctx, kx, ky, dxA, dyA, dxB, dyB, rf);
-      ctx.restore();
-    };
-
-    if (visMinY === 0) {
-      for (let x = visMinX; x <= visMaxX; x++) {
-        if (x > 0) drawWallFillet(x, x - 1, x * s + frameW, 0, -1, 0, 0, 1);
-        if (x + 1 < w) drawWallFillet(x, x + 1, (x + 1) * s - frameW, 0, 1, 0, 0, 1);
-      }
-    }
-    if (visMaxY === h - 1) {
-      const rowOff = (h - 1) * w;
-      const by = h * s;
-      for (let x = visMinX; x <= visMaxX; x++) {
-        if (x > 0) drawWallFillet(rowOff + x, rowOff + x - 1, x * s + frameW, by, -1, 0, 0, -1);
-        if (x + 1 < w) drawWallFillet(rowOff + x, rowOff + x + 1, (x + 1) * s - frameW, by, 1, 0, 0, -1);
-      }
-    }
-    if (visMinX === 0) {
-      for (let y = visMinY; y <= visMaxY; y++) {
-        if (y > 0) drawWallFillet(y * w, (y - 1) * w, 0, y * s + frameW, 0, -1, 1, 0);
-        if (y + 1 < h) drawWallFillet(y * w, (y + 1) * w, 0, (y + 1) * s - frameW, 0, 1, 1, 0);
-      }
-    }
-    if (visMaxX === w - 1) {
-      const colX = w - 1;
-      const rx = w * s;
-      for (let y = visMinY; y <= visMaxY; y++) {
-        if (y > 0) drawWallFillet(y * w + colX, (y - 1) * w + colX, rx, y * s + frameW, 0, -1, -1, 0);
-        if (y + 1 < h) drawWallFillet(y * w + colX, (y + 1) * w + colX, rx, (y + 1) * s - frameW, 0, 1, -1, 0);
-      }
-    }
-
-    // Pass 4: Flag icons, padlock badges, & wrong-flag overlays.
+    // Pass 3: Flag icons, padlock badges, & wrong-flag overlays.
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * w + x;
@@ -3713,38 +3360,6 @@ export class BoardRenderer {
           }
         }
       }
-    }
-  }
-
-  private drawCleanFlushCover(
-    ctx: CanvasRenderingContext2D,
-    px: number,
-    py: number,
-    s: number,
-    rOuter: number,
-    fillStyle: string,
-    coverAlpha: number,
-    padL: number,
-    padR: number,
-    padT: number,
-    padB: number,
-  ): void {
-    if (coverAlpha <= 0.01) return;
-    const hasPad = padL > 0 || padR > 0 || padT > 0 || padB > 0;
-    const useAlpha = coverAlpha < 0.999;
-    if (useAlpha) {
-      ctx.save();
-      ctx.globalAlpha = coverAlpha;
-    }
-    ctx.fillStyle = fillStyle;
-    if (!hasPad) {
-      this.drawRoundedRectPath(ctx, px, py, s, s, rOuter);
-      ctx.fill();
-    } else {
-      ctx.fillRect(px - padL, py - padT, s + padL + padR, s + padT + padB);
-    }
-    if (useAlpha) {
-      ctx.restore();
     }
   }
 
