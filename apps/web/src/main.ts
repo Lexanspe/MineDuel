@@ -280,6 +280,8 @@ let lastTopbarKey = '';
 let lastBottomNavKey = '';
 let lastErrorKey = '';
 let lastLobbyKey = '';
+let lastLobbyStructureKey = '';
+let mainEnterTimer: ReturnType<typeof setTimeout> | null = null;
 let lastModalKey = '';
 let confirmModal: 'leave_match' | 'leave_queue' | null = null;
 let errorExitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -803,14 +805,27 @@ const toggleTouchHover = (): void => {
   }
 };
 
-const triggerMainEnter = (): void => {
-  if (!enableAnimations) {
-    mainSlot.classList.remove('view-enter');
-    return;
+const clearMainEnter = (): void => {
+  if (mainEnterTimer !== null) {
+    clearTimeout(mainEnterTimer);
+    mainEnterTimer = null;
   }
   mainSlot.classList.remove('view-enter');
+};
+
+const triggerMainEnter = (): void => {
+  clearMainEnter();
+  if (!enableAnimations) return;
   void mainSlot.offsetWidth;
   mainSlot.classList.add('view-enter');
+  mainSlot.addEventListener(
+    'animationend',
+    (ev) => {
+      if (ev.target === mainSlot) clearMainEnter();
+    },
+    { once: true },
+  );
+  mainEnterTimer = setTimeout(clearMainEnter, 240);
 };
 
 const render = (): void => {
@@ -932,6 +947,7 @@ const render = (): void => {
     authBar.bind(topbarSlot);
   } else {
     authBar.patchOnlineCount(topbarSlot, snap);
+    authBar.patchActiveState(topbarSlot);
   }
 
   const hideBottomNav = inGameplay || activeView === 'replay' || activeView === 'debug_lab';
@@ -1027,15 +1043,9 @@ const render = (): void => {
 
   // 4. Handle view transitions cleanly.
   const TOP_LEVEL_TAB_VIEWS = new Set(['lobby', 'daily', 'profile', 'settings']);
-  const prevRenderedView = lastRenderedView;
   const viewChanged = activeView !== lastRenderedView;
-  const isTabToTabSwitch =
-    viewChanged &&
-    prevRenderedView !== null &&
-    TOP_LEVEL_TAB_VIEWS.has(prevRenderedView) &&
-    TOP_LEVEL_TAB_VIEWS.has(activeView);
-  if (isTabToTabSwitch) {
-    mainSlot.classList.remove('view-enter');
+  if (TOP_LEVEL_TAB_VIEWS.has(activeView)) {
+    clearMainEnter();
   }
   if (viewChanged && !isWaitingForPreMatchCover) {
     if (activeView === 'match' && lastRenderedView === 'replay') {
@@ -1052,6 +1062,7 @@ const render = (): void => {
     if (lastRenderedView === 'debug_lab') debugLabView.destroy();
     lastRenderedView = activeView;
     lastLobbyKey = '';
+    lastLobbyStructureKey = '';
     if (activeView !== 'match') lastMatchId = null;
     if (activeView !== 'solo') lastSoloMountKey = '';
     if (activeView !== 'daily') lastDailyMountKey = '';
@@ -1088,16 +1099,24 @@ const render = (): void => {
   if (activeView === 'lobby') {
     lobbyView.ensureLoaded(snap.user?.userId ?? null);
     const lobbyKey = lobbyView.getRenderKey(snap);
-    if (!viewChanged && lobbyKey === lastLobbyKey && mainSlot.querySelector('#queue-dock-shell')) {
-      lobbyView.patchQueueDock(mainSlot, snap);
-      lobbyView.patchOnlineCount(mainSlot, snap);
-      return;
+    const lobbyStructKey = lobbyView.getStructureKey(snap);
+    if (!viewChanged && mainSlot.querySelector('#queue-dock-shell')) {
+      if (lobbyKey === lastLobbyKey) {
+        lobbyView.patchQueueDock(mainSlot, snap);
+        lobbyView.patchOnlineCount(mainSlot, snap);
+        return;
+      }
+      if (lobbyStructKey === lastLobbyStructureKey) {
+        lastLobbyKey = lobbyKey;
+        lobbyView.patchData(mainSlot, snap);
+        return;
+      }
     }
     lastLobbyKey = lobbyKey;
+    lastLobbyStructureKey = lobbyStructKey;
     mainSlot.innerHTML = lobbyView.render(snap);
     lobbyView.bind(mainSlot);
     lobbyView.syncQueueTicker(snap, mainSlot);
-    if (viewChanged && !isTabToTabSwitch && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -1129,9 +1148,6 @@ const render = (): void => {
     profileView.bind(mainSlot);
     if (profileView.shouldAnimateEnter()) {
       profileView.markEnterAnimated();
-      if (!isTabToTabSwitch && !(prevRenderedView === null && lastRenderedView === 'profile')) {
-        triggerMainEnter();
-      }
     }
     return;
   }
@@ -1153,10 +1169,18 @@ const render = (): void => {
 
   if (activeView === 'daily') {
     const dailyMountKey = dailyView.getMountKey();
+    if (!viewChanged && dailyMountKey === lastDailyMountKey) {
+      if (dailyMountKey === 'overview' && mainSlot.querySelector('#daily-overview-root')) {
+        dailyView.patchOverview(mainSlot, snap);
+        return;
+      }
+      if (dailyMountKey.startsWith('play:') && mainSlot.querySelector('#daily-play-root')) {
+        return;
+      }
+    }
     lastDailyMountKey = dailyMountKey;
     mainSlot.innerHTML = dailyView.render(snap);
     dailyView.bind(mainSlot);
-    if (viewChanged && !isTabToTabSwitch) triggerMainEnter();
     return;
   }
 
@@ -1167,9 +1191,6 @@ const render = (): void => {
     }
     mainSlot.innerHTML = settingsView.render(snap);
     settingsView.bind(mainSlot);
-    if (viewChanged && !isTabToTabSwitch && enableAnimations) {
-      mainSlot.querySelector('#settings-root')?.classList.add('settings-enter');
-    }
     return;
   }
 
@@ -1571,6 +1592,18 @@ const recordSoloActivity = (): void => {
 };
 
 const openDaily = (pushUrl = true): void => {
+  if (
+    viewingDaily &&
+    !dailyView.isPlaying() &&
+    !viewingSettings &&
+    !viewingReplay &&
+    !viewingSolo &&
+    !viewingProfile &&
+    !viewingDebugLab &&
+    !viewingRoom
+  ) {
+    return;
+  }
   cancelSettingsExit();
   const snap = client.getSnapshot();
   if (snap.match && snap.match.matchEnded === null) {
@@ -1783,8 +1816,21 @@ window.addEventListener('popstate', () => {
 });
 
 const selectTab = (tab: PrimaryTab): void => {
-  cancelSettingsExit();
   const snap = client.getSnapshot();
+  if (
+    activeTab === tab &&
+    !viewingRoom &&
+    !viewingReplay &&
+    !viewingProfile &&
+    !viewingSolo &&
+    !viewingDaily &&
+    !viewingSettings &&
+    !viewingDebugLab &&
+    !snap.match
+  ) {
+    return;
+  }
+  cancelSettingsExit();
   if (snap.match && snap.match.matchEnded === null) {
     openConfirmModal('leave_match');
     return;

@@ -531,6 +531,127 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(authBar.isMoreMenuOpen()).toBe(false);
     expect(onRerender).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps sidebar render key stable across tab switches and updates active classes via patchActiveState', () => {
+    let tab: 'home' | 'play' | 'leaderboard' | 'history' | null = 'home';
+    let daily = false;
+    let settings = false;
+    let ownProfile = false;
+    let debugLab = false;
+
+    const authBar = new AuthBarController(
+      { getSnapshot: () => makeSnapshot() } as unknown as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      undefined,
+      () => {},
+      () => ownProfile,
+      () => {},
+      () => settings,
+      undefined,
+      () => tab,
+      () => {},
+      undefined,
+      undefined,
+      () => true,
+      () => debugLab,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => daily,
+    );
+
+    const snap = makeSnapshot();
+    const baseKey = authBar.getRenderKey(snap);
+
+    tab = 'play';
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+    tab = 'leaderboard';
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+    tab = 'history';
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+    tab = null;
+    daily = true;
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+    daily = false;
+    settings = true;
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+    settings = false;
+    ownProfile = true;
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+    ownProfile = false;
+    debugLab = true;
+    expect(authBar.getRenderKey(snap)).toBe(baseKey);
+
+    const makeTrackable = (navTab?: string) => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        dataset: navTab ? { navTab } : {},
+        classes,
+        attrs,
+        classList: {
+          toggle: (c: string, force?: boolean) => {
+            const next = force ?? !classes.has(c);
+            if (next) classes.add(c);
+            else classes.delete(c);
+            return next;
+          },
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+      };
+    };
+
+    const playBtn = makeTrackable('play');
+    const lbBtn = makeTrackable('leaderboard');
+    const dailyBtn = makeTrackable();
+    const settingsBtn = makeTrackable();
+    const debugBtn = makeTrackable();
+    const profileBtn = makeTrackable();
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#btn-open-settings'
+          ? settingsBtn
+          : sel === '#btn-open-debug-lab'
+            ? debugBtn
+            : sel === '#btn-open-profile'
+              ? profileBtn
+              : null,
+      querySelectorAll: (sel: string) =>
+        sel === '.sidebar-nav [data-nav-tab]'
+          ? [playBtn, lbBtn]
+          : sel === '[data-nav-action="daily"]'
+            ? [dailyBtn]
+            : [],
+    } as unknown as HTMLElement;
+
+    authBar.patchActiveState(fakeRoot);
+    expect(debugBtn.classes.has('is-active')).toBe(true);
+    expect(debugBtn.attrs.get('aria-pressed')).toBe('true');
+    expect(settingsBtn.classes.has('is-active')).toBe(false);
+
+    debugLab = false;
+    settings = true;
+    authBar.patchActiveState(fakeRoot);
+    expect(debugBtn.classes.has('is-active')).toBe(false);
+    expect(debugBtn.attrs.get('aria-pressed')).toBe('false');
+    expect(settingsBtn.classes.has('is-active')).toBe(true);
+    expect(settingsBtn.attrs.get('aria-pressed')).toBe('true');
+
+    settings = false;
+    tab = 'leaderboard';
+    authBar.patchActiveState(fakeRoot);
+    expect(lbBtn.classes.has('is-active')).toBe(true);
+    expect(lbBtn.attrs.get('aria-current')).toBe('page');
+    expect(playBtn.classes.has('is-active')).toBe(false);
+    expect(playBtn.attrs.has('aria-current')).toBe(false);
+  });
 });
 
 describe('AuthBarController online players indicator', () => {

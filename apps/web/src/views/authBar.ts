@@ -240,20 +240,51 @@ export class AuthBarController {
       this.modalMode !== null || this.isOfflineLeaving?.() ? '' : snap.connectionStatus,
       snap.queueMode ?? '',
       snap.queueRanked === false ? '0' : '1',
-      this.isViewingSettings?.() ? '1' : '0',
-      this.isViewingOwnProfile?.() ? '1' : '0',
-      this.isViewingDaily?.() ? '1' : '0',
       this.isDebugModeEnabled?.() ? '1' : '0',
-      this.isViewingDebugLab?.() ? '1' : '0',
       this.isOffline?.() ? '1' : '0',
       this.isOfflineLeaving?.() ? '1' : '0',
       this.isReconnecting?.() ? '1' : '0',
-      this.getActiveTab?.() ?? '',
       streak === null || streak === undefined ? '' : String(streak),
       this.modalMode ?? '',
       this.modalError,
       this.modalBusy ? '1' : '0',
     ].join('|');
+  }
+
+  patchActiveState(root: HTMLElement): void {
+    const activeTab = this.getActiveTab?.() ?? null;
+    const dailyActive = Boolean(this.isViewingDaily?.());
+    const profileActive = Boolean(this.isViewingOwnProfile?.());
+    const settingsActive = Boolean(this.isViewingSettings?.());
+    const debugLabActive = Boolean(this.isViewingDebugLab?.());
+
+    const setCurrent = (el: Element | null, active: boolean) => {
+      if (!el) return;
+      el.classList?.toggle('is-active', active);
+      if (active) el.setAttribute?.('aria-current', 'page');
+      else el.removeAttribute?.('aria-current');
+    };
+
+    const setPressed = (el: Element | null, active: boolean) => {
+      if (!el) return;
+      el.classList?.toggle('is-active', active);
+      el.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+    };
+
+    root.querySelectorAll?.<HTMLElement>('.sidebar-nav [data-nav-tab]')?.forEach((btn) => {
+      setCurrent(btn, btn.dataset?.navTab === activeTab);
+    });
+    const playRow = root.querySelector('.sidebar-play-row');
+    if (playRow) {
+      playRow.classList?.toggle('is-active', activeTab === 'play');
+    }
+    root.querySelectorAll?.<HTMLElement>('[data-nav-action="daily"]')?.forEach((btn) => {
+      setCurrent(btn, dailyActive);
+    });
+    setPressed(root.querySelector('#btn-open-debug-lab'), debugLabActive);
+    setPressed(root.querySelector('#btn-open-settings'), settingsActive);
+    root.querySelector('#btn-open-profile')?.classList?.toggle('is-active', profileActive);
+    root.querySelector('#btn-mobile-profile')?.classList?.toggle('is-active', profileActive);
   }
 
   getBottomNavKey(): string {

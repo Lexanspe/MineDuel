@@ -626,15 +626,12 @@ export class DailyViewController {
     });
   }
 
-  private renderOverview(snap: ClientSnapshot): string {
+  private buildOverviewActionCardHtml(snap: ClientSnapshot): string {
     const ov = this.overview;
-    const countdown = ov ? formatUtcCountdown(ov.nextResetAtMs, this.client.getServerNowMs()) : '--:--:--';
-    const streaks = ov?.streaks ?? null;
     const attempt = ov?.myAttempt ?? null;
 
-    let actionCardHtml = '';
     if (!snap.user) {
-      actionCardHtml = `
+      return `
         <div class="play-card daily-status-card stack">
           <div class="play-card-head">
             <h2 class="play-card-title">Today's Board</h2>
@@ -647,8 +644,9 @@ export class DailyViewController {
           </div>
         </div>
       `;
-    } else if (!attempt) {
-      actionCardHtml = `
+    }
+    if (!attempt) {
+      return `
         <div class="play-card daily-status-card stack">
           <div class="play-card-head">
             <h2 class="play-card-title">Today's Board</h2>
@@ -660,112 +658,207 @@ export class DailyViewController {
           </div>
         </div>
       `;
-    } else {
-      const solved = attempt.status === 'SOLVED' && attempt.timeMs !== null;
-      const shareLabel = this.shareStatus
-        ? this.shareStatus
-        : attempt.isReplayPublic
-          ? 'Copy Share Link'
-          : 'Share';
-      actionCardHtml = `
-        <div class="play-card daily-status-card stack">
-          <div class="play-card-head">
-            <h2 class="play-card-title">Today's Result</h2>
-            <span class="result-outcome-tag mono ${solved ? 'is-win' : 'is-loss'}">${solved ? 'SOLVED' : 'DNF'}</span>
-          </div>
-          <div class="daily-result-summary mono">
-            <span class="daily-result-time">${solved ? formatTimeMs(attempt.timeMs!, 2) : 'DNF'}</span>
-            ${ov?.myRank ? `<span class="muted">Rank #${ov.myRank}</span>` : ''}
-            <span class="muted">${attempt.clicks} clicks</span>
-            <span class="muted">${attempt.threeBvPerSec.toFixed(2)} 3BV/s</span>
-            <span class="muted">Replay ${attempt.isReplayPublic ? 'Public' : 'Private'}</span>
-          </div>
-          <div class="row" style="gap:8px;flex-wrap:wrap">
-            ${solved ? `<button type="button" class="btn btn-primary btn-sm" id="btn-daily-share"${this.sharing ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>` : ''}
-            <button type="button" class="btn btn-sm" id="btn-daily-watch-replay">Watch Replay</button>
-            <button type="button" class="btn btn-sm" id="btn-daily-practice"${this.starting ? ' disabled' : ''}>Play Practice</button>
-          </div>
-          <div class="muted" style="font-size:11.5px">Ranked attempt already recorded. Practice runs will not change your leaderboard score.</div>
-        </div>
-      `;
     }
+    const solved = attempt.status === 'SOLVED' && attempt.timeMs !== null;
+    const shareLabel = this.shareStatus
+      ? this.shareStatus
+      : attempt.isReplayPublic
+        ? 'Copy Share Link'
+        : 'Share';
+    return `
+      <div class="play-card daily-status-card stack">
+        <div class="play-card-head">
+          <h2 class="play-card-title">Today's Result</h2>
+          <span class="result-outcome-tag mono ${solved ? 'is-win' : 'is-loss'}">${solved ? 'SOLVED' : 'DNF'}</span>
+        </div>
+        <div class="daily-result-summary mono">
+          <span class="daily-result-time">${solved ? formatTimeMs(attempt.timeMs!, 2) : 'DNF'}</span>
+          ${ov?.myRank ? `<span class="muted">Rank #${ov.myRank}</span>` : ''}
+          <span class="muted">${attempt.clicks} clicks</span>
+          <span class="muted">${attempt.threeBvPerSec.toFixed(2)} 3BV/s</span>
+          <span class="muted">Replay ${attempt.isReplayPublic ? 'Public' : 'Private'}</span>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          ${solved ? `<button type="button" class="btn btn-primary btn-sm" id="btn-daily-share"${this.sharing ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>` : ''}
+          <button type="button" class="btn btn-sm" id="btn-daily-watch-replay">Watch Replay</button>
+          <button type="button" class="btn btn-sm" id="btn-daily-practice"${this.starting ? ' disabled' : ''}>Play Practice</button>
+        </div>
+        <div class="muted" style="font-size:11.5px">Ranked attempt already recorded. Practice runs will not change your leaderboard score.</div>
+      </div>
+    `;
+  }
 
-    const streaksHtml = streaks
-      ? `
-        <section class="play-card daily-streaks-card" aria-label="Daily stats">
-          <div class="play-card-head">
-            <h2 class="play-card-title">Daily Stats</h2>
+  private buildOverviewStreaksHtml(): string {
+    const streaks = this.overview?.streaks ?? null;
+    if (!streaks) return '';
+    return `
+      <section class="play-card daily-streaks-card" aria-label="Daily stats">
+        <div class="play-card-head">
+          <h2 class="play-card-title">Daily Stats</h2>
+        </div>
+        <div class="daily-streak-grid">
+          <div class="daily-streak-cell">
+            <span class="daily-streak-label">Daily Board Streak</span>
+            <span class="daily-streak-value mono">${streaks.boardStreak} ${streaks.boardStreak === 1 ? 'day' : 'days'}</span>
+            <span class="daily-streak-sub mono muted">Best ${streaks.maxBoardStreak}</span>
           </div>
-          <div class="daily-streak-grid">
-            <div class="daily-streak-cell">
-              <span class="daily-streak-label">Daily Board Streak</span>
-              <span class="daily-streak-value mono">${streaks.boardStreak} ${streaks.boardStreak === 1 ? 'day' : 'days'}</span>
-              <span class="daily-streak-sub mono muted">Best ${streaks.maxBoardStreak}</span>
-            </div>
-            <div class="daily-streak-cell">
-              <span class="daily-streak-label">Best Daily Time</span>
-              <span class="daily-streak-value mono">${streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—'}</span>
-              <span class="daily-streak-sub mono muted">Personal best</span>
-            </div>
-            <div class="daily-streak-cell">
-              <span class="daily-streak-label">Solved</span>
-              <span class="daily-streak-value mono">${streaks.totalDailySolved}</span>
-              <span class="daily-streak-sub mono muted">Total clears</span>
-            </div>
+          <div class="daily-streak-cell">
+            <span class="daily-streak-label">Best Daily Time</span>
+            <span class="daily-streak-value mono">${streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—'}</span>
+            <span class="daily-streak-sub mono muted">Personal best</span>
           </div>
-        </section>
-      `
-      : '';
+          <div class="daily-streak-cell">
+            <span class="daily-streak-label">Solved</span>
+            <span class="daily-streak-value mono">${streaks.totalDailySolved}</span>
+            <span class="daily-streak-sub mono muted">Total clears</span>
+          </div>
+        </div>
+      </section>
+    `;
+  }
 
-    const lbRows =
-      !ov || ov.leaderboard.length === 0
-        ? `<tr><td colspan="5" class="muted tab-empty-cell">${this.loading ? 'Loading leaderboard...' : 'No solves yet today. Be the first!'}</td></tr>`
-        : ov.leaderboard
-            .map(
-              (entry) => `
-                <tr>
-                  <td class="mono muted">#${entry.rank}</td>
-                  <td><button type="button" class="player-link" data-profile-username="${escapeHtml(entry.username)}">${escapeHtml(entry.username)}</button></td>
-                  <td class="mono"><strong>${formatTimeMs(entry.timeMs, 2)}</strong></td>
-                  <td class="mono muted">${entry.clicks}</td>
-                  <td style="text-align:right">
-                    ${
-                      entry.replayId
-                        ? `<button type="button" class="btn btn-sm" data-daily-replay-id="${escapeHtml(entry.replayId)}" data-daily-replay-user="${escapeHtml(entry.userId)}">Replay</button>`
-                        : `<span class="muted mono" style="font-size:11px">Private</span>`
-                    }
-                  </td>
-                </tr>
-              `,
-            )
-            .join('');
+  private buildOverviewLbRowsHtml(): string {
+    const ov = this.overview;
+    if (!ov || ov.leaderboard.length === 0) {
+      return `<tr><td colspan="5" class="muted tab-empty-cell">${this.loading ? 'Loading leaderboard...' : 'No solves yet today. Be the first!'}</td></tr>`;
+    }
+    return ov.leaderboard
+      .map(
+        (entry) => `
+          <tr>
+            <td class="mono muted">#${entry.rank}</td>
+            <td><button type="button" class="player-link" data-profile-username="${escapeHtml(entry.username)}">${escapeHtml(entry.username)}</button></td>
+            <td class="mono"><strong>${formatTimeMs(entry.timeMs, 2)}</strong></td>
+            <td class="mono muted">${entry.clicks}</td>
+            <td style="text-align:right">
+              ${
+                entry.replayId
+                  ? `<button type="button" class="btn btn-sm" data-daily-replay-id="${escapeHtml(entry.replayId)}" data-daily-replay-user="${escapeHtml(entry.userId)}">Replay</button>`
+                  : `<span class="muted mono" style="font-size:11px">Private</span>`
+              }
+            </td>
+          </tr>
+        `,
+      )
+      .join('');
+  }
+
+  private bindOverviewActionSlot(container: Element): void {
+    container.querySelector('#btn-daily-signin')?.addEventListener('click', () => this.onOpenAuth('login'));
+    container.querySelector('#btn-daily-guest')?.addEventListener('click', () => {
+      void this.client
+        .loginAsGuest()
+        .then(() => this.loadOverview())
+        .catch((err) => this.onNetworkError?.(err));
+    });
+    container.querySelector('#btn-daily-play')?.addEventListener('click', () => {
+      void this.startPlay();
+    });
+    container.querySelector('#btn-daily-practice')?.addEventListener('click', () => {
+      void this.startPlay();
+    });
+    container.querySelector('#btn-daily-share')?.addEventListener('click', () => {
+      const attempt = this.overview?.myAttempt;
+      if (attempt) void this.shareDailyReplay(attempt.date, attempt.replayId);
+    });
+    container.querySelector('#btn-daily-watch-replay')?.addEventListener('click', () => {
+      const attempt = this.overview?.myAttempt;
+      if (attempt) this.onOpenReplay(attempt.replayId, attempt.userId);
+    });
+  }
+
+  private bindOverviewLeaderboardSlot(container: Element): void {
+    container.querySelectorAll?.<HTMLElement>('[data-profile-username]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const username = btn.dataset.profileUsername;
+        if (username) this.onOpenProfile(username);
+      });
+    });
+    container.querySelectorAll?.<HTMLElement>('[data-daily-replay-id]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const replayId = btn.dataset.dailyReplayId;
+        const uid = btn.dataset.dailyReplayUser;
+        if (replayId) this.onOpenReplay(replayId, uid);
+      });
+    });
+  }
+
+  patchOverview(root: HTMLElement, snap: ClientSnapshot): void {
+    this.boundRoot = root;
+    const ov = this.overview;
+    const datePill = root.querySelector('#daily-date-pill') as HTMLElement | null;
+    if (datePill) {
+      if (ov) {
+        datePill.textContent = `${ov.date} UTC`;
+        datePill.hidden = false;
+      } else {
+        datePill.hidden = true;
+      }
+    }
+    const errSlot = root.querySelector('#daily-error-slot');
+    if (errSlot) {
+      errSlot.innerHTML = this.error
+        ? `<div class="toast-error" style="margin:0">${escapeHtml(this.error)}</div>`
+        : '';
+    }
+    const statusSlot = root.querySelector('#daily-status-slot');
+    if (statusSlot) {
+      statusSlot.innerHTML = this.buildOverviewActionCardHtml(snap);
+      this.bindOverviewActionSlot(statusSlot);
+    }
+    const streaksSlot = root.querySelector('#daily-streaks-slot');
+    if (streaksSlot) {
+      streaksSlot.innerHTML = this.buildOverviewStreaksHtml();
+    }
+    const lbCount = root.querySelector('#daily-lb-count');
+    if (lbCount) {
+      lbCount.textContent = ov ? `${ov.leaderboard.length} solved` : '—';
+    }
+    const tbody = root.querySelector('#daily-leaderboard-tbody');
+    if (tbody) {
+      tbody.innerHTML = this.buildOverviewLbRowsHtml();
+      this.bindOverviewLeaderboardSlot(tbody);
+    }
+    const refreshBtn = root.querySelector('#btn-daily-refresh') as HTMLButtonElement | null;
+    if (refreshBtn) {
+      refreshBtn.disabled = Boolean(this.isOffline?.());
+    }
+    this.ensureCountdownTicker(root);
+  }
+
+  private renderOverview(snap: ClientSnapshot): string {
+    const ov = this.overview;
+    const countdown = ov ? formatUtcCountdown(ov.nextResetAtMs, this.client.getServerNowMs()) : '--:--:--';
+    const actionCardHtml = this.buildOverviewActionCardHtml(snap);
+    const streaksHtml = this.buildOverviewStreaksHtml();
+    const lbRows = this.buildOverviewLbRowsHtml();
 
     return `
       <div class="daily-page stack" id="daily-overview-root">
         <div class="play-card daily-header-card">
           <button type="button" class="btn btn-sm" id="btn-daily-back">← Back</button>
           <h1 class="daily-title">Daily Challenge</h1>
-          ${ov ? `<span class="pill mono daily-date-pill">${escapeHtml(ov.date)} UTC</span>` : ''}
+          <span class="pill mono daily-date-pill" id="daily-date-pill"${ov ? '' : ' hidden'}>${ov ? `${escapeHtml(ov.date)} UTC` : ''}</span>
           <span class="muted mono daily-countdown" id="daily-reset-countdown" title="Time until UTC reset">${countdown}</span>
           <div class="spacer"></div>
           <button type="button" class="btn btn-sm" id="btn-daily-refresh"${this.isOffline?.() ? ' disabled' : ''}>Refresh</button>
         </div>
 
-        ${this.error ? `<div class="toast-error" style="margin:0">${escapeHtml(this.error)}</div>` : ''}
-        ${actionCardHtml}
-        ${streaksHtml}
+        <div id="daily-error-slot">${this.error ? `<div class="toast-error" style="margin:0">${escapeHtml(this.error)}</div>` : ''}</div>
+        <div id="daily-status-slot">${actionCardHtml}</div>
+        <div id="daily-streaks-slot">${streaksHtml}</div>
 
         <section class="play-card tab-table-card" aria-label="Daily leaderboard">
           <div class="play-card-head" style="padding:14px 16px 0">
             <h2 class="play-card-title">Daily Leaderboard</h2>
-            <span class="play-card-meta mono">${ov ? `${ov.leaderboard.length} solved` : '—'}</span>
+            <span class="play-card-meta mono" id="daily-lb-count">${ov ? `${ov.leaderboard.length} solved` : '—'}</span>
           </div>
           <div class="table-scroll">
             <table class="table calm-table">
               <thead>
                 <tr><th>Rank</th><th>Player</th><th>Time</th><th>Clicks</th><th style="text-align:right">Replay</th></tr>
               </thead>
-              <tbody>${lbRows}</tbody>
+              <tbody id="daily-leaderboard-tbody">${lbRows}</tbody>
             </table>
           </div>
         </section>
@@ -851,40 +944,8 @@ export class DailyViewController {
       root.querySelector('#btn-daily-refresh')?.addEventListener('click', () => {
         void this.loadOverview();
       });
-      root.querySelector('#btn-daily-signin')?.addEventListener('click', () => this.onOpenAuth('login'));
-      root.querySelector('#btn-daily-guest')?.addEventListener('click', () => {
-        void this.client
-          .loginAsGuest()
-          .then(() => this.loadOverview())
-          .catch((err) => this.onNetworkError?.(err));
-      });
-      root.querySelector('#btn-daily-play')?.addEventListener('click', () => {
-        void this.startPlay();
-      });
-      root.querySelector('#btn-daily-practice')?.addEventListener('click', () => {
-        void this.startPlay();
-      });
-      root.querySelector('#btn-daily-share')?.addEventListener('click', () => {
-        const attempt = this.overview?.myAttempt;
-        if (attempt) void this.shareDailyReplay(attempt.date, attempt.replayId);
-      });
-      root.querySelector('#btn-daily-watch-replay')?.addEventListener('click', () => {
-        const attempt = this.overview?.myAttempt;
-        if (attempt) this.onOpenReplay(attempt.replayId, attempt.userId);
-      });
-      root.querySelectorAll<HTMLElement>('[data-profile-username]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const username = btn.dataset.profileUsername;
-          if (username) this.onOpenProfile(username);
-        });
-      });
-      root.querySelectorAll<HTMLElement>('[data-daily-replay-id]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const replayId = btn.dataset.dailyReplayId;
-          const uid = btn.dataset.dailyReplayUser;
-          if (replayId) this.onOpenReplay(replayId, uid);
-        });
-      });
+      this.bindOverviewActionSlot(root.querySelector('#daily-status-slot') ?? root);
+      this.bindOverviewLeaderboardSlot(root.querySelector('#daily-leaderboard-tbody') ?? root);
       return;
     }
 

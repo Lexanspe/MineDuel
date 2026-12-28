@@ -141,6 +141,42 @@ describe('DailyViewController', () => {
 
     const afterHtml = ctrl.render(makeSnapshot());
     expect(afterHtml).toContain('Replay Public');
+
+    // Verify patchOverview updates slots in place without touching the wrapper root
+    const makeSlot = () => ({
+      innerHTML: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    });
+    const statusSlot = makeSlot();
+    const streaksSlot = makeSlot();
+    const lbTbody = makeSlot();
+    const lbCount = makeSlot();
+    const datePill = makeSlot();
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#daily-status-slot'
+          ? statusSlot
+          : sel === '#daily-streaks-slot'
+            ? streaksSlot
+            : sel === '#daily-leaderboard-tbody'
+              ? lbTbody
+              : sel === '#daily-lb-count'
+                ? lbCount
+                : sel === '#daily-date-pill'
+                  ? datePill
+                  : null,
+    } as unknown as HTMLElement;
+    ctrl.patchOverview(fakeRoot, makeSnapshot());
+    expect(statusSlot.innerHTML).toContain('Replay Public');
+    expect(streaksSlot.innerHTML).toContain('Daily Board Streak');
+    expect(lbTbody.innerHTML).toContain('Alice');
+    expect(lbCount.textContent).toBe('2 solved');
+    expect(datePill.textContent).toBe('2026-12-28 UTC');
+
     ctrl.destroy();
   });
 });

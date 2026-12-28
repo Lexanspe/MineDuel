@@ -157,6 +157,148 @@ export class LobbyViewController {
     }
   }
 
+  getStructureKey(snap: ClientSnapshot): string {
+    const savedSolo = this.getSavedSoloRun?.() ?? null;
+    const activeRoom = this.resolveActiveRoom(snap);
+    return [
+      this.activeTab,
+      this.selectedMode,
+      this.selectedRanked === null ? 'auto' : this.selectedRanked ? '1' : '0',
+      savedSolo ? `${savedSolo.runId}:${Math.floor(savedSolo.elapsedMs / 1000)}` : '',
+      activeRoom ? `${activeRoom.roomCode}:${activeRoom.role}:${activeRoom.memberCount}:${activeRoom.status}` : '',
+      snap.user?.userId ?? '',
+      snap.user?.isGuest ? '1' : '0',
+      snap.connectionStatus,
+      this.isOffline?.() ? '1' : '0',
+      this.isReconnecting?.() ? '1' : '0',
+      this.lbMode,
+      this.recentMatches.length === 0 ? 'empty' : 'has',
+    ].join('|');
+  }
+
+  private bindProfileAndReplayLinks(container: Element): void {
+    container.querySelectorAll?.<HTMLElement>('[data-replay-id]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.replayId;
+        const idsRaw = btn.dataset.replayIds;
+        const seriesIds = idsRaw ? idsRaw.split(',').filter(Boolean) : undefined;
+        if (id) this.onOpenReplay(id, seriesIds, this.client.getSnapshot().user?.userId);
+      });
+    });
+    container.querySelectorAll?.<HTMLElement>('[data-profile-username]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const username = btn.dataset.profileUsername;
+        if (username) this.onOpenProfile?.(username);
+      });
+    });
+  }
+
+  patchData(root: HTMLElement, snap: ClientSnapshot): void {
+    this.patchQueueDock(root, snap);
+    this.patchOnlineCount(root, snap);
+
+    if (this.activeTab === 'leaderboard') {
+      const tbody = root.querySelector('#lobby-leaderboard-tbody');
+      if (tbody) {
+        const offline = Boolean(this.isOffline?.());
+        const emptyText = offline
+          ? 'Offline — connect to view the leaderboard.'
+          : 'No registered players ranked yet.';
+        tbody.innerHTML =
+          this.leaderboard.length === 0
+            ? `<tr><td colspan="4" class="muted tab-empty-cell">${emptyText}</td></tr>`
+            : this.leaderboard
+                .slice(0, 50)
+                .map(
+                  (e) => `
+                  <tr>
+                    <td class="mono muted">#${e.rank}</td>
+                    <td><button type="button" class="player-link" data-profile-username="${escapeHtml(e.username)}">${escapeHtml(e.username)}</button></td>
+                    <td class="mono"><strong>${e.elo}</strong></td>
+                    <td class="mono muted">${e.wins}-${e.losses}-${e.draws}</td>
+                  </tr>
+                `,
+                )
+                .join('');
+        this.bindProfileAndReplayLinks(tbody);
+      }
+      return;
+    }
+
+    if (this.activeTab === 'history' && snap.user && this.recentMatches.length > 0) {
+      const slot = root.querySelector('#lobby-history-list-slot');
+      if (slot) {
+        const myId = snap.user.userId;
+        const rows: UnifiedMatchRow[] = this.recentMatches.map((m) => {
+          const selfEntry = m.players.find((p) => p.userId === myId) ?? m.players[0];
+          const oppEntry = m.players.find((p) => p.userId !== myId) ?? m.players[1];
+          const oppName = oppEntry?.username ?? '?';
+          const oppGuest = oppEntry?.isGuest ?? oppName.startsWith('Guest-');
+          return {
+            outcome: m.winnerUserId === null ? 'DRAW' : m.winnerUserId === myId ? 'WIN' : 'LOSS',
+            selfScore: selfEntry ? (m.finalScores[selfEntry.userId] ?? 0) : 0,
+            opponentScore: oppEntry ? (m.finalScores[oppEntry.userId] ?? 0) : 0,
+            opponentUsername: oppName,
+            opponentIsGuest: oppGuest,
+            mode: m.mode,
+            isRanked: m.isRanked,
+            bestOf: m.bestOf,
+            boardConfig: m.boardConfig,
+            clearTimeMs: null,
+            eloDelta: null,
+            replayIds: m.replayIds.filter(Boolean),
+          };
+        });
+        slot.innerHTML = renderMatchHistoryList(rows, { showEloColumn: false });
+        this.bindProfileAndReplayLinks(slot);
+      }
+      return;
+    }
+
+    if (this.activeTab === 'home') {
+      const dv = this.dailyOverview;
+      const streaks = dv?.streaks ?? null;
+      const attempt = dv?.myAttempt ?? null;
+      const streakEl = root.querySelector('#home-login-streak');
+      if (streakEl && snap.user) {
+        const days = streaks?.loginStreak ?? 0;
+        streakEl.setAttribute('aria-label', `Daily Login Streak: ${days} ${days === 1 ? 'day' : 'days'}`);
+        const textSpan = streakEl.querySelector('span');
+        if (textSpan) textSpan.textContent = `${days} ${days === 1 ? 'Day' : 'Days'}`;
+      }
+      const statusEl = root.querySelector('#home-daily-status');
+      if (statusEl) {
+        const label = attempt
+          ? attempt.status === 'SOLVED' && attempt.timeMs !== null
+            ? `Solved · ${formatTimeMs(attempt.timeMs, 2)}`
+            : 'DNF'
+          : 'Unplayed';
+        statusEl.textContent = label;
+        statusEl.className = `result-outcome-tag mono ${attempt ? (attempt.status === 'SOLVED' ? 'is-win' : 'is-loss') : ''}`;
+      }
+      const boardStreakEl = root.querySelector('#home-daily-board-streak');
+      if (boardStreakEl) {
+        const dailyBoardStreak = streaks?.boardStreak ?? 0;
+        boardStreakEl.textContent = streaks
+          ? `Board Streak: ${dailyBoardStreak} ${dailyBoardStreak === 1 ? 'day' : 'days'}`
+          : '16×16 · 40 mines · No-Guess · One ranked attempt daily.';
+      }
+      const openDailyBtn = root.querySelector('#btn-open-daily');
+      if (openDailyBtn) {
+        openDailyBtn.textContent = attempt ? 'View Daily' : 'Play Daily';
+      }
+      const bestDailyVal = root.querySelector('#home-daily-best-val');
+      if (bestDailyVal) {
+        bestDailyVal.textContent =
+          streaks && streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—';
+      }
+      const bestDailySub = root.querySelector('#home-daily-best-sub');
+      if (bestDailySub) {
+        bestDailySub.textContent = streaks ? `${streaks.totalDailySolved} solved` : 'Daily board';
+      }
+    }
+  }
+
   getRenderKey(snap: ClientSnapshot): string {
     const savedSolo = this.getSavedSoloRun?.() ?? null;
     const activeRoom = this.resolveActiveRoom(snap);
@@ -478,8 +620,8 @@ export class LobbyViewController {
           </div>
           <div class="home-stat-cell">
             <span class="home-stat-label">Best Daily</span>
-            <span class="home-stat-value mono">${streaks && streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—'}</span>
-            <span class="home-stat-sub mono muted">${streaks ? `${streaks.totalDailySolved} solved` : 'Daily board'}</span>
+            <span class="home-stat-value mono" id="home-daily-best-val">${streaks && streaks.bestDailyTimeMs !== null ? formatTimeMs(streaks.bestDailyTimeMs, 2) : '—'}</span>
+            <span class="home-stat-sub mono muted" id="home-daily-best-sub">${streaks ? `${streaks.totalDailySolved} solved` : 'Daily board'}</span>
           </div>
         </div>
       </section>
@@ -739,7 +881,7 @@ export class LobbyViewController {
               <thead>
                 <tr><th>Rank</th><th>Player</th><th>Elo</th><th>W-L-D</th></tr>
               </thead>
-              <tbody${this.settleLeaderboard && this.isAnimationsEnabled() ? ' class="table-settle"' : ''}>${lbRows}</tbody>
+              <tbody id="lobby-leaderboard-tbody"${this.settleLeaderboard && this.isAnimationsEnabled() ? ' class="table-settle"' : ''}>${lbRows}</tbody>
             </table>
           </div>
         </div>
@@ -816,7 +958,7 @@ export class LobbyViewController {
           <button type="button" class="btn btn-sm" id="btn-refresh-data"${offline ? ' disabled' : ''}>Refresh</button>
         </div>
         ${offline ? `<div class="tab-offline-note">Offline — showing cached data</div>` : ''}
-        <div class="play-card tab-table-card">
+        <div class="play-card tab-table-card" id="lobby-history-list-slot">
           ${renderMatchHistoryList(rows, { showEloColumn: false })}
         </div>
       </div>
