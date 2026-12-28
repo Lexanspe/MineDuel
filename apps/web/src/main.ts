@@ -1099,6 +1099,9 @@ const render = (): void => {
   }
 
   if (activeView === 'lobby') {
+    if (lobbyView.getActiveTab() !== activeTab) {
+      lobbyView.setActiveTab(activeTab);
+    }
     lobbyView.ensureLoaded(snap.user?.userId ?? null);
     const lobbyKey = lobbyView.getRenderKey(snap);
     const lobbyStructKey = lobbyView.getStructureKey(snap);
@@ -2343,6 +2346,7 @@ const lobbyView = new LobbyViewController(
   () => openDaily(),
   () => selectTab('history'),
 );
+lobbyView.setActiveTab(activeTab);
 const roomView = new RoomViewController(
   client,
   render,
@@ -2915,9 +2919,9 @@ async function bootstrap(): Promise<void> {
   } else {
     networkStatus.ensureProbeScheduled();
   }
-  if (initialRoute.view === 'lobby' && initialRoute.tab !== 'play') {
+  if (initialRoute.view === 'lobby') {
     lobbyView.setActiveTab(initialRoute.tab);
-    if (!networkStatus.isOffline()) {
+    if (!networkStatus.isOffline() && initialRoute.tab !== 'play') {
       void lobbyView.refreshData();
     }
   } else if (viewingSolo) {

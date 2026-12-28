@@ -14,6 +14,8 @@ import {
   decideBrandNavigation,
   shouldToggleProfileOff,
 } from '../../apps/web/src/views/brandNav';
+import { LobbyViewController } from '../../apps/web/src/views/lobbyView';
+import { parseUrlToRoute } from '../../apps/web/src/navigation/historyRouter';
 import { isEditableEventTarget, isImeComposingKeyEvent } from '../../apps/web/src/views/inputGuard';
 
 function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
@@ -711,6 +713,41 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     const dailyAndSettingsMatches = mainSrc.match(/if \(viewChanged && !matchWipe\.isActive\(\)\) triggerMainEnter\(\);/g) ?? [];
     expect(dailyAndSettingsMatches.length).toBeGreaterThanOrEqual(2);
     expect(mainSrc).toMatch(/if \(activeView === 'debug_lab'\)[\s\S]*?if \(viewChanged\) triggerMainEnter\(\);/);
+  });
+
+  it('syncs initial lobby tab synchronously from URL before first render so /play, /leaderboard, and /history never render or flash Home', () => {
+    const snap = makeSnapshot();
+    const cases = [
+      { path: '/play', expectedTab: 'play' as const, expectedMarker: '1v1 Quick Match', forbiddenMarker: 'id="home-tab-root"' },
+      { path: '/leaderboard', expectedTab: 'leaderboard' as const, expectedMarker: 'id="lobby-leaderboard-tbody"', forbiddenMarker: 'id="home-tab-root"' },
+      { path: '/history', expectedTab: 'history' as const, expectedMarker: 'Match History', forbiddenMarker: 'id="home-tab-root"' },
+      { path: '/', expectedTab: 'home' as const, expectedMarker: 'id="home-tab-root"', forbiddenMarker: 'id="lobby-leaderboard-tbody"' },
+    ];
+
+    for (const tc of cases) {
+      const route = parseUrlToRoute(tc.path, '');
+      expect(route).toEqual({ view: 'lobby', tab: tc.expectedTab });
+      const lobby = new LobbyViewController(
+        { getSnapshot: () => snap } as unknown as GameClient,
+        () => {},
+        () => {},
+        () => {},
+      );
+      lobby.setActiveTab(route.view === 'lobby' ? route.tab : 'home');
+      const firstHtml = lobby.render(snap);
+      expect(firstHtml).toContain(tc.expectedMarker);
+      expect(firstHtml).not.toContain(tc.forbiddenMarker);
+    }
+
+    const mainSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/main.ts'), 'utf8');
+    const lobbyCtorIdx = mainSrc.indexOf('const lobbyView = new LobbyViewController(');
+    const syncInitIdx = mainSrc.indexOf('lobbyView.setActiveTab(activeTab);', lobbyCtorIdx);
+    const subscribeIdx = mainSrc.indexOf('client.subscribe(');
+    expect(lobbyCtorIdx).toBeGreaterThan(-1);
+    expect(syncInitIdx).toBeGreaterThan(lobbyCtorIdx);
+    expect(syncInitIdx).toBeLessThan(subscribeIdx);
+    expect(mainSrc).toContain('if (lobbyView.getActiveTab() !== activeTab)');
+    expect(mainSrc).not.toContain("if (initialRoute.view === 'lobby' && initialRoute.tab !== 'play')");
   });
 });
 
