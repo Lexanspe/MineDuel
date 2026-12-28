@@ -6011,6 +6011,50 @@ select {
   cursor: default;
 }
 
+.board-lockout-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.22);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: opacity 120ms ease;
+}
+
+.board-lockout-overlay.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.board-lockout-overlay.is-light-board {
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.board-lockout-countdown {
+  font-weight: 900;
+  font-size: clamp(56px, 14vw, 112px);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  opacity: 0.56;
+  user-select: none;
+}
+
+.board-lockout-overlay.is-dark-board .board-lockout-countdown {
+  color: #f4f5f7;
+  opacity: 0.56;
+}
+
+.board-lockout-overlay.is-light-board .board-lockout-countdown {
+  color: #1b1916;
+  opacity: 0.62;
+}
+
 .feedback-status {
   min-height: 16px;
   font-size: 12px;

@@ -127,30 +127,50 @@ describe('Client-side Singleplayer engine & storage', () => {
     expect(c1.threeBv).toBe(c2.threeBv);
   });
 
-  it('plays locally with Classic linear penalties, winning replay reconstruction, and No-Guess sudden death', () => {
-    // Classic win with 1 mine mistake (+5s penalty)
+  it('plays locally with Classic escalating lockouts, locked flags, winning replay reconstruction, and No-Guess sudden death', () => {
+    // Classic win with 1 mine mistake (3s lockout, red X -> locked_flag after expiration, 0 additive penalty)
     const classic = new SoloGameSession({
       mode: 'classic',
       boardConfig: { width: 9, height: 9, mines: 10 },
       seed: 'cl-win-1',
     });
     const firstMine = classic.mines[0]!;
-    classic.reveal(firstMine % 9, Math.floor(firstMine / 9), 1000);
+    const mx = firstMine % 9;
+    const my = Math.floor(firstMine / 9);
+    classic.reveal(mx, my, 1000);
     expect(classic.isFinished()).toBe(false);
     expect(classic.getSnapshot(1500).mistakeCount).toBe(1);
-    expect(classic.getSnapshot(1500).penaltyMs).toBe(5000);
+    expect(classic.getSnapshot(1500).penaltyMs).toBe(0);
+    expect(classic.getSnapshot(1500).lockoutRemainingMs).toBe(2500);
+    expect(classic.getRenderData(false, 1500).cells[firstMine]).toBe('mine_hit');
+    expect(classic.getRenderData(false, 1500).mode).toBe('classic');
 
-    solveAllSafe(classic, 1500);
+    // Actions during lockout are rejected.
+    expect(classic.toggleFlag(mx, my, 1500).changed).toBe(false);
+    expect(classic.reveal(0, 0, 1500).changed).toBe(false);
+
+    // After 3s lockout expires, mine becomes a permanent non-interactive locked flag.
+    expect(classic.getSnapshot(4000).lockoutRemainingMs).toBe(0);
+    expect(classic.getRenderData(false, 4000).cells[firstMine]).toBe('locked_flag');
+    expect(classic.getSnapshot(4000).flagCount).toBe(1);
+    expect(classic.getSnapshot(4000).remainingMinesEstimate).toBe(9);
+    expect(classic.toggleFlag(mx, my, 4100).changed).toBe(false);
+
+    solveAllSafe(classic, 4200);
     expect(classic.isFinished()).toBe(true);
     const run = classic.toRunRecord(50_000);
     expect(run.won).toBe(true);
-    expect(run.penaltyMs).toBe(5000);
-    expect(run.finalTimeMs).toBe(run.elapsedMs + 5000);
+    expect(run.penaltyMs).toBe(0);
+    expect(run.finalTimeMs).toBe(run.elapsedMs);
 
     const replay = soloRunToStoredReplay(run, 'SoloTester');
+    const midLockoutSnap = replayPlayerAtOffset(classic.board, replay, 'solo', 1500);
+    expect(midLockoutSnap.state.explodedMines[firstMine]).toBe(1);
+    expect(midLockoutSnap.state.lockedFlags[firstMine]).toBe(0);
     const finalReplaySnap = replayPlayerAtOffset(classic.board, replay, 'solo', run.finalTimeMs + 1000);
     expect(finalReplaySnap.state.status).toBe('FINISHED');
-    expect(finalReplaySnap.state.penaltyMs).toBe(5000);
+    expect(finalReplaySnap.state.penaltyMs).toBe(0);
+    expect(finalReplaySnap.state.lockedFlags[firstMine]).toBe(1);
 
     // No-Guess sudden death loss
     const ng = new SoloGameSession({

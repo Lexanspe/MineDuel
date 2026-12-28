@@ -9,6 +9,7 @@ import {
   sampleEloTick,
   type BoardFinishOutcome,
 } from '../canvas/boardAnimations';
+import { isLightColor } from '../canvas/boardColors';
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import {
@@ -16,6 +17,8 @@ import {
   DEFAULT_MATCH_PROGRESS_DISPLAY,
   DEFAULT_NUMBER_COLOR_MODE,
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
+  getDefaultBoardColors,
+  loadBoardColors,
   loadInputMode,
   loadLeftClickChord,
   saveInputMode,
@@ -25,7 +28,7 @@ import {
   type UiTheme,
 } from '../settings/preferences';
 import { flashTextIfChanged, triggerAnimClass } from './animUtils';
-import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { escapeHtml, formatLockoutCountdown, formatTimeMs, modeLabel } from './format';
 import { buildProgressPanelPair, patchProgressCard, renderProgressCard } from './progressCard';
 import type { MatchWipeTransitionController } from './matchWipeTransition';
 import {
@@ -57,7 +60,11 @@ export interface HudStatusBadge {
   readonly tone: StatusTone;
 }
 
-export function resolveHudStatusBadge(m: ActiveMatchView, myId: string): HudStatusBadge {
+export function resolveHudStatusBadge(
+  m: ActiveMatchView,
+  myId: string,
+  nowServerMs?: number,
+): HudStatusBadge {
   if (m.status === 'LOST_MINE') return { text: 'MINE!', tone: 'loss' };
   if (m.status === 'FORFEITED') return { text: 'FORFEIT', tone: 'loss' };
   if (m.status === 'WON') return { text: 'WON', tone: 'win' };
@@ -69,6 +76,13 @@ export function resolveHudStatusBadge(m: ActiveMatchView, myId: string): HudStat
   }
   if (m.status === 'FINISHED') return { text: 'SOLVED', tone: 'win' };
   if (m.phase === 'COUNTDOWN') return { text: 'READY', tone: 'neutral' };
+  if (
+    m.phase === 'ACTIVE' &&
+    typeof m.lockoutEndsAtMs === 'number' &&
+    (nowServerMs ?? Date.now()) < m.lockoutEndsAtMs
+  ) {
+    return { text: 'LOCKED', tone: 'loss' };
+  }
   return { text: 'LIVE', tone: 'live' };
 }
 
@@ -172,6 +186,7 @@ function resolveOppStripStatus(
       : { label: 'LOST', tone: 'loss' };
   }
   if (opp.status === 'PLAYING' && opp.phase === 'COUNTDOWN') return { label: 'RDY', tone: 'neutral' };
+  if (opp.status === 'PLAYING' && opp.isLockedOut) return { label: 'LOCKED', tone: 'loss' };
   return { label: 'LIVE', tone: 'live' };
 }
 
@@ -681,7 +696,7 @@ function resolveSelfDotTone(
   self: ReturnType<typeof buildProgressPanelPair>['self'],
 ): 'live' | 'win' | 'loss' | 'idle' {
   if (self.status === 'FINISHED' || self.status === 'WON') return 'win';
-  if (self.status === 'LOST_MINE' || self.status === 'FORFEITED') return 'loss';
+  if (self.status === 'LOST_MINE' || self.status === 'FORFEITED' || self.isLockedOut) return 'loss';
   if (self.status === 'PLAYING' && self.phase === 'ACTIVE') return 'live';
   return 'idle';
 }
@@ -765,6 +780,8 @@ export class MatchViewController {
   private buzzedMineKey: string | null = null;
   private lastOutcomeBannerKey = '';
   private lastMistakeCount = 0;
+  private lastSelfLockedOut = false;
+  private lastOppLockedOut = false;
   private lastResultKey = '';
   private lastEloKey = '';
   private finishedRoundKey: string | null = null;
@@ -852,12 +869,23 @@ export class MatchViewController {
     this.leftClickChord = enabled;
   }
 
+  private getServerNowMs(): number {
+    return typeof this.client.getServerNowMs === 'function'
+      ? this.client.getServerNowMs()
+      : Date.now();
+  }
+
   syncProgressPreferences(root: HTMLElement): void {
     const snap = this.client.getSnapshot();
     const m = snap.match;
     if (!m) return;
     const myId = snap.user?.userId ?? '';
-    const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
+    const pair = buildProgressPanelPair(
+      m,
+      myId,
+      snap.connectionStatus === 'CONNECTED',
+      this.getServerNowMs(),
+    );
     this.patchHeaderProgress(root, pair, m, myId, false);
   }
 
@@ -1049,6 +1077,8 @@ export class MatchViewController {
     this.buzzedMineKey = null;
     this.lastOutcomeBannerKey = '';
     this.lastMistakeCount = 0;
+    this.lastSelfLockedOut = false;
+    this.lastOppLockedOut = false;
     this.lastResultKey = '';
     this.lastEloKey = '';
     this.endgameMinesRevealedRoundKey = null;
@@ -1118,7 +1148,8 @@ export class MatchViewController {
               m.phase === 'ACTIVE' &&
               m.status === 'PLAYING' &&
               m.lastRoundEnded === null &&
-              m.matchEnded === null,
+              m.matchEnded === null &&
+              !this.client.isSelfLockedOut(),
           );
         },
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
@@ -1404,7 +1435,7 @@ export class MatchViewController {
         <tr>
           <td>${nameHtml}<div class="muted mono" style="font-size:10.5px">${s.status}</div></td>
           <td class="mono">${formatTimeMs(s.elapsedMs, 2)}</td>
-          ${isClassicMode ? `<td class="mono" style="color:${s.penaltyMs > 0 ? 'var(--danger)' : 'var(--text-muted)'}">+${(s.penaltyMs / 1000).toFixed(0)}s (${s.mistakeCount})</td>` : ''}
+          ${isClassicMode ? `<td class="mono" style="color:${s.mistakeCount > 0 ? 'var(--danger)' : 'var(--text-muted)'}">${s.mistakeCount}</td>` : ''}
           <td class="mono"><strong>${formatTimeMs(s.finalTimeMs, 2)}</strong></td>
           <td class="mono">${s.threeBvPerSec.toFixed(2)}</td>
           <td class="mono">${s.efficiency.toFixed(1)}%</td>
@@ -1479,7 +1510,7 @@ export class MatchViewController {
               <table class="table">
                 <thead>
                   <tr>
-                    <th>Player</th><th>Time</th>${isClassicMode ? '<th>Penalty</th>' : ''}<th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th>
+                    <th>Player</th><th>Time</th>${isClassicMode ? '<th>Mistakes</th>' : ''}<th>Final</th><th>3BV/s</th><th>IOE</th><th>L/R/Ch</th><th>Flags</th>
                   </tr>
                 </thead>
                 <tbody>${rows}</tbody>
@@ -1674,6 +1705,8 @@ export class MatchViewController {
       this.triggerClassAnimation(canvas, 'board-round-swap');
       this.lastCountdownLabel = null;
       this.lastMistakeCount = m.mistakeCount;
+      this.lastSelfLockedOut = false;
+      this.lastOppLockedOut = false;
       this.outcomeDismissedKey = null;
       this.resultStatsOpen = false;
       this.endgameMinesRevealedRoundKey = null;
@@ -1702,26 +1735,18 @@ export class MatchViewController {
     const displayMinesLeft = isCleared ? 0 : m.remainingMinesEstimate;
     flashTextIfChanged(root.querySelector('#hud-mines-left'), String(displayMinesLeft), 'num-tick', anim);
     flashTextIfChanged(root.querySelector('#match-clean-mines'), String(displayMinesLeft), 'num-tick', anim);
-    const penaltyWrap = root.querySelector('#hud-penalty-wrap');
-    if (penaltyWrap) {
-      penaltyWrap.classList.toggle('is-penalty', m.penaltyMs > 0);
+    const serverNow = this.getServerNowMs();
+    const mistakesWrap = root.querySelector('#hud-penalty-wrap');
+    if (mistakesWrap) {
+      mistakesWrap.classList.toggle('is-penalty', m.mistakeCount > 0);
     }
     const col3El = root.querySelector('#hud-col3');
     if (col3El && m.mode === 'classic') {
-      flashTextIfChanged(col3El, `+${(m.penaltyMs / 1000).toFixed(0)}s`, 'num-tick-danger', anim);
-    }
-    const cleanPenaltyEl = root.querySelector('#match-clean-penalty') as HTMLElement | null;
-    if (cleanPenaltyEl) {
-      if (m.mode === 'classic' && m.penaltyMs > 0) {
-        cleanPenaltyEl.textContent = `+${(m.penaltyMs / 1000).toFixed(0)}s`;
-        cleanPenaltyEl.hidden = false;
-      } else {
-        cleanPenaltyEl.hidden = true;
-      }
+      flashTextIfChanged(col3El, String(m.mistakeCount), 'num-tick-danger', anim);
     }
 
     const elapsed = this.client.getSelfElapsedMs();
-    const hudStatus = resolveHudStatusBadge(m, myId);
+    const hudStatus = resolveHudStatusBadge(m, myId, serverNow);
     const selfStatusEl = root.querySelector('#hud-self-status');
     if (selfStatusEl) {
       const prevText = selfStatusEl.textContent ?? '';
@@ -1731,7 +1756,7 @@ export class MatchViewController {
         triggerAnimClass(selfStatusEl, 'badge-snap', true);
       }
     }
-    const elapsedText = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
+    const elapsedText = formatTimeMs(elapsed, 2);
     const elapsedEl = root.querySelector('#hud-elapsed');
     if (elapsedEl) {
       elapsedEl.textContent = elapsedText;
@@ -1743,7 +1768,7 @@ export class MatchViewController {
       cleanElapsedEl.classList.toggle('is-danger', m.status === 'LOST_MINE' || hudStatus.tone === 'loss');
     }
 
-    const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
+    const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED', serverNow);
     patchProgressCard(root, pair.self, anim);
     patchProgressCard(root, pair.opponent, anim);
     this.patchHeaderProgress(root, pair, m, myId, true);
@@ -1754,7 +1779,7 @@ export class MatchViewController {
     if (m.mode === 'classic' && m.phase === 'ACTIVE' && m.mistakeCount > this.lastMistakeCount) {
       this.triggerMineHaptic(`${roundKey}:pen:${m.mistakeCount}`);
       this.triggerClassAnimation(root.querySelector('.board-stage-frame'), 'stage-blast-loss');
-      this.triggerClassicPenaltyToast(root, m.mistakeCount);
+      this.renderer?.clearInteractionState();
     }
     this.lastMistakeCount = m.mistakeCount;
 
@@ -1841,7 +1866,7 @@ export class MatchViewController {
     if (!m) return;
 
     const perfNow = performance.now();
-    const serverNow = this.client.getServerNowMs();
+    const serverNow = this.getServerNowMs();
     const isCountdown = m.phase === 'COUNTDOWN';
 
     // Handle Match Found intro fade-out (never blocks countdown or input).
@@ -1876,6 +1901,7 @@ export class MatchViewController {
 
       this.renderer?.render({
         boardKey: `${m.matchId}:${m.roundNumber}`,
+        mode: m.mode,
         width: m.boardConfig.width,
         height: m.boardConfig.height,
         cells: m.cells,
@@ -1889,9 +1915,55 @@ export class MatchViewController {
       });
     }
 
+    // Update Classic board lockout overlay (no blur, no penalty counter hint, camera remains usable).
+    const lockoutRemMs =
+      m.phase === 'ACTIVE' && m.status === 'PLAYING' && typeof m.lockoutEndsAtMs === 'number'
+        ? Math.max(0, m.lockoutEndsAtMs - serverNow)
+        : 0;
+    const selfLockedNow = lockoutRemMs > 0;
+    const oppLockedNow =
+      m.phase === 'ACTIVE' &&
+      m.opponent?.status === 'PLAYING' &&
+      typeof m.opponent.lockoutEndsAtMs === 'number' &&
+      serverNow < m.opponent.lockoutEndsAtMs;
+    const lockoutOverlay = root.querySelector('#match-lockout-overlay') as HTMLElement | null;
+    const lockoutCountdown = root.querySelector('#match-lockout-countdown');
+    if (lockoutOverlay) {
+      lockoutOverlay.classList.toggle('is-hidden', !selfLockedNow);
+      if (selfLockedNow) {
+        const uiTheme = this.getUiTheme?.() ?? 'classic';
+        const boardColors = loadBoardColors();
+        const revHex = boardColors.revealed ?? getDefaultBoardColors(uiTheme).revealed;
+        const isLight = isLightColor(revHex);
+        lockoutOverlay.classList.toggle('is-light-board', isLight);
+        lockoutOverlay.classList.toggle('is-dark-board', !isLight);
+        if (lockoutCountdown) {
+          lockoutCountdown.textContent = formatLockoutCountdown(lockoutRemMs);
+        }
+      }
+    }
+    if (selfLockedNow && !this.lastSelfLockedOut) {
+      this.renderer?.clearInteractionState();
+    }
+    if (selfLockedNow !== this.lastSelfLockedOut || oppLockedNow !== this.lastOppLockedOut) {
+      this.lastSelfLockedOut = selfLockedNow;
+      this.lastOppLockedOut = oppLockedNow;
+      const myId = snap.user?.userId ?? '';
+      const pair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED', serverNow);
+      patchProgressCard(root, pair.self, this.isAnimationsEnabled());
+      patchProgressCard(root, pair.opponent, this.isAnimationsEnabled());
+      this.patchHeaderProgress(root, pair, m, myId, false);
+      const hudStatus = resolveHudStatusBadge(m, myId, serverNow);
+      const selfStatusEl = root.querySelector('#hud-self-status');
+      if (selfStatusEl) {
+        selfStatusEl.className = `status-badge tone-${hudStatus.tone}`;
+        selfStatusEl.textContent = hudStatus.text;
+      }
+    }
+
     // Update timers directly (locked to server elapsedMs once round ends).
     const elapsed = this.client.getSelfElapsedMs();
-    const elapsedText = formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2);
+    const elapsedText = formatTimeMs(elapsed, 2);
     const elapsedEl = root.querySelector('#hud-elapsed');
     if (elapsedEl) {
       elapsedEl.textContent = elapsedText;
@@ -2001,14 +2073,15 @@ export class MatchViewController {
     const m = snap.match;
     if (!m) return '';
     const myId = snap.user?.userId ?? '';
+    const renderServerNow = this.getServerNowMs();
     const elapsed = this.client.getSelfElapsedMs();
-    const hudStatus = resolveHudStatusBadge(m, myId);
+    const hudStatus = resolveHudStatusBadge(m, myId, renderServerNow);
     const initialBanner = buildBoardOutcomeBanner(m, myId);
     const bannerDismissed =
       initialBanner !== null &&
       this.outcomeDismissedKey === `${m.matchId}:${m.roundNumber}`;
     const showInitialBanner = initialBanner !== null && !bannerDismissed;
-    const panelPair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED');
+    const panelPair = buildProgressPanelPair(m, myId, snap.connectionStatus === 'CONNECTED', renderServerNow);
     const oppBadge = resolveOppStripStatus(panelPair.opponent, m, myId);
     const fallbackNotice = m.noGuessFallback
       ? `<span class="pill classic" style="font-size:11px">Solver Fallback Board</span>`
@@ -2030,7 +2103,6 @@ export class MatchViewController {
     const oppId = oppInfo?.userId ?? '';
     const myScore = m.scores[myId] ?? 0;
     const oppScore = oppId ? (m.scores[oppId] ?? 0) : 0;
-    const isClassicPenalty = m.mode === 'classic' && m.penaltyMs > 0;
     const selfLost = panelPair.self.status === 'LOST_MINE' || panelPair.self.status === 'FORFEITED';
     const oppLost = panelPair.opponent.status === 'LOST_MINE' || panelPair.opponent.status === 'FORFEITED';
     const selfTone = resolveSelfDotTone(panelPair.self);
@@ -2069,8 +2141,7 @@ export class MatchViewController {
         <div class="clean-header-center">
           <div class="clean-core-stats">
             <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="match-clean-mines">${m.status === 'FINISHED' || (m.status === 'WON' && m.revealedSafeCount >= m.totalSafeCells) ? 0 : m.remainingMinesEstimate}</span></span>
-            <span class="clean-stat mono clean-timer${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="match-clean-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
-            <span class="clean-penalty mono" id="match-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(m.penaltyMs / 1000).toFixed(0)}s</span>
+            <span class="clean-stat mono clean-timer${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="match-clean-elapsed">${formatTimeMs(elapsed, 2)}</span>
             <span class="clean-score-pill mono" id="match-clean-score" aria-label="Series score">${myScore}:${oppScore}</span>
           </div>
           <div class="clean-progress-pills" id="match-clean-progress-pills">
@@ -2148,6 +2219,9 @@ export class MatchViewController {
             <div class="board-viewport${m.phase === 'COUNTDOWN' || m.phase === 'ACTIVE' ? ' is-live' : ''}" id="match-board-viewport">
               <canvas id="match-board-canvas"></canvas>
             </div>
+            <div class="board-lockout-overlay is-hidden" id="match-lockout-overlay" aria-hidden="true">
+              <div class="board-lockout-countdown mono" id="match-lockout-countdown"></div>
+            </div>
             ${renderSuddenDeathStageFxHtml({
               fxId: 'match-sd-stage-fx',
               bannerId: 'match-sd-banner',
@@ -2180,15 +2254,15 @@ export class MatchViewController {
               </span>
               ${
                 m.mode === 'classic'
-                  ? `<span class="bar-metric${m.penaltyMs > 0 ? ' is-penalty' : ''}" id="hud-penalty-wrap">
-                      <span class="bar-metric-label" id="hud-col3-label">Penalty</span>
-                      <span class="bar-metric-val mono" id="hud-col3">+${(m.penaltyMs / 1000).toFixed(0)}s</span>
+                  ? `<span class="bar-metric${m.mistakeCount > 0 ? ' is-penalty' : ''}" id="hud-penalty-wrap">
+                      <span class="bar-metric-label" id="hud-col3-label">Mistakes</span>
+                      <span class="bar-metric-val mono" id="hud-col3">${m.mistakeCount}</span>
                     </span>`
                   : ''
               }
               <span class="bar-metric bar-metric-time">
-                <span class="bar-metric-label" id="hud-time-label">${m.mode === 'classic' ? 'Effective' : 'Time'}</span>
-                <span class="bar-metric-val mono${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="hud-elapsed">${formatTimeMs(m.mode === 'classic' ? elapsed + m.penaltyMs : elapsed, 2)}</span>
+                <span class="bar-metric-label" id="hud-time-label">Time</span>
+                <span class="bar-metric-val mono${m.status === 'LOST_MINE' || hudStatus.tone === 'loss' ? ' is-danger' : ''}" id="hud-elapsed">${formatTimeMs(elapsed, 2)}</span>
               </span>
             </div>
           </div>
@@ -2228,33 +2302,6 @@ export class MatchViewController {
         </div>
       </div>
     `;
-  }
-
-  private triggerClassicPenaltyToast(root: HTMLElement, mistakeCount: number): void {
-    const el = root.querySelector('#board-outcome-banner');
-    if (!el) return;
-    this.clearPenaltyToastTimer();
-    const banner: BoardOutcomeBannerData = {
-      tone: 'loss',
-      tag: 'MINE HIT',
-      detail: `+${mistakeCount * 5}s penalty`,
-    };
-    this.lastOutcomeBannerKey = `penalty:${mistakeCount}`;
-    el.innerHTML = renderOutcomeBannerInner(banner, false);
-    el.className = 'board-outcome-banner is-visible tone-loss';
-    if (this.isAnimationsEnabled()) {
-      triggerAnimClass(el, 'outcome-banner-in', true);
-    }
-    this.penaltyToastTimer = setTimeout(() => {
-      this.penaltyToastTimer = null;
-      const cur = this.client.getSnapshot().match;
-      if (!cur || cur.lastRoundEnded) return;
-      if (this.lastOutcomeBannerKey === `penalty:${mistakeCount}`) {
-        this.lastOutcomeBannerKey = '';
-        el.className = 'board-outcome-banner is-hidden';
-        el.innerHTML = '';
-      }
-    }, 1600);
   }
 
   private patchOutcomeBanner(

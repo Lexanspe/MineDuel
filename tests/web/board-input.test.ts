@@ -23,11 +23,15 @@ describe('boardInput Reveal/Flag swap and touch helpers', () => {
     expect(resolvePrimaryAction('revealed', 2, 'reveal', false)).toBe('none');
     expect(resolvePrimaryAction('revealed', 0, 'reveal', true)).toBe('none');
     expect(resolvePrimaryAction('mine_hit', -1, 'reveal', true)).toBe('none');
+    expect(resolvePrimaryAction('locked_flag', -1, 'reveal', true)).toBe('none');
+    expect(resolvePrimaryAction('locked_flag', -1, 'flag', true)).toBe('none');
 
     expect(resolveSecondaryAction('hidden', -1, 'reveal', true)).toBe('flag');
     expect(resolveSecondaryAction('flagged', -1, 'reveal', true)).toBe('flag');
     expect(resolveSecondaryAction('revealed', 2, 'reveal', true)).toBe('none');
     expect(resolveSecondaryAction('mine_hit', -1, 'reveal', true)).toBe('none');
+    expect(resolveSecondaryAction('locked_flag', -1, 'reveal', true)).toBe('none');
+    expect(resolveSecondaryAction('locked_flag', -1, 'flag', true)).toBe('none');
   });
 
   it('swaps primary and secondary actions in Flag mode while keeping L-Click Chord', () => {

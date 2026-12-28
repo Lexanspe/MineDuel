@@ -6,10 +6,12 @@ import {
   calculate3BV,
   calculatePlayerMetrics,
   calculateSolved3BV,
+  convertExplodedMinesToLockedFlags,
   createInitialPlayerState,
   generateClassicBoard,
   generateNoGuessBoard,
   getMineIndices,
+  lockoutDurationForMistakeMs,
   type MineBoard,
   type PlayerBoardState,
 } from '@minesweeper/core';
@@ -67,6 +69,7 @@ export interface SoloGameSnapshot {
   readonly remainingMinesEstimate: number;
   readonly mistakeCount: number;
   readonly penaltyMs: number;
+  readonly lockoutRemainingMs: number;
   readonly clicks: ClickCounts;
   readonly elapsedMs: number;
   readonly finalTimeMs: number | null;
@@ -96,9 +99,11 @@ export interface SavedActiveSoloRun {
   readonly mines: readonly number[];
   readonly revealed: readonly number[];
   readonly flagged: readonly number[];
+  readonly lockedFlags?: readonly number[];
   readonly explodedMines: readonly number[];
   readonly mistakeCount: number;
   readonly penaltyMs: number;
+  readonly lockoutRemainingMs?: number;
   readonly clicks: ClickCounts;
   readonly moves: readonly ReplayMove[];
   readonly elapsedMs: number;
@@ -142,6 +147,7 @@ export class SoloGameSession {
   private timerStartedAtMs: number | null = null;
   private pausedAtMs: number | null = null;
   private totalPausedMs = 0;
+  private lockoutEndsAtMs: number | null = null;
   private finalized = false;
 
   constructor(opts: SoloStartOptions, skipInitialBoard = false) {
@@ -201,13 +207,33 @@ export class SoloGameSession {
         flagCount++;
       }
     }
+    let lockedFlagCount = 0;
+    if (saved.lockedFlags) {
+      for (const idx of saved.lockedFlags) {
+        if (idx >= 0 && idx < board.totalCells && state.lockedFlags[idx] !== 1) {
+          state.lockedFlags[idx] = 1;
+          if (state.flagged[idx] === 1) {
+            state.flagged[idx] = 0;
+          } else {
+            flagCount++;
+          }
+          lockedFlagCount++;
+        }
+      }
+    }
     for (const idx of saved.explodedMines) {
-      if (idx >= 0 && idx < board.totalCells && board.mines[idx] === 1) {
+      if (
+        idx >= 0 &&
+        idx < board.totalCells &&
+        board.mines[idx] === 1 &&
+        state.lockedFlags[idx] !== 1
+      ) {
         state.explodedMines[idx] = 1;
       }
     }
     state.revealedSafeCount = revealedSafeCount;
     state.flagCount = flagCount;
+    state.lockedFlagCount = lockedFlagCount;
     state.mistakeCount = Math.max(0, saved.mistakeCount);
     state.penaltyMs = Math.max(0, saved.penaltyMs);
     state.clicks = {
@@ -232,6 +258,16 @@ export class SoloGameSession {
       session.pausedAtMs = null;
       session.totalPausedMs = 0;
     }
+    const savedLockout =
+      typeof saved.lockoutRemainingMs === 'number' && saved.lockoutRemainingMs > 0
+        ? saved.lockoutRemainingMs
+        : 0;
+    if (savedLockout > 0 && saved.mode === 'classic') {
+      session.lockoutEndsAtMs = nowMs + savedLockout;
+    } else if (saved.mode === 'classic') {
+      convertExplodedMinesToLockedFlags(board, state);
+      session.lockoutEndsAtMs = null;
+    }
     session.finalized = false;
     return session;
   }
@@ -240,12 +276,15 @@ export class SoloGameSession {
     if (!this._board || !this.state || this.isFinished()) {
       return null;
     }
+    this.syncLockout(nowMs);
     const revealed: number[] = [];
     const flagged: number[] = [];
+    const lockedFlags: number[] = [];
     const explodedMines: number[] = [];
     for (let i = 0; i < this._board.totalCells; i++) {
       if (this.state.revealed[i] === 1) revealed.push(i);
       if (this.state.flagged[i] === 1) flagged.push(i);
+      if (this.state.lockedFlags[i] === 1) lockedFlags.push(i);
       if (this.state.explodedMines[i] === 1) explodedMines.push(i);
     }
     return {
@@ -261,9 +300,11 @@ export class SoloGameSession {
       mines: [...this._mines],
       revealed,
       flagged,
+      lockedFlags,
       explodedMines,
       mistakeCount: this.state.mistakeCount,
       penaltyMs: this.state.penaltyMs,
+      lockoutRemainingMs: this.getLockoutRemainingMs(nowMs),
       clicks: { ...this.state.clicks },
       moves: [...this.moves],
       elapsedMs: this.getElapsedMs(nowMs),
@@ -359,8 +400,33 @@ export class SoloGameSession {
 
   resumeTimer(nowMs = performance.now()): void {
     if (this.pausedAtMs === null) return;
-    this.totalPausedMs += Math.max(0, nowMs - this.pausedAtMs);
+    const delta = Math.max(0, nowMs - this.pausedAtMs);
+    this.totalPausedMs += delta;
+    if (this.lockoutEndsAtMs !== null) {
+      this.lockoutEndsAtMs += delta;
+    }
     this.pausedAtMs = null;
+  }
+
+  getLockoutRemainingMs(nowMs = performance.now()): number {
+    if (this.lockoutEndsAtMs === null || this.finalized || this.mode !== 'classic') return 0;
+    const effectiveNow = this.pausedAtMs ?? nowMs;
+    return Math.max(0, this.lockoutEndsAtMs - effectiveNow);
+  }
+
+  isLockedOut(nowMs = performance.now()): boolean {
+    return this.getLockoutRemainingMs(nowMs) > 0;
+  }
+
+  syncLockout(nowMs = performance.now()): boolean {
+    if (this.lockoutEndsAtMs === null || this.mode !== 'classic' || !this._board || !this.state) {
+      return false;
+    }
+    const effectiveNow = this.pausedAtMs ?? nowMs;
+    if (effectiveNow < this.lockoutEndsAtMs) return false;
+    this.lockoutEndsAtMs = null;
+    const deltas = convertExplodedMinesToLockedFlags(this._board, this.state);
+    return deltas.length > 0;
   }
 
   private getActionOffsetMs(nowMs: number): number {
@@ -406,6 +472,10 @@ export class SoloGameSession {
         won,
       };
     }
+    this.syncLockout(nowMs);
+    if (this.isLockedOut(nowMs)) {
+      return { changed: false, event: null, fatalMineHit: false, won: false };
+    }
     const offsetMs = this.getActionOffsetMs(nowMs);
     const res = applyReveal(this._board, this.state, x, y, this.mode, offsetMs);
     if (res.changed) {
@@ -414,6 +484,9 @@ export class SoloGameSession {
     const won = this.state.status === 'FINISHED';
     if (this.state.status !== 'PLAYING') {
       this.finalized = true;
+      this.lockoutEndsAtMs = null;
+    } else if (this.mode === 'classic' && res.hitMine) {
+      this.lockoutEndsAtMs = nowMs + lockoutDurationForMistakeMs(this.state.mistakeCount);
     }
     if (!res.changed) {
       return { changed: false, event: null, fatalMineHit: false, won };
@@ -443,7 +516,15 @@ export class SoloGameSession {
     if (x < 0 || y < 0 || x >= this._board.width || y >= this._board.height) {
       return { changed: false, event: null, fatalMineHit: false, won: false };
     }
-    if (this.state.revealed[idx] === 1 || this.state.explodedMines[idx] === 1) {
+    this.syncLockout(nowMs);
+    if (this.isLockedOut(nowMs)) {
+      return { changed: false, event: null, fatalMineHit: false, won: false };
+    }
+    if (
+      this.state.revealed[idx] === 1 ||
+      this.state.lockedFlags[idx] === 1 ||
+      this.state.explodedMines[idx] === 1
+    ) {
       return { changed: false, event: null, fatalMineHit: false, won: false };
     }
 
@@ -461,6 +542,10 @@ export class SoloGameSession {
     if (this.finalized || !this._board || !this.state) {
       return { changed: false, event: null, fatalMineHit: false, won: false };
     }
+    this.syncLockout(nowMs);
+    if (this.isLockedOut(nowMs)) {
+      return { changed: false, event: null, fatalMineHit: false, won: false };
+    }
     const offsetMs = this.getActionOffsetMs(nowMs);
     const res = applyChord(this._board, this.state, x, y, this.mode, offsetMs);
     if (res.changed) {
@@ -469,6 +554,9 @@ export class SoloGameSession {
     const won = this.state.status === 'FINISHED';
     if (this.state.status !== 'PLAYING') {
       this.finalized = true;
+      this.lockoutEndsAtMs = null;
+    } else if (this.mode === 'classic' && res.hitMine) {
+      this.lockoutEndsAtMs = nowMs + lockoutDurationForMistakeMs(this.state.mistakeCount);
     }
     if (!res.changed) {
       return { changed: false, event: null, fatalMineHit: false, won };
@@ -489,6 +577,7 @@ export class SoloGameSession {
       const total = this.boardConfig.width * this.boardConfig.height;
       return {
         boardKey: this.runId,
+        mode: this.mode,
         width: this.boardConfig.width,
         height: this.boardConfig.height,
         cells: new Array<PublicCellState>(total).fill('hidden'),
@@ -498,12 +587,15 @@ export class SoloGameSession {
       };
     }
 
+    this.syncLockout(nowMs);
     const total = this._board.totalCells;
     const cells = new Array<PublicCellState>(total);
     const values = new Int8Array(total).fill(-1);
     for (let i = 0; i < total; i++) {
       if (this.state.explodedMines[i] === 1) {
         cells[i] = 'mine_hit';
+      } else if (this.state.lockedFlags[i] === 1) {
+        cells[i] = 'locked_flag';
       } else if (this.state.revealed[i] === 1) {
         cells[i] = 'revealed';
         values[i] = this._board.adjCounts[i]!;
@@ -517,6 +609,7 @@ export class SoloGameSession {
     const isWon = this.state.status === 'FINISHED';
     return {
       boardKey: this.runId,
+      mode: this.mode,
       width: this._board.width,
       height: this._board.height,
       cells,
@@ -549,6 +642,7 @@ export class SoloGameSession {
         remainingMinesEstimate: this.boardConfig.mines,
         mistakeCount: 0,
         penaltyMs: 0,
+        lockoutRemainingMs: 0,
         clicks: { left: 0, right: 0, chord: 0, wasted: 0 },
         elapsedMs: 0,
         finalTimeMs: null,
@@ -584,9 +678,15 @@ export class SoloGameSession {
       flagCount: this.state.flagCount,
       remainingMinesEstimate: isWon
         ? 0
-        : this._board.mineCount - this.state.flagCount - this.state.mistakeCount,
+        : Math.max(
+            0,
+            this._board.mineCount -
+              this.state.flagCount -
+              (this.state.mistakeCount - this.state.lockedFlagCount),
+          ),
       mistakeCount: this.state.mistakeCount,
       penaltyMs: this.state.penaltyMs,
+      lockoutRemainingMs: this.getLockoutRemainingMs(nowMs),
       clicks: { ...this.state.clicks },
       elapsedMs,
       finalTimeMs: metrics.finalTimeMs,

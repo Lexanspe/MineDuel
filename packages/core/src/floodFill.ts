@@ -1,6 +1,31 @@
 import { cellIndex, forEachNeighbor, isInBounds } from './board';
-import { penaltyForMistakeMs } from './penalty';
 import type { ActionResult, CoreCellDelta, CoreGameMode, MineBoard, PlayerBoardState } from './types';
+
+/**
+ * Converts any active exploded mine cells (shown as red X during Classic lockout)
+ * into permanent, non-interactive locked flags once lockout expires.
+ */
+export function convertExplodedMinesToLockedFlags(
+  board: MineBoard,
+  state: PlayerBoardState,
+): CoreCellDelta[] {
+  const deltas: CoreCellDelta[] = [];
+  const { width, totalCells } = board;
+  for (let idx = 0; idx < totalCells; idx++) {
+    if (state.explodedMines[idx] === 1 && state.lockedFlags[idx] === 0) {
+      state.explodedMines[idx] = 0;
+      state.lockedFlags[idx] = 1;
+      if (state.flagged[idx] === 1) {
+        state.flagged[idx] = 0;
+      } else {
+        state.flagCount++;
+      }
+      state.lockedFlagCount++;
+      deltas.push({ x: idx % width, y: Math.floor(idx / width), state: 'locked_flag' });
+    }
+  }
+  return deltas;
+}
 
 /**
  * Iterative BFS flood-fill from a guaranteed-safe unrevealed cell.
@@ -18,6 +43,7 @@ export function floodFillSafeCell(
   if (
     state.revealed[startIdx] === 1 ||
     state.flagged[startIdx] === 1 ||
+    state.lockedFlags[startIdx] === 1 ||
     state.explodedMines[startIdx] === 1 ||
     board.mines[startIdx] === 1
   ) {
@@ -44,6 +70,7 @@ export function floodFillSafeCell(
       if (
         state.revealed[nIdx] === 1 ||
         state.flagged[nIdx] === 1 ||
+        state.lockedFlags[nIdx] === 1 ||
         state.explodedMines[nIdx] === 1 ||
         board.mines[nIdx] === 1
       ) {
@@ -91,6 +118,10 @@ export function applyReveal(
     if (!isAutoStart) state.clicks.wasted++;
     return { changed: false, deltas: [], hitMine: false, reason: 'FLAGGED' };
   }
+  if (state.lockedFlags[idx] === 1) {
+    if (!isAutoStart) state.clicks.wasted++;
+    return { changed: false, deltas: [], hitMine: false, reason: 'LOCKED_FLAG' };
+  }
   if (state.explodedMines[idx] === 1) {
     if (!isAutoStart) state.clicks.wasted++;
     return { changed: false, deltas: [], hitMine: false, reason: 'ALREADY_EXPLODED' };
@@ -112,7 +143,6 @@ export function applyReveal(
       state.finalTimeMs = null;
     } else {
       state.mistakeCount++;
-      state.penaltyMs += penaltyForMistakeMs(state.mistakeCount);
     }
     return { changed: true, deltas, hitMine: true };
   }
@@ -123,7 +153,7 @@ export function applyReveal(
   if (state.revealedSafeCount === board.totalSafeCells) {
     state.status = 'FINISHED';
     state.finishedAtMs = safeElapsed;
-    state.finalTimeMs = safeElapsed + state.penaltyMs;
+    state.finalTimeMs = safeElapsed;
   }
 
   return { changed: deltas.length > 0, deltas, hitMine: false };
@@ -146,6 +176,9 @@ export function applyFlag(
   const idx = cellIndex(board.width, x, y);
   if (state.revealed[idx] === 1) {
     return { changed: false, deltas: [], hitMine: false, reason: 'ALREADY_REVEALED' };
+  }
+  if (state.lockedFlags[idx] === 1) {
+    return { changed: false, deltas: [], hitMine: false, reason: 'LOCKED_FLAG' };
   }
   if (state.explodedMines[idx] === 1) {
     return { changed: false, deltas: [], hitMine: false, reason: 'ALREADY_EXPLODED' };

@@ -668,6 +668,8 @@ export class ReplayViewController {
     for (let idx = 0; idx < total; idx++) {
       if (snap.state.explodedMines[idx] === 1) {
         cells[idx] = 'mine_hit';
+      } else if (snap.state.lockedFlags[idx] === 1) {
+        cells[idx] = 'locked_flag';
       } else if (snap.state.revealed[idx] === 1) {
         cells[idx] = 'revealed';
         values[idx] = board.adjCounts[idx]!;
@@ -716,6 +718,7 @@ export class ReplayViewController {
       const frame = this.buildPlayerFrame(player.userId);
       this.renderers[i]!.render({
         boardKey: `${this.replay!.replayId}:${player.userId}`,
+        mode: this.replay!.mode,
         width: this.board!.width,
         height: this.board!.height,
         cells: frame.cells,
@@ -731,6 +734,7 @@ export class ReplayViewController {
       if (this.inspectPlayerIdx === i && this.inspectRenderer) {
         this.inspectRenderer.render({
           boardKey: `inspect:${this.replay!.replayId}:${player.userId}`,
+          mode: this.replay!.mode,
           width: this.board!.width,
           height: this.board!.height,
           cells: frame.cells,

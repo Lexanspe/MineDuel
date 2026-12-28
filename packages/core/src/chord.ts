@@ -1,13 +1,12 @@
 import { cellIndex, forEachNeighbor, isInBounds } from './board';
 import { floodFillSafeCell } from './floodFill';
-import { penaltyForMistakeMs } from './penalty';
 import type { ActionResult, CoreCellDelta, CoreGameMode, CorePoint, MineBoard, PlayerBoardState } from './types';
 
 /**
  * Chording around a revealed numbered cell.
- * - Counts both player flags and already-exploded mines (in Classic mode) toward the required number.
+ * - Counts player flags, locked flags, and active exploded mines (in Classic mode) toward the required number.
  * - Always processes mine targets FIRST so No-Guess ends in immediate loss and Classic
- *   applies exact linear penalties BEFORE checking whether the board is finished.
+ *   records mistakes BEFORE checking whether the board is finished.
  */
 export function applyChord(
   board: MineBoard,
@@ -41,7 +40,11 @@ export function applyChord(
   const safeTargets: CorePoint[] = [];
 
   forEachNeighbor(board.width, board.height, x, y, (nx, ny, nIdx) => {
-    if (state.flagged[nIdx] === 1 || state.explodedMines[nIdx] === 1) {
+    if (
+      state.flagged[nIdx] === 1 ||
+      state.lockedFlags[nIdx] === 1 ||
+      state.explodedMines[nIdx] === 1
+    ) {
       markedCount++;
       return;
     }
@@ -87,13 +90,12 @@ export function applyChord(
       return { changed: true, deltas, hitMine: true };
     }
 
-    // Classic mode: apply linear time penalty for each newly hit mine.
+    // Classic mode: record each newly hit mine (server triggers real-time board lockout).
     for (const t of mineTargets) {
       const tIdx = cellIndex(board.width, t.x, t.y);
-      if (state.explodedMines[tIdx] === 0) {
+      if (state.explodedMines[tIdx] === 0 && state.lockedFlags[tIdx] === 0) {
         state.explodedMines[tIdx] = 1;
         state.mistakeCount++;
-        state.penaltyMs += penaltyForMistakeMs(state.mistakeCount);
         deltas.push({ x: t.x, y: t.y, state: 'mine_hit' });
       }
     }
@@ -104,11 +106,11 @@ export function applyChord(
     floodFillSafeCell(board, state, t.x, t.y, deltas);
   }
 
-  // Check completion AFTER penalties have been applied.
+  // Check completion.
   if (state.revealedSafeCount === board.totalSafeCells) {
     state.status = 'FINISHED';
     state.finishedAtMs = safeElapsed;
-    state.finalTimeMs = safeElapsed + state.penaltyMs;
+    state.finalTimeMs = safeElapsed;
   }
 
   return { changed: deltas.length > 0, deltas, hitMine };

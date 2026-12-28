@@ -136,8 +136,8 @@ export const S2C_EVENTS = Object.freeze({
 } as const);
 export type S2CEventName = (typeof S2C_EVENTS)[keyof typeof S2C_EVENTS];
 
-export type PublicCellState = 'hidden' | 'revealed' | 'flagged' | 'mine_hit';
-export type DeltaCellState = 'revealed' | 'flagged' | 'unflagged' | 'mine_hit';
+export type PublicCellState = 'hidden' | 'revealed' | 'flagged' | 'locked_flag' | 'mine_hit';
+export type DeltaCellState = 'revealed' | 'flagged' | 'unflagged' | 'locked_flag' | 'mine_hit';
 
 export type PlayerRoundStatus = 'PLAYING' | 'FINISHED' | 'WON' | 'LOST_MINE' | 'FORFEITED' | 'ENDED';
 
@@ -256,6 +256,7 @@ export interface OpponentProgress {
   readonly clicks: ClickCounts;
   readonly mistakeCount: number;
   readonly penaltyMs: number;
+  readonly lockoutEndsAtMs?: number | null;
   readonly status: PlayerRoundStatus;
   readonly finishedAtMs: number | null;
   readonly finalTimeMs: number | null;
@@ -279,6 +280,7 @@ export interface SelfSyncState {
   readonly remainingMinesEstimate: number;
   readonly mistakeCount: number;
   readonly penaltyMs: number;
+  readonly lockoutEndsAtMs?: number | null;
   readonly elapsedMs: number;
   readonly status: PlayerRoundStatus;
   readonly finishedAtMs: number | null;
@@ -597,6 +599,7 @@ export interface BoardDeltaPayload {
   readonly remainingMinesEstimate: number;
   readonly mistakeCount: number;
   readonly penaltyMs: number;
+  readonly lockoutEndsAtMs?: number | null;
   readonly elapsedMs: number;
   readonly status: PlayerRoundStatus;
   readonly finishedAtMs: number | null;

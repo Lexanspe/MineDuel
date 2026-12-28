@@ -12,6 +12,14 @@ export function formatTimeMs(ms: number | null | undefined, digits = 2): string 
   return `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(digits)}`;
 }
 
+export function formatLockoutCountdown(remainingMs: number): string {
+  const clamped = Math.max(0, remainingMs);
+  if (clamped >= 5000) {
+    return String(Math.floor(clamped / 1000));
+  }
+  return (clamped / 1000).toFixed(2);
+}
+
 export function formatQueueClock(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const mins = Math.floor(totalSec / 60);

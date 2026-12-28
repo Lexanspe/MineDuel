@@ -87,6 +87,7 @@ function parseActiveSoloRun(raw: string | null): SavedActiveSoloRun | null {
 
   if (!isValidIndexArray(obj.revealed, totalCells)) return null;
   if (!isValidIndexArray(obj.flagged, totalCells)) return null;
+  if (obj.lockedFlags !== undefined && !isValidIndexArray(obj.lockedFlags, totalCells)) return null;
   if (!isValidIndexArray(obj.explodedMines, totalCells)) return null;
 
   // Ensure the saved board is genuinely unfinished.

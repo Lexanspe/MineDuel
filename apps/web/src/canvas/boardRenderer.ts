@@ -1,4 +1,4 @@
-import type { Point, PublicCellState } from '@minesweeper/protocol';
+import type { GameMode, Point, PublicCellState } from '@minesweeper/protocol';
 import {
   loadBoardColors,
   loadNumberColorMode,
@@ -299,6 +299,7 @@ export function isRevealedNumberCell(
 
 export interface BoardRenderData {
   boardKey?: string;
+  mode?: GameMode;
   width: number;
   height: number;
   cells: readonly PublicCellState[];
@@ -1820,6 +1821,14 @@ export class BoardRenderer {
           ctx.lineWidth = 1.5;
           ctx.strokeRect(px + 1.5, py + 1.5, s - 3, s - 3);
 
+          const drawHitGlyph = (ox: number, oy: number) => {
+            if (data.mode === 'classic') {
+              this.drawRedX(ctx, ox, oy, s, '#f87171');
+            } else {
+              this.drawMine(ctx, ox, oy, s, '#fca5a5');
+            }
+          };
+
           if (cellAnim && cellAnim.type === 'mine_hit') {
             ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
             ctx.fillRect(px + 1, py + 1, s - 2, s - 2);
@@ -1828,11 +1837,26 @@ export class BoardRenderer {
             ctx.save();
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(scale, scale);
-            this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
+            drawHitGlyph(-s / 2, -s / 2);
             ctx.restore();
           } else {
-            this.drawMine(ctx, px, py, s, '#fca5a5');
+            drawHitGlyph(px, py);
           }
+        } else if (state === 'locked_flag') {
+          ctx.fillStyle = palette.classicHiddenBg;
+          ctx.fillRect(px, py, s, s);
+          ctx.fillStyle = palette.classicBevelLight;
+          ctx.fillRect(px, py, s, 1);
+          ctx.fillRect(px, py, 1, s);
+          ctx.fillStyle = palette.classicBevelDark;
+          ctx.fillRect(px, py + s - 1, s, 1);
+          ctx.fillRect(px + s - 1, py, 1, s);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+          ctx.fillRect(px, py, s, s);
+          ctx.save();
+          ctx.globalAlpha = 0.62;
+          this.drawFlag(ctx, px, py, s, palette.classicFlagPole);
+          ctx.restore();
         } else {
           // Hidden or flagged
           if (inChordPreview) {
@@ -2461,7 +2485,7 @@ export class BoardRenderer {
       visualCells,
       data.width,
       data.height,
-      (state) => state === 'flagged',
+      (state) => state === 'flagged' || state === 'locked_flag',
       'split',
     );
     if (flagLoops.length > 0) {
@@ -2480,9 +2504,27 @@ export class BoardRenderer {
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
-        if ((visualCells[idx] ?? 'hidden') !== 'flagged') continue;
+        const cellState = visualCells[idx] ?? 'hidden';
+        if (cellState !== 'flagged' && cellState !== 'locked_flag') continue;
         const px = x * s;
         const py = y * s;
+        if (cellState === 'locked_flag') {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+          this.drawRoundedRectPath(
+            ctx,
+            px + frameW,
+            py + frameW,
+            Math.max(1, s - frameW * 2),
+            Math.max(1, s - frameW * 2),
+            Math.max(1.4, rOuter - frameW),
+          );
+          ctx.fill();
+          ctx.save();
+          ctx.globalAlpha = 0.58;
+          this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
+          ctx.restore();
+          continue;
+        }
         const cellAnim = this.anim.getCellAnim(idx, nowMs);
 
         if (cellAnim && cellAnim.type === 'flag_place') {
@@ -2547,6 +2589,14 @@ export class BoardRenderer {
         ctx.lineWidth = 2;
         ctx.stroke();
 
+        const drawHitGlyph = (ox: number, oy: number) => {
+          if (data.mode === 'classic') {
+            this.drawRedX(ctx, ox, oy, s, '#f87171');
+          } else {
+            this.drawMine(ctx, ox, oy, s, '#fca5a5');
+          }
+        };
+
         if (cellAnim && cellAnim.type === 'mine_hit') {
           ctx.fillStyle = `rgba(202, 52, 49, ${(0.45 * (1 - cellAnim.progress)).toFixed(3)})`;
           this.drawRoundedRectPath(ctx, px + 2, py + 2, s - 4, s - 4, Math.max(2, radius - 1));
@@ -2556,14 +2606,33 @@ export class BoardRenderer {
           ctx.save();
           ctx.translate(px + s / 2, py + s / 2);
           ctx.scale(scale, scale);
-          this.drawMine(ctx, -s / 2, -s / 2, s, '#fca5a5');
+          drawHitGlyph(-s / 2, -s / 2);
           ctx.restore();
         } else {
-          this.drawMine(ctx, px, py, s, '#fca5a5');
+          drawHitGlyph(px, py);
         }
       }
     }
     ctx.restore();
+  }
+
+  private drawRedX(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    s: number,
+    color: string,
+  ): void {
+    const pad = s * 0.24;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(2.2, s * 0.12);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(px + pad, py + pad);
+    ctx.lineTo(px + s - pad, py + s - pad);
+    ctx.moveTo(px + s - pad, py + pad);
+    ctx.lineTo(px + pad, py + s - pad);
+    ctx.stroke();
   }
 
   private drawCleanFlag(

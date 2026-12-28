@@ -1,6 +1,7 @@
 import { buildBoardFromMines, createInitialPlayerState } from './board';
 import { applyChord } from './chord';
-import { applyFlag, applyReveal } from './floodFill';
+import { applyFlag, applyReveal, convertExplodedMinesToLockedFlags } from './floodFill';
+import { lockoutDurationForMistakeMs } from './penalty';
 import type { CoreReplayData, MineBoard, PlayerBoardState } from './types';
 
 export interface ReplayPlayerSnapshot {
@@ -15,7 +16,8 @@ export function reconstructReplayBoard(replay: CoreReplayData): MineBoard {
 
 /**
  * Pure deterministic replay playback to any timestamp offsetMs.
- * Replays every recorded move for userId with offsetMs <= targetOffsetMs.
+ * Replays every recorded move for userId with offsetMs <= targetOffsetMs,
+ * and transitions Classic exploded mines from red X to locked flags after lockout expires.
  */
 export function replayPlayerAtOffset(
   board: MineBoard,
@@ -25,24 +27,41 @@ export function replayPlayerAtOffset(
 ): ReplayPlayerSnapshot {
   const state = createInitialPlayerState(board);
   let appliedMoveCount = 0;
+  let lockoutEndsAtOffsetMs: number | null = null;
 
   for (const move of replay.moves) {
     if (move.userId !== userId) continue;
     if (move.offsetMs > targetOffsetMs) break;
+    if (
+      replay.mode === 'classic' &&
+      lockoutEndsAtOffsetMs !== null &&
+      move.offsetMs >= lockoutEndsAtOffsetMs
+    ) {
+      convertExplodedMinesToLockedFlags(board, state);
+      lockoutEndsAtOffsetMs = null;
+    }
     appliedMoveCount++;
     switch (move.type) {
       case 'auto_start':
         applyReveal(board, state, move.x, move.y, replay.mode, move.offsetMs, { isAutoStart: true });
         break;
-      case 'reveal':
-        applyReveal(board, state, move.x, move.y, replay.mode, move.offsetMs);
+      case 'reveal': {
+        const res = applyReveal(board, state, move.x, move.y, replay.mode, move.offsetMs);
+        if (replay.mode === 'classic' && res.hitMine && state.status === 'PLAYING') {
+          lockoutEndsAtOffsetMs = move.offsetMs + lockoutDurationForMistakeMs(state.mistakeCount);
+        }
         break;
+      }
       case 'flag':
         applyFlag(board, state, move.x, move.y, Boolean(move.flagged));
         break;
-      case 'chord':
-        applyChord(board, state, move.x, move.y, replay.mode, move.offsetMs);
+      case 'chord': {
+        const res = applyChord(board, state, move.x, move.y, replay.mode, move.offsetMs);
+        if (replay.mode === 'classic' && res.hitMine && state.status === 'PLAYING') {
+          lockoutEndsAtOffsetMs = move.offsetMs + lockoutDurationForMistakeMs(state.mistakeCount);
+        }
         break;
+      }
       case 'forfeit':
         if (state.status === 'PLAYING') {
           state.status = 'FORFEITED';
@@ -51,6 +70,14 @@ export function replayPlayerAtOffset(
         }
         break;
     }
+  }
+
+  if (
+    replay.mode === 'classic' &&
+    lockoutEndsAtOffsetMs !== null &&
+    targetOffsetMs >= lockoutEndsAtOffsetMs
+  ) {
+    convertExplodedMinesToLockedFlags(board, state);
   }
 
   return { userId, state, appliedMoveCount };

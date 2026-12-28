@@ -3,7 +3,6 @@ import {
   C2S_EVENTS,
   S2C_EVENTS,
   type BoardDeltaPayload,
-  type ClassicChasePayload,
   type MatchCountdownPayload,
   type RoundEndedPayload,
 } from '@minesweeper/protocol';
@@ -92,8 +91,14 @@ describe('Concurrency & race conditions near match end', () => {
     }
   });
 
-  it('prevents double penalty on rapid duplicate clicks on the same Classic mine', async () => {
-    server = await createGameServer({ port: 0, storage: new InMemoryStorage(), countdownMs: 40 });
+  it('prevents double penalty and locks the board on rapid duplicate clicks on the same Classic mine', async () => {
+    let nowMs = 1_000_000;
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+      clockNowMs: () => nowMs,
+    });
     const p1 = await createTestClient(server.url, server.wsUrl, 'DupMine');
     const p2 = await createTestClient(server.url, server.wsUrl, 'Other');
 
@@ -121,21 +126,39 @@ describe('Concurrency & race conditions near match end', () => {
       const mx = mineIdx % board.width;
       const my = Math.floor(mineIdx / board.width);
 
-      // Fire 5 simultaneous clicks on the exact same mine.
+      // Fire 5 rapid clicks on the exact same mine. First triggers 3s lockout; next 4 are rejected!
       for (let i = 0; i < 5; i++) {
         p1.send(C2S_EVENTS.GAME_REVEAL, { matchId: cd.matchId, roundNumber: 1, x: mx, y: my, seq: i + 1 });
       }
-      const last = await p1.waitFor<BoardDeltaPayload>(S2C_EVENTS.BOARD_DELTA, (d) => d.ackSeq === 5);
-      expect(last.mistakeCount).toBe(1);
-      expect(last.penaltyMs).toBe(5000);
+      const first = await p1.waitFor<BoardDeltaPayload>(S2C_EVENTS.BOARD_DELTA, (d) => d.ackSeq === 1);
+      expect(first.mistakeCount).toBe(1);
+      expect(first.penaltyMs).toBe(0);
+      expect(first.lockoutEndsAtMs).toBe(nowMs + 3000);
+      const err = await p1.waitFor<{ code: string; seq?: number }>(S2C_EVENTS.ERROR, (e) => e.seq === 2);
+      expect(err.code).toBe('INVALID_ACTION');
+
+      // Flagging during lockout is also rejected via FLAG_RECONCILE.
+      p1.send(C2S_EVENTS.GAME_FLAG, { matchId: cd.matchId, roundNumber: 1, x: mx, y: my, flagged: true, seq: 99 });
+      const rec = await p1.waitFor<{ ackSeq?: number; reason: string; state: string }>(
+        S2C_EVENTS.FLAG_RECONCILE,
+        (f) => f.ackSeq === 99,
+      );
+      expect(rec.reason).toBe('LOCKED_OUT');
+      expect(rec.state).toBe('mine_hit');
     } finally {
       await p1.close();
       await p2.close();
     }
   });
 
-  it('resolves Classic chase deadline cleanly when trailing player exceeds leader final time via mine hit', async () => {
-    server = await createGameServer({ port: 0, storage: new InMemoryStorage(), countdownMs: 40 });
+  it('enforces escalating Classic lockouts (3s->6s->9s->12s cap), converts red X to locked_flag, and resolves immediately on solve', async () => {
+    let nowMs = 2_000_000;
+    server = await createGameServer({
+      port: 0,
+      storage: new InMemoryStorage(),
+      countdownMs: 40,
+      clockNowMs: () => nowMs,
+    });
     const p1 = await createTestClient(server.url, server.wsUrl, 'Leader');
     const p2 = await createTestClient(server.url, server.wsUrl, 'Chaser');
 
@@ -166,32 +189,76 @@ describe('Concurrency & race conditions near match end', () => {
         };
       };
       const board = internal.round.board;
+      const mineIndices: number[] = [];
+      for (let i = 0; i < board.totalCells; i++) {
+        if (board.mines[i] === 1) mineIndices.push(i);
+      }
+
+      // Hit 5 mines sequentially advancing clock past each escalating lockout: 3s, 6s, 9s, 12s, 12s.
+      const expectedDurations = [3000, 6000, 9000, 12000, 12000];
+      for (let i = 0; i < expectedDurations.length; i++) {
+        const mIdx = mineIndices[i]!;
+        const mx = mIdx % board.width;
+        const my = Math.floor(mIdx / board.width);
+        const hitAt = nowMs;
+        const seq = 100 + i;
+        p2.send(C2S_EVENTS.GAME_REVEAL, { matchId: cd.matchId, roundNumber: 1, x: mx, y: my, seq });
+        const delta = await p2.waitFor<BoardDeltaPayload>(S2C_EVENTS.BOARD_DELTA, (d) => d.ackSeq === seq);
+        expect(delta.mistakeCount).toBe(i + 1);
+        expect(delta.penaltyMs).toBe(0);
+        expect(delta.deltas).toEqual([{ x: mx, y: my, state: 'mine_hit' }]);
+        expect(delta.lockoutEndsAtMs).toBe(hitAt + expectedDurations[i]!);
+
+        // Opponent receives lockoutEndsAtMs via progress update.
+        const oppProg = await p1.waitFor<{ lockoutEndsAtMs?: number | null; mistakeCount: number }>(
+          S2C_EVENTS.OPPONENT_PROGRESS,
+          (o) => o.mistakeCount === i + 1,
+        );
+        expect(oppProg.lockoutEndsAtMs).toBe(hitAt + expectedDurations[i]!);
+
+        // Advance clock to lockout expiration -> next action converts red X into locked_flag.
+        nowMs = hitAt + expectedDurations[i]!;
+        p2.send(C2S_EVENTS.GAME_FLAG, {
+          matchId: cd.matchId,
+          roundNumber: 1,
+          x: mx,
+          y: my,
+          flagged: false,
+          seq: 200 + i,
+        });
+        const lockDelta = await p2.waitFor<BoardDeltaPayload>(
+          S2C_EVENTS.BOARD_DELTA,
+          (d) => d.deltas.some((c) => c.x === mx && c.y === my && c.state === 'locked_flag'),
+        );
+        expect(lockDelta.lockoutEndsAtMs).toBeNull();
+        expect(lockDelta.flagCount).toBe(i + 1);
+        expect(lockDelta.remainingMinesEstimate).toBe(10 - (i + 1));
+
+        const lockedRec = await p2.waitFor<{ ackSeq?: number; reason: string; state: string }>(
+          S2C_EVENTS.FLAG_RECONCILE,
+          (f) => f.ackSeq === 200 + i,
+        );
+        expect(lockedRec.reason).toBe('LOCKED_FLAG');
+        expect(lockedRec.state).toBe('locked_flag');
+      }
+
+      // Leader solving first ends Classic round immediately with SOLVED_FIRST (no chase timer).
       const p1State = internal.round.players.get(p1.user.userId)!.state;
       let lastSafeIdx = -1;
-      for (let i = 0; i < board.totalCells; i++) {
-        if (board.mines[i] === 0 && p1State.revealed[i] === 0) {
-          lastSafeIdx = i;
-          break;
-        }
-      }
       let cnt = 0;
       for (let i = 0; i < board.totalCells; i++) {
-        if (board.mines[i] === 0 && i !== lastSafeIdx) {
-          p1State.revealed[i] = 1;
+        if (board.mines[i] === 0 && p1State.revealed[i] === 0) {
+          if (lastSafeIdx === -1) {
+            lastSafeIdx = i;
+          } else {
+            p1State.revealed[i] = 1;
+            cnt++;
+          }
+        } else if (p1State.revealed[i] === 1) {
           cnt++;
         }
       }
       p1State.revealedSafeCount = cnt;
-
-      // Leader finishes fast (<1s). Match MUST stay active for chaser (until elapsed > leaderFinalTime).
-      // Wait 5ms? Even if leader finishes at 50ms, chaser's elapsed is ~50ms <= 50ms or slightly > 50ms.
-      // Give chaser room by shifting playStartMs back? Better: hit 1 mine on leader FIRST so leader's final time is >= 5000ms!
-      const mineIdx = board.mines.indexOf(1);
-      const mx = mineIdx % board.width;
-      const my = Math.floor(mineIdx / board.width);
-      p1.send(C2S_EVENTS.GAME_REVEAL, { matchId: cd.matchId, roundNumber: 1, x: mx, y: my });
-      await p1.waitFor<BoardDeltaPayload>(S2C_EVENTS.BOARD_DELTA, (d) => d.mistakeCount === 1);
-
       p1.send(C2S_EVENTS.GAME_REVEAL, {
         matchId: cd.matchId,
         roundNumber: 1,
@@ -199,27 +266,9 @@ describe('Concurrency & race conditions near match end', () => {
         y: Math.floor(lastSafeIdx / board.width),
       });
 
-      const chase = await p2.waitFor<ClassicChasePayload>(S2C_EVENTS.CLASSIC_CHASE);
-      expect(chase.leaderUserId).toBe(p1.user.userId);
-      expect(chase.chasingUserId).toBe(p2.user.userId);
-      expect(chase.leaderFinalTimeMs).toBeGreaterThanOrEqual(5000);
-
-      // Chaser hits 2 mines (+15s penalty) -> immediately exceeds leader's ~5s final time -> Leader wins immediately!
-      const mineIdx2 = board.mines.indexOf(1, mineIdx + 1);
-      p2.send(C2S_EVENTS.GAME_REVEAL, { matchId: cd.matchId, roundNumber: 1, x: mx, y: my });
-      p2.send(C2S_EVENTS.GAME_REVEAL, {
-        matchId: cd.matchId,
-        roundNumber: 1,
-        x: mineIdx2 % board.width,
-        y: Math.floor(mineIdx2 / board.width),
-      });
-
       const ended = await p1.waitFor<RoundEndedPayload>(S2C_EVENTS.ROUND_ENDED);
       expect(ended.winnerUserId).toBe(p1.user.userId);
-      expect(ended.reason).toBe('OPPONENT_EXCEEDED_TIME');
-
-      await new Promise((r) => setTimeout(r, 100));
-      expect(p1.messages.filter((m) => m.event === S2C_EVENTS.ROUND_ENDED).length).toBe(1);
+      expect(ended.reason).toBe('SOLVED_FIRST');
     } finally {
       await p1.close();
       await p2.close();

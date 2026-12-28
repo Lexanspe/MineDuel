@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActiveMatchView, ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import type { PlayerRoundStats } from '@minesweeper/protocol';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
+import { formatLockoutCountdown } from '../../apps/web/src/views/format';
 import {
   applySuddenDeathStyleVars,
   buildBoardOutcomeBanner,
@@ -1073,5 +1074,48 @@ describe('Match UI readability, Chess.com layout, & Settings back labels', () =>
       (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = prevCaf;
       vi.useRealTimers();
     }
+  });
+
+  it('formats Classic lockout countdown cleanly and shows LOCKED badge without penalty hint text', () => {
+    expect(formatLockoutCountdown(12000)).toBe('12');
+    expect(formatLockoutCountdown(9400)).toBe('9');
+    expect(formatLockoutCountdown(6000)).toBe('6');
+    expect(formatLockoutCountdown(5000)).toBe('5');
+    expect(formatLockoutCountdown(4920)).toBe('4.92');
+    expect(formatLockoutCountdown(1050)).toBe('1.05');
+    expect(formatLockoutCountdown(180)).toBe('0.18');
+    expect(formatLockoutCountdown(0)).toBe('0.00');
+    expect(formatLockoutCountdown(-50)).toBe('0.00');
+
+    expect(
+      resolveHudStatusBadge(
+        makeMatch({ mode: 'classic', lockoutEndsAtMs: 8000 }),
+        'u1',
+        5000,
+      ),
+    ).toEqual({ text: 'LOCKED', tone: 'loss' });
+    expect(
+      resolveHudStatusBadge(
+        makeMatch({ mode: 'classic', lockoutEndsAtMs: 4000 }),
+        'u1',
+        5000,
+      ),
+    ).toEqual({ text: 'LIVE', tone: 'live' });
+
+    const matchHtml = new MatchViewController(
+      {
+        getSnapshot: () => makeSnap(makeMatch({ mode: 'classic', lockoutEndsAtMs: 8000 })),
+        getSelfElapsedMs: () => 2000,
+        getServerNowMs: () => 5000,
+      } as unknown as GameClient,
+      () => {},
+      () => {},
+      () => false,
+    ).render(makeSnap(makeMatch({ mode: 'classic', lockoutEndsAtMs: 8000 })));
+    expect(matchHtml).toContain('id="match-lockout-overlay"');
+    expect(matchHtml).toContain('id="match-lockout-countdown"');
+    expect(matchHtml).not.toContain('Penalty 1/');
+    expect(matchHtml).not.toContain('Next:');
+    expect(matchHtml).not.toContain('id="match-clean-penalty"');
   });
 });

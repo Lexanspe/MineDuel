@@ -1,113 +1,111 @@
 import { describe, expect, it } from 'vitest';
 import {
-  computeClassicChaseDeadlineMs,
+  applyFlag,
+  applyReveal,
+  buildBoardFromMines,
+  cellIndex,
+  CLASSIC_LOCKOUT_MAX_MS,
+  convertExplodedMinesToLockedFlags,
+  createInitialPlayerState,
   effectiveTimeMs,
   evaluateRoundResolution,
-  penaltyForMistakeMs,
-  totalPenaltyMs,
+  lockoutDurationForMistakeMs,
 } from '@minesweeper/core';
 
-describe('Classic linear penalty math', () => {
-  it('adds +5s, +10s, +15s, +20s, +25s per mistake', () => {
-    expect(penaltyForMistakeMs(0)).toBe(0);
-    expect(penaltyForMistakeMs(1)).toBe(5000);
-    expect(penaltyForMistakeMs(2)).toBe(10000);
-    expect(penaltyForMistakeMs(3)).toBe(15000);
-    expect(penaltyForMistakeMs(4)).toBe(20000);
-    expect(penaltyForMistakeMs(5)).toBe(25000);
+describe('Classic escalating board lockout math', () => {
+  it('escalates 3s -> 6s -> 9s -> 12s and caps at 12s', () => {
+    expect(lockoutDurationForMistakeMs(0)).toBe(0);
+    expect(lockoutDurationForMistakeMs(-1)).toBe(0);
+    expect(lockoutDurationForMistakeMs(1)).toBe(3000);
+    expect(lockoutDurationForMistakeMs(2)).toBe(6000);
+    expect(lockoutDurationForMistakeMs(3)).toBe(9000);
+    expect(lockoutDurationForMistakeMs(4)).toBe(12000);
+    expect(lockoutDurationForMistakeMs(5)).toBe(CLASSIC_LOCKOUT_MAX_MS);
+    expect(lockoutDurationForMistakeMs(99)).toBe(CLASSIC_LOCKOUT_MAX_MS);
+    expect(effectiveTimeMs(12345, 3)).toBe(12345);
   });
 
-  it('accumulates 5 * k * (k + 1) / 2 seconds total penalty', () => {
-    const expected = [0, 5000, 15000, 30000, 50000, 75000, 105000];
-    for (let k = 0; k < expected.length; k++) {
-      expect(totalPenaltyMs(k)).toBe(expected[k]);
-      expect(totalPenaltyMs(k)).toBe(((5000 * k * (k + 1)) / 2));
-    }
-    expect(effectiveTimeMs(12345, 3)).toBe(42345);
-    expect(computeClassicChaseDeadlineMs(1000, 40000, 2)).toBe(1000 + 40000 - 15000);
+  it('converts hit mines to permanent non-interactive locked flags with accurate flag count', () => {
+    const board = buildBoardFromMines(
+      { width: 5, height: 5, mines: 2 },
+      'lock-flag-test',
+      [cellIndex(5, 0, 0), cellIndex(5, 1, 0)],
+      { x: 4, y: 4 },
+    );
+    const st = createInitialPlayerState(board);
+    const hit = applyReveal(board, st, 0, 0, 'classic', 1000);
+    expect(hit.hitMine).toBe(true);
+    expect(st.mistakeCount).toBe(1);
+    expect(st.penaltyMs).toBe(0);
+    expect(st.explodedMines[cellIndex(5, 0, 0)]).toBe(1);
+    expect(st.flagCount).toBe(0);
+
+    const deltas = convertExplodedMinesToLockedFlags(board, st);
+    expect(deltas).toEqual([{ x: 0, y: 0, state: 'locked_flag' }]);
+    expect(st.explodedMines[cellIndex(5, 0, 0)]).toBe(0);
+    expect(st.lockedFlags[cellIndex(5, 0, 0)]).toBe(1);
+    expect(st.flagCount).toBe(1);
+    expect(st.lockedFlagCount).toBe(1);
+
+    // Locked flag cannot be unflagged or revealed.
+    expect(applyFlag(board, st, 0, 0, false).reason).toBe('LOCKED_FLAG');
+    expect(applyFlag(board, st, 0, 0, true).reason).toBe('LOCKED_FLAG');
+    expect(applyReveal(board, st, 0, 0, 'classic', 5000).reason).toBe('LOCKED_FLAG');
+    expect(st.flagCount).toBe(1);
   });
 });
 
-describe('Classic mode end-condition resolution', () => {
+describe('Classic mode end-condition resolution (real-time lockout)', () => {
   const start = 100_000;
 
-  it('keeps match active when Player A finishes but Player B effective time < Player A final time', () => {
+  it('resolves immediately when first player finishes in Classic mode (no chase timer)', () => {
     const res = evaluateRoundResolution(
       'classic',
       start,
       start + 20_000,
-      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 35_000 }, // 20 + 15 = 35s
-      { userId: 'B', status: 'PLAYING', mistakeCount: 1, finishedAtMs: null, finalTimeMs: null }, // 20 + 5 = 25s
+      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 20_000 },
+      { userId: 'B', status: 'PLAYING', mistakeCount: 1, finishedAtMs: null, finalTimeMs: null },
     );
-    expect(res.resolved).toBe(false);
-    expect(res.chase).not.toBeNull();
-    expect(res.chase!.leaderUserId).toBe('A');
-    expect(res.chase!.leaderFinalTimeMs).toBe(35_000);
-    expect(res.chase!.chasingUserId).toBe('B');
-    // B hits 35s effective time at elapsed = 30s (30 + 5 = 35)
-    expect(res.chase!.deadlineMs).toBe(start + 30_000);
+    expect(res.resolved).toBe(true);
+    expect(res.winnerUserId).toBe('A');
+    expect(res.reason).toBe('SOLVED_FIRST');
+    expect(res.chase).toBeNull();
   });
 
-  it('keeps match active when Player B effective time EQUALS Player A final time', () => {
-    const res = evaluateRoundResolution(
-      'classic',
-      start,
-      start + 30_000,
-      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 35_000 },
-      { userId: 'B', status: 'PLAYING', mistakeCount: 1, finishedAtMs: null, finalTimeMs: null }, // 30 + 5 = 35s
-    );
-    expect(res.resolved).toBe(false);
-  });
-
-  it('awards Player B win when Player B finishes later in wall time but with lower Final Time', () => {
+  it('awards win to lower finish time when both finish simultaneously', () => {
     const res = evaluateRoundResolution(
       'classic',
       start,
       start + 28_000,
-      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 35_000 }, // 35s
-      { userId: 'B', status: 'FINISHED', mistakeCount: 1, finishedAtMs: 28_000, finalTimeMs: 33_000 }, // 33s
+      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 28_000, finalTimeMs: 28_000 },
+      { userId: 'B', status: 'FINISHED', mistakeCount: 1, finishedAtMs: 27_500, finalTimeMs: 27_500 },
     );
     expect(res.resolved).toBe(true);
     expect(res.winnerUserId).toBe('B');
-    expect(res.reason).toBe('LOWER_FINAL_TIME');
+    expect(res.reason).toBe('SOLVED_FIRST');
   });
 
-  it('awards Player A immediate win once Player B elapsed + penalty exceeds Player A final time', () => {
-    // By elapsed time alone (30.001 + 5 = 35.001 > 35)
-    const byTime = evaluateRoundResolution(
-      'classic',
-      start,
-      start + 30_001,
-      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 35_000 },
-      { userId: 'B', status: 'PLAYING', mistakeCount: 1, finishedAtMs: null, finalTimeMs: null },
-    );
-    expect(byTime.resolved).toBe(true);
-    expect(byTime.winnerUserId).toBe('A');
-    expect(byTime.reason).toBe('OPPONENT_EXCEEDED_TIME');
-
-    // By hitting a 2nd mine (22 + 15 = 37 > 35)
-    const byMistake = evaluateRoundResolution(
-      'classic',
-      start,
-      start + 22_000,
-      { userId: 'A', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 35_000 },
-      { userId: 'B', status: 'PLAYING', mistakeCount: 2, finishedAtMs: null, finalTimeMs: null },
-    );
-    expect(byMistake.resolved).toBe(true);
-    expect(byMistake.winnerUserId).toBe('A');
-    expect(byMistake.reason).toBe('OPPONENT_EXCEEDED_TIME');
-  });
-
-  it('handles exact Final Time tie as DRAW', () => {
-    const res = evaluateRoundResolution(
+  it('handles exact tie as DRAW and preserves No-Guess immediate mine loss', () => {
+    const draw = evaluateRoundResolution(
       'classic',
       start,
       start + 35_000,
       { userId: 'A', status: 'FINISHED', mistakeCount: 0, finishedAtMs: 35_000, finalTimeMs: 35_000 },
-      { userId: 'B', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 20_000, finalTimeMs: 35_000 },
+      { userId: 'B', status: 'FINISHED', mistakeCount: 2, finishedAtMs: 35_000, finalTimeMs: 35_000 },
     );
-    expect(res.resolved).toBe(true);
-    expect(res.winnerUserId).toBeNull();
-    expect(res.reason).toBe('DRAW');
+    expect(draw.resolved).toBe(true);
+    expect(draw.winnerUserId).toBeNull();
+    expect(draw.reason).toBe('DRAW');
+
+    const ng = evaluateRoundResolution(
+      'no_guess',
+      start,
+      start + 5_000,
+      { userId: 'A', status: 'LOST_MINE', mistakeCount: 1, finishedAtMs: 5_000, finalTimeMs: null },
+      { userId: 'B', status: 'PLAYING', mistakeCount: 0, finishedAtMs: null, finalTimeMs: null },
+    );
+    expect(ng.resolved).toBe(true);
+    expect(ng.winnerUserId).toBe('B');
+    expect(ng.reason).toBe('OPPONENT_HIT_MINE');
   });
 });

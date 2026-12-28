@@ -355,7 +355,7 @@ export class LobbyViewController {
     const ruleSummary =
       this.selectedMode === 'no_guess'
         ? 'No guessing — any mistake ends the round.'
-        : 'Random board — mistakes add time penalties.';
+        : 'Random board — hitting a mine locks your board briefly.';
     const cta = this.getFindMatchButtonState(snap);
     const soloBest = this.getSoloBestSummary?.() ?? null;
     const savedSolo = this.getSavedSoloRun?.() ?? null;

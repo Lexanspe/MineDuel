@@ -25,7 +25,7 @@ export interface MineBoard {
   readonly adjCounts: Uint8Array;
 }
 
-export type CoreDeltaCellState = 'revealed' | 'flagged' | 'unflagged' | 'mine_hit';
+export type CoreDeltaCellState = 'revealed' | 'flagged' | 'unflagged' | 'locked_flag' | 'mine_hit';
 
 export interface CoreCellDelta {
   readonly x: number;
@@ -46,9 +46,11 @@ export type CorePlayerStatus = 'PLAYING' | 'FINISHED' | 'WON' | 'LOST_MINE' | 'F
 export interface PlayerBoardState {
   readonly revealed: Uint8Array;
   readonly flagged: Uint8Array;
+  readonly lockedFlags: Uint8Array;
   readonly explodedMines: Uint8Array;
   revealedSafeCount: number;
   flagCount: number;
+  lockedFlagCount: number;
   mistakeCount: number;
   penaltyMs: number;
   clicks: CoreClickCounts;

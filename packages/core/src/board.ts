@@ -173,9 +173,11 @@ export function createInitialPlayerState(board: MineBoard): PlayerBoardState {
   return {
     revealed: new Uint8Array(board.totalCells),
     flagged: new Uint8Array(board.totalCells),
+    lockedFlags: new Uint8Array(board.totalCells),
     explodedMines: new Uint8Array(board.totalCells),
     revealedSafeCount: 0,
     flagCount: 0,
+    lockedFlagCount: 0,
     mistakeCount: 0,
     penaltyMs: 0,
     clicks: {

@@ -20,12 +20,14 @@ export interface ProgressPanelData {
   clicks: ClickCounts;
   mistakeCount: number;
   penaltyMs: number;
+  isLockedOut?: boolean;
 }
 
 export function formatStatusBadge(
   status: PlayerRoundStatus,
   phase: MatchPhase,
   connected: boolean,
+  isLockedOut = false,
 ): { label: string; pillClass: string } {
   if (!connected && status === 'PLAYING') {
     return { label: 'DC', pillClass: 'offline' };
@@ -42,6 +44,9 @@ export function formatStatusBadge(
     case 'ENDED':
       return { label: 'ENDED', pillClass: '' };
     case 'PLAYING':
+      if (isLockedOut) {
+        return { label: 'LOCKED', pillClass: 'reconnecting' };
+      }
       return phase === 'COUNTDOWN'
         ? { label: 'READY', pillClass: 'reconnecting' }
         : { label: 'LIVE', pillClass: 'online' };
@@ -67,12 +72,24 @@ export function buildProgressPanelPair(
   match: ActiveMatchView,
   myUserId: string,
   selfConnected: boolean,
+  nowServerMs?: number,
 ): { self: ProgressPanelData; opponent: ProgressPanelData } {
   const meInfo = match.players.find((p) => p.userId === myUserId);
   const oppInfo = match.players.find((p) => p.userId !== myUserId);
   const totalSafe = Math.max(1, match.totalSafeCells);
   const myPct = Number(((match.revealedSafeCount / totalSafe) * 100).toFixed(1));
   const opp = match.opponent;
+  const checkNow = nowServerMs ?? Date.now();
+  const selfLocked =
+    match.phase === 'ACTIVE' &&
+    match.status === 'PLAYING' &&
+    typeof match.lockoutEndsAtMs === 'number' &&
+    checkNow < match.lockoutEndsAtMs;
+  const oppLocked =
+    match.phase === 'ACTIVE' &&
+    (opp?.status ?? 'PLAYING') === 'PLAYING' &&
+    typeof opp?.lockoutEndsAtMs === 'number' &&
+    checkNow < opp.lockoutEndsAtMs;
 
   const self: ProgressPanelData = {
     role: 'self',
@@ -91,6 +108,7 @@ export function buildProgressPanelPair(
     clicks: match.clicks,
     mistakeCount: match.mistakeCount,
     penaltyMs: match.penaltyMs,
+    isLockedOut: selfLocked,
   };
 
   const opponent: ProgressPanelData = {
@@ -110,17 +128,18 @@ export function buildProgressPanelPair(
     clicks: opp?.clicks ?? { left: 0, right: 0, chord: 0, wasted: 0 },
     mistakeCount: opp?.mistakeCount ?? 0,
     penaltyMs: opp?.penaltyMs ?? 0,
+    isLockedOut: oppLocked,
   };
 
   return { self, opponent };
 }
 
 export function renderProgressCard(data: ProgressPanelData): string {
-  const badge = formatStatusBadge(data.status, data.phase, data.connected);
+  const badge = formatStatusBadge(data.status, data.phase, data.connected, Boolean(data.isLockedOut));
   const fillCls = progressFillClass(data.status, data.mode);
   const classicMeta =
     data.mode === 'classic'
-      ? `<div class="muted mono" data-field="classic-meta" style="font-size:12px;margin-top:8px">Mistakes: ${data.mistakeCount} · Penalty: +${(data.penaltyMs / 1000).toFixed(0)}s</div>`
+      ? `<div class="muted mono" data-field="classic-meta" style="font-size:12px;margin-top:8px">Mistakes: ${data.mistakeCount}${data.isLockedOut ? ' · Locked' : ''}</div>`
       : '';
 
   return `
@@ -158,7 +177,7 @@ export function patchProgressCard(root: HTMLElement, data: ProgressPanelData, an
   const card = root.querySelector(`.progress-card[data-role="${data.role}"]`);
   if (!card) return;
 
-  const badge = formatStatusBadge(data.status, data.phase, data.connected);
+  const badge = formatStatusBadge(data.status, data.phase, data.connected, Boolean(data.isLockedOut));
   const badgeEl = card.querySelector('[data-field="status-badge"]');
   if (badgeEl) {
     const prevBadgeText = (badgeEl.textContent ?? '').trim();
@@ -202,7 +221,7 @@ export function patchProgressCard(root: HTMLElement, data: ProgressPanelData, an
   if (data.mode === 'classic') {
     flashTextIfChanged(
       card.querySelector('[data-field="classic-meta"]'),
-      `Mistakes: ${data.mistakeCount} · Penalty: +${(data.penaltyMs / 1000).toFixed(0)}s`,
+      `Mistakes: ${data.mistakeCount}${data.isLockedOut ? ' · Locked' : ''}`,
       'num-tick-danger',
       animate,
     );

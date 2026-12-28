@@ -40,7 +40,8 @@ import {
   type SavedActiveSoloRun,
 } from '../solo/soloEngine';
 import { filterPersonalLeaderboard, SoloRunStore } from '../solo/soloStorage';
-import { escapeHtml, formatTimeMs, modeLabel } from './format';
+import { isLightColor } from '../canvas/boardColors';
+import { formatLockoutCountdown, escapeHtml, formatTimeMs, modeLabel } from './format';
 import {
   captureResultTransitionBefore,
   playResultTransition,
@@ -751,7 +752,8 @@ export class SoloViewController {
           this.boardZoom = zoom;
           this.syncZoomControls(root);
         },
-        isInputEnabled: () => Boolean(this.session && !this.session.isFinished()),
+        isInputEnabled: () =>
+          Boolean(this.session && !this.session.isFinished() && !this.session.isLockedOut()),
         isAnimationsEnabled: () => this.isAnimationsEnabled(),
         getUiTheme: () => this.getUiTheme?.() ?? 'classic',
         getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
@@ -808,41 +810,53 @@ export class SoloViewController {
     if (minesEl) minesEl.textContent = String(snap.remainingMinesEstimate);
     const cleanMinesEl = root.querySelector('#solo-clean-mines');
     if (cleanMinesEl) cleanMinesEl.textContent = String(snap.remainingMinesEstimate);
-    const elapsedText = formatTimeMs(snap.mode === 'classic' ? snap.elapsedMs + snap.penaltyMs : snap.elapsedMs, 2);
+    const elapsedText = formatTimeMs(snap.elapsedMs, 2);
     const elapsedEl = root.querySelector('#solo-hud-elapsed');
-    if (elapsedEl) elapsedEl.textContent = formatTimeMs(snap.elapsedMs, 2);
+    if (elapsedEl) elapsedEl.textContent = elapsedText;
     const cleanElapsedEl = root.querySelector('#solo-clean-elapsed');
     if (cleanElapsedEl) {
       cleanElapsedEl.textContent = elapsedText;
       cleanElapsedEl.classList.toggle('is-danger', snap.status === 'LOST_MINE');
     }
-    const cleanPenaltyEl = root.querySelector('#solo-clean-penalty') as HTMLElement | null;
-    if (cleanPenaltyEl) {
-      if (snap.mode === 'classic' && snap.penaltyMs > 0) {
-        cleanPenaltyEl.textContent = `+${(snap.penaltyMs / 1000).toFixed(0)}s`;
-        cleanPenaltyEl.hidden = false;
-      } else {
-        cleanPenaltyEl.hidden = true;
+    const lockoutOverlay = root.querySelector('#solo-lockout-overlay') as HTMLElement | null;
+    const lockoutCountdown = root.querySelector('#solo-lockout-countdown');
+    if (lockoutOverlay) {
+      const remMs = snap.lockoutRemainingMs;
+      const locked = snap.status === 'PLAYING' && remMs > 0;
+      lockoutOverlay.classList.toggle('is-hidden', !locked);
+      if (locked) {
+        const uiTheme = this.getUiTheme?.() ?? 'classic';
+        const boardColors = this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS;
+        const revHex =
+          boardColors.revealed ?? (uiTheme === 'clean' ? '#22211e' : '#22211e');
+        const isLight = isLightColor(revHex);
+        lockoutOverlay.classList.toggle('is-light-board', isLight);
+        lockoutOverlay.classList.toggle('is-dark-board', !isLight);
+        if (lockoutCountdown) {
+          lockoutCountdown.textContent = formatLockoutCountdown(remMs);
+        }
       }
     }
     const col3Label = root.querySelector('#solo-hud-col3-label');
     const col3Val = root.querySelector('#solo-hud-col3');
     const myPct = snap.totalSafeCells > 0 ? ((snap.revealedSafeCount / snap.totalSafeCells) * 100).toFixed(1) : '0.0';
-    if (col3Label) col3Label.textContent = snap.mode === 'classic' ? `Penalty (${snap.mistakeCount})` : 'Cleared';
+    if (col3Label) col3Label.textContent = snap.mode === 'classic' ? 'Mistakes' : 'Cleared';
     if (col3Val) {
-      col3Val.textContent = snap.mode === 'classic' ? `+${(snap.penaltyMs / 1000).toFixed(0)}s` : `${myPct}%`;
-      col3Val.classList.toggle('penalty', snap.penaltyMs > 0);
+      col3Val.textContent = snap.mode === 'classic' ? String(snap.mistakeCount) : `${myPct}%`;
+      col3Val.classList.toggle('penalty', snap.mode === 'classic' && snap.mistakeCount > 0);
     }
     const col4Val = root.querySelector('#solo-hud-col4');
     if (col4Val) {
-      if (snap.mode === 'classic') {
-        col4Val.textContent = formatTimeMs(snap.elapsedMs + snap.penaltyMs, 2);
-        col4Val.className = `value mono${snap.status === 'LOST_MINE' ? ' danger' : ''}`;
-      } else {
-        const text = snap.status === 'FINISHED' ? 'CLEARED' : snap.status === 'LOST_MINE' ? 'MINE' : 'LIVE';
-        col4Val.textContent = text;
-        col4Val.className = `value mono${snap.status === 'FINISHED' ? ' success' : snap.status === 'LOST_MINE' ? ' danger' : ''}`;
-      }
+      const text =
+        snap.status === 'FINISHED'
+          ? 'CLEARED'
+          : snap.status === 'LOST_MINE'
+            ? 'MINE'
+            : snap.lockoutRemainingMs > 0
+              ? 'LOCKED'
+              : 'LIVE';
+      col4Val.textContent = text;
+      col4Val.className = `value mono${snap.status === 'FINISHED' ? ' success' : snap.status === 'LOST_MINE' || snap.lockoutRemainingMs > 0 ? ' danger' : ''}`;
     }
   }
 
@@ -1204,7 +1218,6 @@ export class SoloViewController {
     if (!this.session) return this.renderMenu();
     const s = this.session.getSnapshot();
     const myPct = s.totalSafeCells > 0 ? ((s.revealedSafeCount / s.totalSafeCells) * 100).toFixed(1) : '0.0';
-    const isClassicPenalty = s.mode === 'classic' && s.penaltyMs > 0;
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
 
     return `
@@ -1215,8 +1228,7 @@ export class SoloViewController {
         </div>
         <div class="clean-header-center">
           <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="solo-clean-mines">${s.remainingMinesEstimate}</span></span>
-          <span class="clean-stat mono clean-timer${s.status === 'LOST_MINE' ? ' is-danger' : ''}" id="solo-clean-elapsed">${formatTimeMs(s.mode === 'classic' ? s.elapsedMs + s.penaltyMs : s.elapsedMs, 2)}</span>
-          <span class="clean-penalty mono" id="solo-clean-penalty"${isClassicPenalty ? '' : ' hidden'}>+${(s.penaltyMs / 1000).toFixed(0)}s</span>
+          <span class="clean-stat mono clean-timer${s.status === 'LOST_MINE' ? ' is-danger' : ''}" id="solo-clean-elapsed">${formatTimeMs(s.elapsedMs, 2)}</span>
         </div>
         <div class="clean-header-right">
           <button type="button" class="clean-icon-btn${isCleanTheme ? ' is-active' : ''}" id="btn-solo-clean-theme" aria-pressed="${isCleanTheme ? 'true' : 'false'}" aria-label="${isCleanTheme ? 'Board style: Clean (switch to Classic)' : 'Board style: Classic (switch to Clean)'}" title="${isCleanTheme ? 'Board style: Clean (click for Classic)' : 'Board style: Classic (click for Clean)'}">${CLEAN_ICON_THEME}</button>
@@ -1248,12 +1260,12 @@ export class SoloViewController {
             <div class="value mono" id="solo-hud-elapsed">${formatTimeMs(s.elapsedMs, 2)}</div>
           </div>
           <div class="hud-stat">
-            <div class="label" id="solo-hud-col3-label">${s.mode === 'classic' ? `Penalty (${s.mistakeCount})` : 'Cleared'}</div>
-            <div class="value mono${s.penaltyMs > 0 ? ' penalty' : ''}" id="solo-hud-col3">${s.mode === 'classic' ? `+${(s.penaltyMs / 1000).toFixed(0)}s` : `${myPct}%`}</div>
+            <div class="label" id="solo-hud-col3-label">${s.mode === 'classic' ? 'Mistakes' : 'Cleared'}</div>
+            <div class="value mono${s.mode === 'classic' && s.mistakeCount > 0 ? ' penalty' : ''}" id="solo-hud-col3">${s.mode === 'classic' ? String(s.mistakeCount) : `${myPct}%`}</div>
           </div>
           <div class="hud-stat">
-            <div class="label">${s.mode === 'classic' ? 'Effective Time' : 'Status'}</div>
-            <div class="value mono" id="solo-hud-col4">${s.mode === 'classic' ? formatTimeMs(s.elapsedMs + s.penaltyMs, 2) : 'LIVE'}</div>
+            <div class="label">Status</div>
+            <div class="value mono" id="solo-hud-col4">${s.lockoutRemainingMs > 0 ? 'LOCKED' : 'LIVE'}</div>
           </div>
         </div>
 
@@ -1261,6 +1273,9 @@ export class SoloViewController {
           <div class="board-viewport${s.status === 'PLAYING' ? ' is-live' : ''}" id="solo-board-viewport">
             <canvas id="solo-board-canvas"></canvas>
             <div class="solo-tap-prompt mono" id="solo-tap-prompt"${this.session.isAwaitingFirstClick() ? '' : ' hidden'}>Tap to reveal</div>
+          </div>
+          <div class="board-lockout-overlay is-hidden" id="solo-lockout-overlay" aria-hidden="true">
+            <div class="board-lockout-countdown mono" id="solo-lockout-countdown"></div>
           </div>
         </div>
 

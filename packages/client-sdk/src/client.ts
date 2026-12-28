@@ -64,6 +64,7 @@ export interface ActiveMatchView {
   remainingMinesEstimate: number;
   mistakeCount: number;
   penaltyMs: number;
+  lockoutEndsAtMs?: number | null;
   status: PlayerRoundStatus;
   finishedAtMs: number | null;
   finalTimeMs: number | null;
@@ -232,6 +233,12 @@ export class GameClient {
       return m.lastRoundEnded?.stats.find((s) => s.userId === this.state.user?.userId)?.elapsedMs ?? 0;
     }
     return Math.max(0, this.getServerNowMs() - m.playStartMs);
+  }
+
+  isSelfLockedOut(nowServerMs = this.getServerNowMs()): boolean {
+    const m = this.state.match;
+    if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING') return false;
+    return typeof m.lockoutEndsAtMs === 'number' && nowServerMs < m.lockoutEndsAtMs;
   }
 
   // ---- Auth HTTP Helpers ----
@@ -857,6 +864,7 @@ export class GameClient {
   revealCell(x: number, y: number): void {
     const m = this.state.match;
     if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) return;
+    if (this.isSelfLockedOut()) return;
     const seq = this.nextSeq++;
     this.send(C2S_EVENTS.GAME_REVEAL, {
       matchId: m.matchId,
@@ -871,6 +879,7 @@ export class GameClient {
   chordCell(x: number, y: number): void {
     const m = this.state.match;
     if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) return;
+    if (this.isSelfLockedOut()) return;
     const seq = this.nextSeq++;
     this.send(C2S_EVENTS.GAME_CHORD, {
       matchId: m.matchId,
@@ -885,6 +894,7 @@ export class GameClient {
   toggleFlag(x: number, y: number): void {
     const m = this.state.match;
     if (!m || m.phase !== 'ACTIVE' || m.status !== 'PLAYING' || m.lastRoundEnded !== null || m.matchEnded !== null) return;
+    if (this.isSelfLockedOut()) return;
     if (x < 0 || y < 0 || x >= m.boardConfig.width || y >= m.boardConfig.height) return;
     const idx = y * m.boardConfig.width + x;
     const current = m.cells[idx];
@@ -1152,6 +1162,7 @@ export class GameClient {
             remainingMinesEstimate: p.boardConfig.mines,
             mistakeCount: 0,
             penaltyMs: 0,
+            lockoutEndsAtMs: null,
             status: 'PLAYING',
             finishedAtMs: null,
             finalTimeMs: null,
@@ -1167,6 +1178,7 @@ export class GameClient {
                   clicks: { ...DEFAULT_CLICKS },
                   mistakeCount: 0,
                   penaltyMs: 0,
+                  lockoutEndsAtMs: null,
                   status: 'PLAYING',
                   finishedAtMs: null,
                   finalTimeMs: null,
@@ -1237,6 +1249,9 @@ export class GameClient {
           } else if (d.state === 'mine_hit') {
             nextCells[idx] = 'mine_hit';
             nextValues[idx] = -1;
+          } else if (d.state === 'locked_flag') {
+            nextCells[idx] = 'locked_flag';
+            nextValues[idx] = -1;
           } else if (d.state === 'flagged') {
             nextCells[idx] = 'flagged';
           } else if (d.state === 'unflagged') {
@@ -1244,11 +1259,16 @@ export class GameClient {
           }
         }
 
-        // Drop pending optimistic flags on cells that became revealed or exploded.
+        // Drop pending optimistic flags on cells that became revealed, locked, or exploded.
         let flagCount = p.flagCount;
         let remainingMinesEstimate = p.remainingMinesEstimate;
         for (const [seq, pending] of this.pendingFlags.entries()) {
-          if (touched.has(pending.idx) && (nextCells[pending.idx] === 'revealed' || nextCells[pending.idx] === 'mine_hit')) {
+          if (
+            touched.has(pending.idx) &&
+            (nextCells[pending.idx] === 'revealed' ||
+              nextCells[pending.idx] === 'mine_hit' ||
+              nextCells[pending.idx] === 'locked_flag')
+          ) {
             this.pendingFlags.delete(seq);
           } else if (p.ackSeq !== undefined && seq <= p.ackSeq) {
             this.pendingFlags.delete(seq);
@@ -1275,6 +1295,8 @@ export class GameClient {
             remainingMinesEstimate,
             mistakeCount: p.mistakeCount,
             penaltyMs: p.penaltyMs,
+            lockoutEndsAtMs:
+              p.lockoutEndsAtMs !== undefined ? p.lockoutEndsAtMs : (m.lockoutEndsAtMs ?? null),
             status: p.status,
             finishedAtMs: p.finishedAtMs,
             finalTimeMs: p.finalTimeMs,
@@ -1300,7 +1322,10 @@ export class GameClient {
         let flagCount = p.flagCount;
         let remainingMinesEstimate = p.remainingMinesEstimate;
         for (const pending of this.pendingFlags.values()) {
-          if (pending.idx === idx && (p.state === 'revealed' || p.state === 'mine_hit')) {
+          if (
+            pending.idx === idx &&
+            (p.state === 'revealed' || p.state === 'mine_hit' || p.state === 'locked_flag')
+          ) {
             this.pendingFlags.delete(pending.seq);
             continue;
           }
@@ -1338,6 +1363,7 @@ export class GameClient {
               clicks: p.clicks,
               mistakeCount: p.mistakeCount,
               penaltyMs: p.penaltyMs,
+              lockoutEndsAtMs: p.lockoutEndsAtMs ?? null,
               status: p.status,
               finishedAtMs: p.finishedAtMs,
               finalTimeMs: p.finalTimeMs,
@@ -1426,6 +1452,7 @@ export class GameClient {
             remainingMinesEstimate: p.self.remainingMinesEstimate,
             mistakeCount: p.self.mistakeCount,
             penaltyMs: p.self.penaltyMs,
+            lockoutEndsAtMs: p.self.lockoutEndsAtMs ?? null,
             status: p.self.status,
             finishedAtMs: p.self.finishedAtMs,
             finalTimeMs: p.self.finalTimeMs,
@@ -1481,6 +1508,7 @@ export class GameClient {
             clicks: { ...oppStats.clicks },
             mistakeCount: oppStats.mistakeCount,
             penaltyMs: oppStats.penaltyMs,
+            lockoutEndsAtMs: null,
             status: oppStats.status,
             finishedAtMs: oppStats.elapsedMs,
             finalTimeMs: oppStats.finalTimeMs,
@@ -1501,6 +1529,7 @@ export class GameClient {
             flagCount: myStats ? myStats.flagCount : m.flagCount,
             mistakeCount: myStats ? myStats.mistakeCount : m.mistakeCount,
             penaltyMs: myStats ? myStats.penaltyMs : m.penaltyMs,
+            lockoutEndsAtMs: null,
             clicks: myStats ? { ...myStats.clicks } : m.clicks,
             opponent: nextOpponent,
             scores: p.scores,

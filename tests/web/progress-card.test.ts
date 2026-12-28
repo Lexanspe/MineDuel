@@ -144,8 +144,27 @@ describe('Unified player progress cards', () => {
 
     expect(extractFields(selfHtml)).toEqual(extractFields(oppHtml));
     expect(extractFields(selfHtml)).toContain('classic-meta');
-    expect(selfHtml).toContain('Mistakes: 2 · Penalty: +15s');
-    expect(oppHtml).toContain('Mistakes: 1 · Penalty: +5s');
+    expect(selfHtml).toContain('Mistakes: 2');
+    expect(selfHtml).not.toContain('Penalty:');
+    expect(oppHtml).toContain('Mistakes: 1');
+
+    const lockedMatch = makeMatch({
+      mode: 'classic',
+      mistakeCount: 1,
+      lockoutEndsAtMs: 5000,
+      opponent: {
+        ...base.opponent!,
+        mistakeCount: 2,
+        lockoutEndsAtMs: 8000,
+      },
+    });
+    const lockedPair = buildProgressPanelPair(lockedMatch, 'u1', true, 3000);
+    const lockedSelfHtml = renderProgressCard(lockedPair.self);
+    const lockedOppHtml = renderProgressCard(lockedPair.opponent);
+    expect(lockedSelfHtml).toContain('LOCKED');
+    expect(lockedSelfHtml).toContain('Mistakes: 1 · Locked');
+    expect(lockedOppHtml).toContain('LOCKED');
+    expect(lockedOppHtml).toContain('Mistakes: 2 · Locked');
   });
 
   it('uses singular/plural label for remaining mines', () => {

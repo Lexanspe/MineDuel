@@ -7,12 +7,13 @@ import {
   calculateElo,
   calculatePlayerMetrics,
   calculateSolved3BV,
+  convertExplodedMinesToLockedFlags,
   createInitialPlayerState,
-  effectiveTimeMs,
   evaluateRoundResolution,
   generateClassicBoard,
   generateNoGuessBoard,
   getMineIndices,
+  lockoutDurationForMistakeMs,
   type ClassicChaseSnapshot,
   type CoreRoundEndReason,
   type MineBoard,
@@ -124,7 +125,9 @@ export interface MatchSessionOptions {
 interface PlayerRuntime {
   info: MatchPlayerInfo;
   state: PlayerBoardState;
-  explodedCount: number;
+  activeExplodedCount: number;
+  lockoutEndsAtMs: number | null;
+  lockoutTimer: NodeJS.Timeout | null;
   readyForNext: boolean;
 }
 
@@ -273,6 +276,17 @@ export class MatchSession {
       clearTimeout(this.nextRoundTimer);
       this.nextRoundTimer = null;
     }
+    this.clearLockoutTimers();
+  }
+
+  private clearLockoutTimers(): void {
+    if (!this.round) return;
+    for (const pr of this.round.players.values()) {
+      if (pr.lockoutTimer) {
+        clearTimeout(pr.lockoutTimer);
+        pr.lockoutTimer = null;
+      }
+    }
   }
 
   private clearClassicTimer(): void {
@@ -330,7 +344,9 @@ export class MatchSession {
       players.set(userId, {
         info: this.playerInfos.get(userId)!,
         state: createInitialPlayerState(board),
-        explodedCount: 0,
+        activeExplodedCount: 0,
+        lockoutEndsAtMs: null,
+        lockoutTimer: null,
         readyForNext: false,
       });
     }
@@ -410,7 +426,53 @@ export class MatchSession {
   }
 
   private computeRemainingMinesEstimate(pr: PlayerRuntime): number {
-    return Math.max(0, this.round.board.mineCount - pr.state.flagCount - pr.explodedCount);
+    return Math.max(0, this.round.board.mineCount - pr.state.flagCount - pr.activeExplodedCount);
+  }
+
+  private syncExpiredLockout(userId: string, pr: PlayerRuntime, nowMs: number): void {
+    if (pr.lockoutEndsAtMs === null || nowMs < pr.lockoutEndsAtMs) return;
+    if (pr.lockoutTimer) {
+      clearTimeout(pr.lockoutTimer);
+      pr.lockoutTimer = null;
+    }
+    pr.lockoutEndsAtMs = null;
+    const deltas = convertExplodedMinesToLockedFlags(this.round.board, pr.state);
+    pr.activeExplodedCount = 0;
+    if (
+      deltas.length > 0 &&
+      !this.disposed &&
+      !this.matchEnded &&
+      !this.round.roundFinalized &&
+      this.round.phase === 'ACTIVE'
+    ) {
+      const elapsedMs = Math.max(0, nowMs - this.round.playStartMs);
+      this.emitBoardDelta(userId, pr, deltas, elapsedMs, nowMs);
+      this.sendOpponentProgress(userId, nowMs);
+    }
+  }
+
+  private triggerClassicLockout(userId: string, pr: PlayerRuntime, nowMs: number): void {
+    if (this.mode !== 'classic' || pr.state.status !== 'PLAYING') return;
+    const durationMs = lockoutDurationForMistakeMs(pr.state.mistakeCount);
+    if (durationMs <= 0) return;
+    pr.lockoutEndsAtMs = nowMs + durationMs;
+    if (pr.lockoutTimer) {
+      clearTimeout(pr.lockoutTimer);
+      pr.lockoutTimer = null;
+    }
+    const expectedRound = this.round.roundNumber;
+    pr.lockoutTimer = setTimeout(() => {
+      pr.lockoutTimer = null;
+      this.onLockoutExpired(expectedRound, userId);
+    }, durationMs);
+  }
+
+  private onLockoutExpired(expectedRound: number, userId: string): void {
+    if (this.disposed || this.matchEnded || !this.round || this.round.roundFinalized) return;
+    if (this.round.roundNumber !== expectedRound) return;
+    const pr = this.round.players.get(userId);
+    if (!pr) return;
+    this.syncExpiredLockout(userId, pr, this.opts.config.clockNowMs());
   }
 
   private countExploded(deltas: readonly CellDelta[]): number {
@@ -435,6 +497,7 @@ export class MatchSession {
       clicks: { ...pr.state.clicks },
       mistakeCount: pr.state.mistakeCount,
       penaltyMs: pr.state.penaltyMs,
+      lockoutEndsAtMs: pr.lockoutEndsAtMs,
       status: pr.state.status,
       finishedAtMs: pr.state.finishedAtMs,
       finalTimeMs: pr.state.finalTimeMs,
@@ -456,6 +519,7 @@ export class MatchSession {
   private getAuthoritativeCellState(pr: PlayerRuntime, x: number, y: number): PublicCellState {
     const idx = y * this.round.board.width + x;
     if (pr.state.explodedMines[idx] === 1) return 'mine_hit';
+    if (pr.state.lockedFlags[idx] === 1) return 'locked_flag';
     if (pr.state.revealed[idx] === 1) return 'revealed';
     if (pr.state.flagged[idx] === 1) return 'flagged';
     return 'hidden';
@@ -488,18 +552,12 @@ export class MatchSession {
       return null;
     }
     const nowMs = this.opts.config.clockNowMs();
-    const elapsedMs = Math.max(0, nowMs - this.round.playStartMs);
-
-    // Classic chase guard: if this player's effective time already exceeded the leader's
-    // final time before this click is processed, finalize immediately to avoid timer-jitter races.
-    if (this.mode === 'classic' && this.round.chase && this.round.chase.chasingUserId === userId) {
-      const eff = effectiveTimeMs(elapsedMs, pr.state.mistakeCount);
-      if (eff > this.round.chase.leaderFinalTimeMs) {
-        this.finalizeRound(this.round.chase.leaderUserId, 'OPPONENT_EXCEEDED_TIME', nowMs);
-        this.sendError(userId, ERROR_CODES.MATCH_ALREADY_ENDED, 'Time exceeded opponent final time', eventName, seq);
-        return null;
-      }
+    this.syncExpiredLockout(userId, pr, nowMs);
+    if (pr.lockoutEndsAtMs !== null && nowMs < pr.lockoutEndsAtMs) {
+      this.sendError(userId, ERROR_CODES.INVALID_ACTION, 'Board is locked after hitting a mine', eventName, seq);
+      return null;
     }
+    const elapsedMs = Math.max(0, nowMs - this.round.playStartMs);
 
     return { pr, nowMs, elapsedMs };
   }
@@ -516,6 +574,7 @@ export class MatchSession {
       remainingMinesEstimate: this.computeRemainingMinesEstimate(pr),
       mistakeCount: pr.state.mistakeCount,
       penaltyMs: pr.state.penaltyMs,
+      lockoutEndsAtMs: pr.lockoutEndsAtMs,
       elapsedMs,
       status: pr.state.status,
       finishedAtMs: pr.state.finishedAtMs,
@@ -540,7 +599,10 @@ export class MatchSession {
     if (res.reason !== 'OUT_OF_BOUNDS' && res.reason !== 'NOT_PLAYING') {
       this.round.moves.push({ userId, offsetMs: elapsedMs, type: 'reveal', x, y });
     }
-    pr.explodedCount += this.countExploded(res.deltas);
+    pr.activeExplodedCount += this.countExploded(res.deltas);
+    if (this.mode === 'classic' && res.hitMine && pr.state.status === 'PLAYING') {
+      this.triggerClassicLockout(userId, pr, nowMs);
+    }
 
     this.emitBoardDelta(userId, pr, res.deltas, elapsedMs, nowMs, seq);
     if (res.changed) {
@@ -577,6 +639,23 @@ export class MatchSession {
 
     if (x < 0 || y < 0 || x >= this.round.board.width || y >= this.round.board.height) {
       this.sendError(userId, ERROR_CODES.INVALID_COORDINATES, 'Coordinates out of bounds', 'game.flag', seq);
+      return;
+    }
+
+    this.syncExpiredLockout(userId, pr, nowMs);
+    if (pr.lockoutEndsAtMs !== null && nowMs < pr.lockoutEndsAtMs) {
+      this.opts.sendToUser(userId, S2C_EVENTS.FLAG_RECONCILE, {
+        matchId: this.matchId,
+        roundNumber: this.round.roundNumber,
+        ...(seq !== undefined ? { ackSeq: seq } : {}),
+        x,
+        y,
+        state: this.getAuthoritativeCellState(pr, x, y),
+        flagCount: pr.state.flagCount,
+        remainingMinesEstimate: this.computeRemainingMinesEstimate(pr),
+        reason: 'LOCKED_OUT',
+        serverNowMs: nowMs,
+      });
       return;
     }
 
@@ -620,7 +699,10 @@ export class MatchSession {
     if (res.reason !== 'OUT_OF_BOUNDS' && res.reason !== 'NOT_PLAYING') {
       this.round.moves.push({ userId, offsetMs: elapsedMs, type: 'chord', x, y });
     }
-    pr.explodedCount += this.countExploded(res.deltas);
+    pr.activeExplodedCount += this.countExploded(res.deltas);
+    if (this.mode === 'classic' && res.hitMine && pr.state.status === 'PLAYING') {
+      this.triggerClassicLockout(userId, pr, nowMs);
+    }
 
     this.emitBoardDelta(userId, pr, res.deltas, elapsedMs, nowMs, seq);
     if (res.changed) {
@@ -713,6 +795,10 @@ export class MatchSession {
     }
     const pr = this.round.players.get(userId)!;
     const nowMs = this.opts.config.clockNowMs();
+    const opponentId = this.getOpponentId(userId);
+    const oppPr = this.round.players.get(opponentId)!;
+    this.syncExpiredLockout(userId, pr, nowMs);
+    this.syncExpiredLockout(opponentId, oppPr, nowMs);
     const elapsedMs =
       this.round.phase === 'COUNTDOWN'
         ? 0
@@ -727,6 +813,8 @@ export class MatchSession {
       const y = Math.floor(idx / width);
       if (pr.state.explodedMines[idx] === 1) {
         cells.push({ x, y, state: 'mine_hit' });
+      } else if (pr.state.lockedFlags[idx] === 1) {
+        cells.push({ x, y, state: 'locked_flag' });
       } else if (pr.state.revealed[idx] === 1) {
         cells.push({ x, y, state: 'revealed', value: adjCounts[idx]! });
       } else if (pr.state.flagged[idx] === 1) {
@@ -734,7 +822,6 @@ export class MatchSession {
       }
     }
 
-    const opponentId = this.getOpponentId(userId);
     const payload: BoardSyncPayload = {
       matchId: this.matchId,
       roundNumber: this.round.roundNumber,
@@ -759,6 +846,7 @@ export class MatchSession {
         remainingMinesEstimate: this.computeRemainingMinesEstimate(pr),
         mistakeCount: pr.state.mistakeCount,
         penaltyMs: pr.state.penaltyMs,
+        lockoutEndsAtMs: pr.lockoutEndsAtMs,
         elapsedMs,
         status: pr.state.status,
         finishedAtMs: pr.state.finishedAtMs,

@@ -79,7 +79,8 @@ describe('Disconnect/Reconnect, dual Elo pools, and custom Bo3 rooms', () => {
       expect('seed' in sync).toBe(false);
       expect('mines' in sync).toBe(false);
       expect(sync.self.mistakeCount).toBe(1);
-      expect(sync.self.penaltyMs).toBe(5000);
+      expect(sync.self.penaltyMs).toBe(0);
+      expect(sync.self.lockoutEndsAtMs).toBeGreaterThan(sync.serverNowMs);
       expect(sync.self.flagCount).toBe(1);
       expect(sync.self.elapsedMs).toBeGreaterThanOrEqual(100);
       expect(sync.self.cells.some((c) => c.x === mx && c.y === my && c.state === 'mine_hit')).toBe(true);
