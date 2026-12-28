@@ -10010,7 +10010,7 @@ body.replay-inspect-open {
 
 @media (hover: hover) and (pointer: fine) {
   .desktop-sidebar:hover,
-  .desktop-sidebar:focus-within,
+  .desktop-sidebar:has(:focus-visible),
   .desktop-sidebar.is-hover-expanded {
     width: var(--sidebar-expanded-w);
     border-right-color: var(--border-strong);
@@ -10041,7 +10041,7 @@ body.replay-inspect-open {
 
 @media (hover: hover) and (pointer: fine) {
   .desktop-sidebar:hover .sidebar-label,
-  .desktop-sidebar:focus-within .sidebar-label,
+  .desktop-sidebar:has(:focus-visible) .sidebar-label,
   .desktop-sidebar.is-hover-expanded .sidebar-label {
     opacity: 1;
     transform: translateX(0);
@@ -10288,7 +10288,7 @@ body.replay-inspect-open {
 
 @media (hover: hover) and (pointer: fine) {
   .desktop-sidebar:hover .sidebar-queue-cancel,
-  .desktop-sidebar:focus-within .sidebar-queue-cancel,
+  .desktop-sidebar:has(:focus-visible) .sidebar-queue-cancel,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-cancel {
     opacity: 1;
     pointer-events: auto;

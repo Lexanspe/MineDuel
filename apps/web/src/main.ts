@@ -281,7 +281,10 @@ let lastBottomNavKey = '';
 let lastErrorKey = '';
 let lastLobbyKey = '';
 let lastLobbyStructureKey = '';
+let lastRenderedLobbyTab: PrimaryTab | null = null;
+let lastRenderedProfileTarget: string | null = null;
 let mainEnterTimer: ReturnType<typeof setTimeout> | null = null;
+let mainEnterEndHandler: ((ev: AnimationEvent) => void) | null = null;
 let lastModalKey = '';
 let confirmModal: 'leave_match' | 'leave_queue' | null = null;
 let errorExitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -810,6 +813,10 @@ const clearMainEnter = (): void => {
     clearTimeout(mainEnterTimer);
     mainEnterTimer = null;
   }
+  if (mainEnterEndHandler !== null) {
+    mainSlot.removeEventListener('animationend', mainEnterEndHandler);
+    mainEnterEndHandler = null;
+  }
   mainSlot.classList.remove('view-enter');
 };
 
@@ -818,13 +825,10 @@ const triggerMainEnter = (): void => {
   if (!enableAnimations) return;
   void mainSlot.offsetWidth;
   mainSlot.classList.add('view-enter');
-  mainSlot.addEventListener(
-    'animationend',
-    (ev) => {
-      if (ev.target === mainSlot) clearMainEnter();
-    },
-    { once: true },
-  );
+  mainEnterEndHandler = (ev: AnimationEvent) => {
+    if (ev.target === mainSlot) clearMainEnter();
+  };
+  mainSlot.addEventListener('animationend', mainEnterEndHandler);
   mainEnterTimer = setTimeout(clearMainEnter, 240);
 };
 
@@ -1042,11 +1046,7 @@ const render = (): void => {
   renderConfirmModal(snap);
 
   // 4. Handle view transitions cleanly.
-  const TOP_LEVEL_TAB_VIEWS = new Set(['lobby', 'daily', 'profile', 'settings']);
   const viewChanged = activeView !== lastRenderedView;
-  if (TOP_LEVEL_TAB_VIEWS.has(activeView)) {
-    clearMainEnter();
-  }
   if (viewChanged && !isWaitingForPreMatchCover) {
     if (activeView === 'match' && lastRenderedView === 'replay') {
       replayView.dismissInspectForTransition(mainSlot);
@@ -1063,6 +1063,8 @@ const render = (): void => {
     lastRenderedView = activeView;
     lastLobbyKey = '';
     lastLobbyStructureKey = '';
+    if (activeView !== 'lobby') lastRenderedLobbyTab = null;
+    if (activeView !== 'profile') lastRenderedProfileTarget = null;
     if (activeView !== 'match') lastMatchId = null;
     if (activeView !== 'solo') lastSoloMountKey = '';
     if (activeView !== 'daily') lastDailyMountKey = '';
@@ -1100,7 +1102,8 @@ const render = (): void => {
     lobbyView.ensureLoaded(snap.user?.userId ?? null);
     const lobbyKey = lobbyView.getRenderKey(snap);
     const lobbyStructKey = lobbyView.getStructureKey(snap);
-    if (!viewChanged && mainSlot.querySelector('#queue-dock-shell')) {
+    const lobbyTabChanged = !viewChanged && activeTab !== lastRenderedLobbyTab;
+    if (!viewChanged && !lobbyTabChanged && mainSlot.querySelector('#queue-dock-shell')) {
       if (lobbyKey === lastLobbyKey) {
         lobbyView.patchQueueDock(mainSlot, snap);
         lobbyView.patchOnlineCount(mainSlot, snap);
@@ -1114,9 +1117,11 @@ const render = (): void => {
     }
     lastLobbyKey = lobbyKey;
     lastLobbyStructureKey = lobbyStructKey;
+    lastRenderedLobbyTab = activeTab;
     mainSlot.innerHTML = lobbyView.render(snap);
     lobbyView.bind(mainSlot);
     lobbyView.syncQueueTicker(snap, mainSlot);
+    if ((viewChanged || lobbyTabChanged) && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -1139,16 +1144,22 @@ const render = (): void => {
 
   if (activeView === 'profile') {
     const profileKey = profileView.getRenderKey(snap);
-    if (!viewChanged && profileKey === lastProfileRenderKey && mainSlot.querySelector('#profile-root')) {
+    const profileTarget =
+      profileView.getTargetUsername()?.toLowerCase() ?? (snap.user?.isGuest ? '__guest__' : '');
+    const profileTargetChanged =
+      !viewChanged && lastRenderedProfileTarget !== null && profileTarget !== lastRenderedProfileTarget;
+    if (!viewChanged && !profileTargetChanged && profileKey === lastProfileRenderKey && mainSlot.querySelector('#profile-root')) {
       profileView.patch(mainSlot, snap);
       return;
     }
     lastProfileRenderKey = profileKey;
+    lastRenderedProfileTarget = profileTarget;
     mainSlot.innerHTML = profileView.render(snap);
     profileView.bind(mainSlot);
     if (profileView.shouldAnimateEnter()) {
       profileView.markEnterAnimated();
     }
+    if ((viewChanged || profileTargetChanged) && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -1181,6 +1192,7 @@ const render = (): void => {
     lastDailyMountKey = dailyMountKey;
     mainSlot.innerHTML = dailyView.render(snap);
     dailyView.bind(mainSlot);
+    if (viewChanged && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -1191,6 +1203,7 @@ const render = (): void => {
     }
     mainSlot.innerHTML = settingsView.render(snap);
     settingsView.bind(mainSlot);
+    if (viewChanged && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
 
@@ -2056,6 +2069,17 @@ const authBar = new AuthBarController(
 );
 const openDebugLab = (pushUrl = true): void => {
   if (!debugModeEnabled) return;
+  if (
+    viewingDebugLab &&
+    !viewingSettings &&
+    !viewingReplay &&
+    !viewingRoom &&
+    !viewingProfile &&
+    !viewingSolo &&
+    !viewingDaily
+  ) {
+    return;
+  }
   cancelSettingsExit();
   const snap = client.getSnapshot();
   if (snap.match && snap.match.matchEnded === null) {

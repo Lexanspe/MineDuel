@@ -639,6 +639,14 @@ export class AuthBarController {
 
     this.stopSidebarHoverListeners();
     const sidebarEl = root.querySelector('.desktop-sidebar') as HTMLElement | null;
+    if (sidebarEl) {
+      sidebarEl.addEventListener?.('click', (ev) => {
+        if (ev.detail > 0) {
+          const btn = (ev.target as Element | null)?.closest?.('button') as HTMLElement | null;
+          btn?.blur?.();
+        }
+      });
+    }
     if (sidebarEl && typeof window !== 'undefined' && typeof document !== 'undefined') {
       const setExpanded = (expanded: boolean) => {
         if (this.sidebarHoverExpanded === expanded) return;

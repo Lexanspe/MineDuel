@@ -652,6 +652,53 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(playBtn.classes.has('is-active')).toBe(false);
     expect(playBtn.attrs.has('aria-current')).toBe(false);
   });
+
+  it('uses focus-visible (not focus-within) for desktop sidebar expansion and blurs mouse-clicked sidebar buttons', () => {
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).not.toContain('.desktop-sidebar:focus-within');
+    const focusVisibleMatches = css.match(/\.desktop-sidebar:has\(:focus-visible\)/g) ?? [];
+    expect(focusVisibleMatches.length).toBe(3);
+
+    const authBar = new AuthBarController(
+      { getSnapshot: () => makeSnapshot() } as unknown as GameClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+    );
+    let sidebarClickHandler: ((ev: { detail: number; target: unknown }) => void) | null = null;
+    const sidebarEl = {
+      addEventListener: (ev: string, cb: (e: { detail: number; target: unknown }) => void) => {
+        if (ev === 'click') sidebarClickHandler = cb;
+      },
+    };
+    authBar.bind({
+      querySelector: (sel: string) => (sel === '.desktop-sidebar' ? sidebarEl : null),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement);
+    expect(sidebarClickHandler).not.toBeNull();
+
+    const blurSpy = vi.fn();
+    const fakeBtn = { blur: blurSpy };
+    const target = { closest: (sel: string) => (sel === 'button' ? fakeBtn : null) };
+    // Keyboard activation (detail === 0) keeps focus
+    sidebarClickHandler!({ detail: 0, target });
+    expect(blurSpy).not.toHaveBeenCalled();
+    // Mouse click (detail > 0) blurs the clicked button
+    sidebarClickHandler!({ detail: 1, target });
+    expect(blurSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('triggers view-enter entrance animation consistently on all top-level tab switches', () => {
+    const mainSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/main.ts'), 'utf8');
+    expect(mainSrc).not.toContain('TOP_LEVEL_TAB_VIEWS');
+    expect(mainSrc).toContain('const lobbyTabChanged = !viewChanged && activeTab !== lastRenderedLobbyTab;');
+    expect(mainSrc).toContain('if ((viewChanged || lobbyTabChanged) && !matchWipe.isActive()) triggerMainEnter();');
+    expect(mainSrc).toContain('if ((viewChanged || profileTargetChanged) && !matchWipe.isActive()) triggerMainEnter();');
+    const dailyAndSettingsMatches = mainSrc.match(/if \(viewChanged && !matchWipe\.isActive\(\)\) triggerMainEnter\(\);/g) ?? [];
+    expect(dailyAndSettingsMatches.length).toBeGreaterThanOrEqual(2);
+    expect(mainSrc).toMatch(/if \(activeView === 'debug_lab'\)[\s\S]*?if \(viewChanged\) triggerMainEnter\(\);/);
+  });
 });
 
 describe('AuthBarController online players indicator', () => {
