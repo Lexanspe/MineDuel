@@ -12,6 +12,7 @@ import {
   resolveBoardPalette,
 } from '../../apps/web/src/canvas/boardColors';
 import {
+  BOARD_WALL_SNAP_PRESENCE,
   BoardRenderer,
   CLEAN_FLAGGED_BG,
   CLEAN_FLAGGED_CONTOUR,
@@ -20,9 +21,10 @@ import {
   CLEAN_REVEALED_BG,
   CLEAN_REVEALED_CONTOUR,
   CLEAN_REVEALED_DIVIDER,
+  MERGE_CLOSE_PRESENCE,
   TOUCH_HOVER_DELAY_MS,
   computeCellContourEdges,
-  computeFlagCompositeLayers,
+  computeParametricFlagCellGeometry,
   insetIslandLoop,
   isFlagLikeCell,
   sampleCleanTileTransition,
@@ -70,12 +72,23 @@ function createMemoryWindow() {
 
 function createMockCanvas() {
   type ArcToCall = { x1: number; y1: number; x2: number; y2: number; r: number };
+  type QuadCall = { cpx: number; cpy: number; x: number; y: number };
   const fills: Array<{ style: string; x: number; y: number; w: number; h: number }> = [];
-  const pathFills: Array<{ style: string; rule?: string; arcTos: ArcToCall[]; closeCount: number }> = [];
+  const pathFills: Array<{
+    style: string;
+    rule?: string;
+    alpha: number;
+    arcTos: ArcToCall[];
+    quadCurves: QuadCall[];
+    closeCount: number;
+  }> = [];
   const pathStrokes: Array<{ style: string; lineWidth: number; lineCap: string; moveCount: number }> = [];
   const texts: Array<{ text: string; x: number; y: number; style: string; font: string }> = [];
   const arcTos: ArcToCall[] = [];
+  const quadCurves: QuadCall[] = [];
+  const alphaStack: number[] = [];
   let currentArcTos: ArcToCall[] = [];
+  let currentQuadCurves: QuadCall[] = [];
   let currentCloseCount = 0;
   let currentMoveCount = 0;
   let fillStyle = '#000';
@@ -110,12 +123,17 @@ function createMockCanvas() {
     fillText: vi.fn((text: string, x: number, y: number) => {
       texts.push({ text, x, y, style: fillStyle, font: ctx.font });
     }),
-    save: vi.fn(),
-    restore: vi.fn(),
+    save: vi.fn(() => {
+      alphaStack.push(ctx.globalAlpha);
+    }),
+    restore: vi.fn(() => {
+      ctx.globalAlpha = alphaStack.pop() ?? 1;
+    }),
     translate: vi.fn(),
     scale: vi.fn(),
     beginPath: vi.fn(() => {
       currentArcTos = [];
+      currentQuadCurves = [];
       currentCloseCount = 0;
       currentMoveCount = 0;
     }),
@@ -127,6 +145,11 @@ function createMockCanvas() {
       const call = { x1, y1, x2, y2, r };
       arcTos.push(call);
       currentArcTos.push(call);
+    }),
+    quadraticCurveTo: vi.fn((cpx: number, cpy: number, x: number, y: number) => {
+      const call = { cpx, cpy, x, y };
+      quadCurves.push(call);
+      currentQuadCurves.push(call);
     }),
     arc: vi.fn(),
     rect: vi.fn(),
@@ -143,7 +166,9 @@ function createMockCanvas() {
       pathFills.push({
         style: fillStyle,
         rule,
+        alpha: ctx.globalAlpha,
         arcTos: [...currentArcTos],
+        quadCurves: [...currentQuadCurves],
         closeCount: currentCloseCount,
       });
     }),
@@ -161,7 +186,7 @@ function createMockCanvas() {
     parentElement: null,
   } as unknown as HTMLCanvasElement;
 
-  return { canvas, ctx, fills, pathFills, pathStrokes, texts, arcTos };
+  return { canvas, ctx, fills, pathFills, pathStrokes, texts, arcTos, quadCurves };
 }
 
 function makeSnapshot(match: ActiveMatchView | null): ClientSnapshot {
@@ -564,7 +589,7 @@ describe('Clean UI & board theme', () => {
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(fills.some((f) => f.style === '#292724')).toBe(false); // still zero hidden grid lines
 
-    // Mid-animation (nowMs: 1120): rounded dark silhouette + rounded flag island fade smoothly together.
+    // Mid-animation (nowMs: 1120): single-pass rounded flag body fades smoothly with alpha in (0, 1).
     pathFills.length = 0;
     renderer.render({
       boardKey: 'clean-island-test',
@@ -574,10 +599,13 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 1120,
     });
-    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toHaveLength(1);
-    expect(pathFills.filter((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toHaveLength(1);
+    const midFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG);
+    expect(midFlagFills.length).toBeGreaterThanOrEqual(1);
+    expect(midFlagFills[0]!.alpha).toBeGreaterThan(0);
+    expect(midFlagFills[0]!.alpha).toBeLessThan(1);
+    expect(pathFills.filter((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toHaveLength(0);
 
-    // After animations settle, the flagged tile forms its inset evenodd island contour and digits render crisp, centered, and at reduced font size (0.48 * cellSize).
+    // After animations settle, the flagged tile forms its exact inset contour and digits render crisp, centered, and at reduced font size (0.48 * cellSize).
     pathFills.length = 0;
     texts.length = 0;
     pathStrokes.length = 0;
@@ -589,8 +617,8 @@ describe('Clean UI & board theme', () => {
       values,
       nowMs: 1400,
     });
-    const updatedFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
-    expect(updatedFlagFills).toHaveLength(1);
+    const updatedFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG);
+    expect(updatedFlagFills.length).toBeGreaterThanOrEqual(1);
     const cellSize = canvas.width / 3;
     const expectedFrameW = Math.max(1.5, Math.min(2.6, cellSize * 0.085));
     expect(
@@ -609,7 +637,7 @@ describe('Clean UI & board theme', () => {
     expect(dividerStrokes[0]?.lineCap).toBe('round');
     expect(dividerStrokes[0]?.moveCount).toBe(1);
 
-    // Flagged cells get their distinct background color and continuous revealed-bg dividing border against hidden cells, with zero revealed dividers.
+    // Diagonal flagged cells get single-pass inset rounded bodies + concave diagonal cohesion pinch (quadraticCurveTo).
     pathFills.length = 0;
     pathStrokes.length = 0;
     const diagBoard: PublicCellState[] = [
@@ -627,13 +655,14 @@ describe('Clean UI & board theme', () => {
     });
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
     expect(pathFills.filter((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toHaveLength(1);
-    const diagFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd');
-    expect(diagFlagFills).toHaveLength(1);
+    const diagFlagFills = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG);
+    expect(diagFlagFills.length).toBeGreaterThanOrEqual(2);
     expect(
       diagFlagFills[0]?.arcTos.some(
         (pt) => Math.abs(pt.x1 - (cellSize - expectedFrameW)) < 0.01 && Math.abs(pt.y1 - (cellSize - expectedFrameW)) < 0.01,
       ),
     ).toBe(true);
+    expect(diagFlagFills.some((f) => f.quadCurves.length >= 2)).toBe(true);
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_BG)).toHaveLength(0);
     expect(pathStrokes.filter((st) => st.style === CLEAN_ISLAND_FRAME)).toHaveLength(0);
     expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
@@ -1704,6 +1733,7 @@ describe('Clean UI & board theme', () => {
       moveTo: vi.fn(),
       lineTo: vi.fn(),
       arcTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
       arc: vi.fn(() => { arcs.push(1); }),
       rect: vi.fn(),
       clip: vi.fn((rule?: string) => { clips.push(rule); }),
@@ -1745,21 +1775,21 @@ describe('Clean UI & board theme', () => {
     });
     const values = new Int8Array(9).fill(0);
 
-    // 1. Settled locked_flag adjacent to flagged in Clean mode.
+    // 1. Settled locked_flag adjacent to flagged in Clean mode (single-pass per-cell clipped gradient).
     const settledCells: PublicCellState[] = [
       'revealed', 'revealed', 'revealed',
       'revealed', 'locked_flag', 'flagged',
       'revealed', 'revealed', 'revealed',
     ];
     renderer.render({ boardKey: 'lock-grad', width: 3, height: 3, cells: settledCells, values, nowMs: 1000 });
-    expect(clips).toContain('evenodd');
+    expect(clips.length).toBeGreaterThanOrEqual(2);
     expect(gradients.length).toBe(2); // two-half alpha gradient across shared edge
     expect(gradients.every((g) => g.stops.length === 2)).toBe(true);
     expect(arcs.length).toBeGreaterThanOrEqual(2);
     expect(alphas.every((a) => a >= 1)).toBe(true);
-    expect(fills.some((f) => f.style === palette.cleanLockedFlagBg)).toBe(true);
+    expect(pathFills.some((f) => f.style === palette.cleanLockedFlagBg)).toBe(true);
 
-    // 2. Animating flag_place adjacent to settled locked_flag renders rounded two-half gradient on frame 1 (zero sharp square cover).
+    // 2. Animating flag_place adjacent to settled locked_flag renders rounded two-half gradient on frame 1 (per-corner cover underneath, zero sharp fillRect).
     const beforeAnim: PublicCellState[] = [
       'revealed', 'revealed', 'revealed',
       'revealed', 'locked_flag', 'hidden',
@@ -1777,9 +1807,8 @@ describe('Clean UI & board theme', () => {
     expect(gradients.length).toBeGreaterThanOrEqual(2);
     expect(gradients.every((g) => g.stops.length === 2)).toBe(true);
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
 
-    // 3. Animating flag_remove adjacent to settled flag fades rounded border + island together and leaves zero artifacts after settle.
+    // 3. Animating flag_remove adjacent to settled flag fades single-pass parametric body smoothly and leaves zero artifacts after settle.
     const twoFlags: PublicCellState[] = [
       'flagged', 'flagged', 'hidden',
       'revealed', 'hidden', 'hidden',
@@ -1798,12 +1827,10 @@ describe('Clean UI & board theme', () => {
     alphas.length = 0;
     renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3090 });
     expect(alphas.some((a) => a > 0 && a < 1)).toBe(true);
-    expect(pathFills.some((f) => f.style === CLEAN_REVEALED_BG && f.rule === 'evenodd')).toBe(true);
-    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG)).toBe(true);
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
 
-    // After unflag completes, only settled unrevealed + single flag island remain.
+    // After unflag completes, only settled unrevealed + single flag remain.
     clips.length = 0;
     fills.length = 0;
     alphas.length = 0;
@@ -1811,7 +1838,7 @@ describe('Clean UI & board theme', () => {
     expect(fills.filter((f) => f.style === CLEAN_FLAGGED_BG)).toHaveLength(0);
     expect(alphas.every((a) => a >= 1)).toBe(true);
 
-    // 4. L-shape diagonal flag placement fades unified rounded contour smoothly (no sharp square overlap).
+    // 4. L-shape diagonal flag placement animates smoothly via single-pass bodies + concave fillet (no sharp square fillRect).
     const lBase: PublicCellState[] = [
       'flagged', 'hidden', 'hidden',
       'flagged', 'hidden', 'hidden',
@@ -1830,7 +1857,7 @@ describe('Clean UI & board theme', () => {
     alphas.length = 0;
     renderer.render({ boardKey: 'l-morph', width: 3, height: 3, cells: lFull, values, nowMs: 4090 });
     expect(alphas.some((a) => a > 0 && a < 1)).toBe(true);
-    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_FLAGGED_BG)).toBe(true);
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
 
     // 5. mine_hit -> locked_flag fades rounded silhouette + padlock badge without any CLEAN_HIDDEN_BG cover.
@@ -1951,147 +1978,214 @@ describe('Clean UI & board theme', () => {
     expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
   });
 
-  it('computes telescoping composite layer weights and composites animating flags atomically via offscreen canvas', () => {
-    expect(computeFlagCompositeLayers([0, 1])).toEqual([]);
-    const single = computeFlagCompositeLayers([0.4]);
-    expect(single).toHaveLength(1);
-    expect(single[0]!.weight).toBeCloseTo(Math.round(0.4 * 64) / 64, 5);
+  it('renders single-pass parametric flag geometry without offscreen crossfade or ghost seams', () => {
+    const s = 40;
+    const frameW = 2.6;
+    const rFlagConvex = 4.9;
 
-    const pair = computeFlagCompositeLayers([0.75, 0.25]);
-    expect(pair).toHaveLength(2);
-    // Low cell receives layer 2 only (0.25); high cell receives layer 1 over layer 2 (w1 + (1-w1)*w2 === 0.75).
-    expect(pair[1]!.weight).toBeCloseTo(0.25, 5);
-    const effHigh = pair[0]!.weight + (1 - pair[0]!.weight) * pair[1]!.weight;
-    expect(effHigh).toBeCloseTo(0.75, 5);
-
-    const capped = computeFlagCompositeLayers([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], 4);
-    expect(capped.length).toBeLessThanOrEqual(4);
-
-    // Boundary alphas inside (0.005, 0.995) must NEVER quantize away and blink out.
-    const nearOne = computeFlagCompositeLayers([0.993]);
-    expect(nearOne).toEqual([{ threshold: 63 / 64, weight: 63 / 64 }]);
-    const nearZero = computeFlagCompositeLayers([0.006]);
-    expect(nearZero).toEqual([{ threshold: 1 / 64, weight: 1 / 64 }]);
-
-    // Offscreen compositing verification with drawImage spy.
-    const makeCtx = () => {
-      const pathFills: Array<{ style: unknown; rule?: string }> = [];
-      const clipRects: Array<{ x: number; y: number; w: number; h: number }> = [];
-      const alphas: number[] = [];
-      const drawImages: Array<{ alpha: number; x: number; y: number; w: number; h: number }> = [];
-      let fillStyle: unknown = '#000';
-      let strokeStyle: unknown = '#000';
-      let globalAlpha = 1;
-      let pendingRects: Array<{ x: number; y: number; w: number; h: number }> = [];
-      const ctx = {
-        get fillStyle() { return fillStyle; },
-        set fillStyle(v: unknown) { fillStyle = v; },
-        get strokeStyle() { return strokeStyle; },
-        set strokeStyle(v: unknown) { strokeStyle = v; },
-        get globalAlpha() { return globalAlpha; },
-        set globalAlpha(v: number) { globalAlpha = v; alphas.push(v); },
-        lineWidth: 1,
-        lineJoin: 'miter',
-        lineCap: 'butt',
-        font: '',
-        textAlign: 'center',
-        textBaseline: 'middle',
-        setTransform: vi.fn(),
-        clearRect: vi.fn(),
-        fillRect: vi.fn(),
-        strokeRect: vi.fn(),
-        fillText: vi.fn(),
-        save: vi.fn(),
-        restore: vi.fn(() => { globalAlpha = 1; }),
-        translate: vi.fn(),
-        scale: vi.fn(),
-        beginPath: vi.fn(() => { pendingRects = []; }),
-        moveTo: vi.fn(),
-        lineTo: vi.fn(),
-        arcTo: vi.fn(),
-        arc: vi.fn(),
-        rect: vi.fn((x: number, y: number, w: number, h: number) => { pendingRects.push({ x, y, w, h }); }),
-        clip: vi.fn((rule?: string) => { if (!rule) clipRects.push(...pendingRects); }),
-        stroke: vi.fn(),
-        fill: vi.fn((rule?: string) => { pathFills.push({ style: fillStyle, rule }); }),
-        closePath: vi.fn(),
-        drawImage: vi.fn((_src: unknown, x: number, y: number, w: number, h: number) => {
-          drawImages.push({ alpha: globalAlpha, x, y, w, h });
-        }),
-      };
-      return { ctx, pathFills, clipRects, alphas, drawImages };
-    };
-
-    const main = makeCtx();
-    const offscreen = makeCtx();
-    const offscreenCanvas = {
-      width: 0,
-      height: 0,
-      getContext: vi.fn(() => offscreen.ctx),
-    };
-    const prevDocument = (globalThis as { document?: unknown }).document;
-    vi.stubGlobal('document', {
-      body: { fontFamily: 'sans-serif' },
-      createElement: vi.fn(() => offscreenCanvas),
+    // 1. Entrance scale: 0.5 -> 1.0, rounded corners already present on frame 0.
+    const entering = computeParametricFlagCellGeometry({
+      x: 1,
+      y: 1,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: 0,
+      pL: 0,
+      pR: 0,
+      pT: 0,
+      pB: 0,
+      pTL: 0,
+      pTR: 0,
+      pBL: 0,
+      pBR: 0,
+      padSameR: false,
+      padSameB: false,
     });
+    expect(entering.scale).toBeCloseTo(0.5, 5);
+    expect(entering.rBase).toBeCloseTo(rFlagConvex * 0.5, 5);
+    expect(entering.xR - entering.xL).toBeCloseTo((s - 2 * frameW) * 0.5, 5);
+    expect(entering.tl).toEqual({ kind: 'round', r: rFlagConvex * 0.5 });
 
-    try {
-      const canvas = {
-        width: 0,
-        height: 0,
-        style: {} as Record<string, string>,
-        classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() },
-        getContext: vi.fn(() => main.ctx),
-        parentElement: null,
-      } as unknown as HTMLCanvasElement;
+    // 2. Orthogonal merge: neighbor's outer straight edges extend from tangent offset as pR grows 0 -> MERGE_CLOSE_PRESENCE,
+    // and arriving cell aligns its perpendicular free edges smoothly toward frameW (no stair-step notch).
+    const mHalf = Math.min(1, 0.5 / MERGE_CLOSE_PRESENCE);
+    const mergeHalf = computeParametricFlagCellGeometry({
+      x: 1,
+      y: 1,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: 1,
+      pL: 0,
+      pR: 0.5,
+      pT: 0,
+      pB: 0,
+      pTL: 0,
+      pTR: 0,
+      pBL: 0,
+      pBR: 0,
+      padSameR: false,
+      padSameB: false,
+    });
+    expect(mergeHalf.xR).toBeCloseTo(2 * s - frameW * (1 - mHalf), 5);
+    expect(mergeHalf.tr).toEqual({ kind: 'round', r: rFlagConvex * (1 - mHalf) });
+    expect(mergeHalf.padR).toBe(0); // zero overlap while animating
 
-      const renderer = new BoardRenderer(canvas, {
-        interactive: false,
-        callbacks: {
-          isAnimationsEnabled: () => true,
-          getUiTheme: () => 'clean',
-        },
-      });
-      const values = new Int8Array(9).fill(0);
-      const base: PublicCellState[] = [
-        'revealed', 'hidden', 'hidden',
-        'hidden', 'hidden', 'hidden',
-        'hidden', 'hidden', 'hidden',
-      ];
-      const flagged: PublicCellState[] = [
-        'revealed', 'flagged', 'hidden',
-        'hidden', 'hidden', 'hidden',
-        'hidden', 'hidden', 'hidden',
-      ];
+    const arrivingMerge = computeParametricFlagCellGeometry({
+      x: 2,
+      y: 1,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: 0.5,
+      pL: 1,
+      pR: 0,
+      pT: 0,
+      pB: 0,
+      pTL: 0,
+      pTR: 0,
+      pBL: 0,
+      pBR: 0,
+      padSameR: false,
+      padSameB: false,
+    });
+    const expectedInsetY =
+      arrivingMerge.freeInset + (frameW - arrivingMerge.freeInset) * mHalf;
+    expect(arrivingMerge.yT).toBeCloseTo(s + expectedInsetY, 5);
+    expect(arrivingMerge.yB).toBeCloseTo(2 * s - expectedInsetY, 5);
+    expect(arrivingMerge.yT).toBeLessThan(s + arrivingMerge.freeInset);
 
-      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: base, values, nowMs: 1000 });
-      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: flagged, values, nowMs: 1010 });
-      main.drawImages.length = 0;
-      offscreen.pathFills.length = 0;
-      offscreen.clipRects.length = 0;
-      offscreen.alphas.length = 0;
+    const mergeSettled = computeParametricFlagCellGeometry({
+      x: 1,
+      y: 1,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: 1,
+      pL: 0,
+      pR: 1,
+      pT: 0,
+      pB: 0,
+      pTL: 0,
+      pTR: 0,
+      pBL: 0,
+      pBR: 0,
+      padSameR: true,
+      padSameB: false,
+    });
+    expect(mergeSettled.xR).toBeCloseTo(2 * s, 5);
+    expect(mergeSettled.tr).toEqual({ kind: 'round', r: 0 });
+    expect(mergeSettled.padR).toBe(0.4);
 
-      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: flagged, values, nowMs: 1060 });
-      // Exactly one atomic drawImage composite at smooth alpha in (0, 1).
-      expect(main.drawImages).toHaveLength(1);
-      expect(main.drawImages[0]!.alpha).toBeGreaterThan(0);
-      expect(main.drawImages[0]!.alpha).toBeLessThan(1);
-      // Offscreen draws opaque rounded unrevLoops + rounded flag island.
-      expect(offscreen.alphas.every((a) => a >= 1)).toBe(true);
-      expect(offscreen.pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')).toBe(true);
-      expect(offscreen.pathFills.some((f) => f.style === CLEAN_FLAGGED_BG && f.rule === 'evenodd')).toBe(true);
-      // Adjacent revealed cell (0, 0) is excluded from the offscreen clip rect list.
-      expect(offscreen.clipRects.some((r) => r.x === 0 && r.y === 0)).toBe(false);
+    // 3. L-shape inner corner notch prevents diagonal protrusion into empty quadrant.
+    const lCorner = computeParametricFlagCellGeometry({
+      x: 1,
+      y: 1,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: 1,
+      pL: 0,
+      pR: 1,
+      pT: 0,
+      pB: 1,
+      pTL: 0,
+      pTR: 0,
+      pBL: 0,
+      pBR: 0,
+      padSameR: true,
+      padSameB: true,
+    });
+    expect(lCorner.br).toEqual({ kind: 'notch', nx: 2 * s - frameW, ny: 2 * s - frameW });
 
-      // At t = 146ms (easeOutCubic(146/180) ≈ 0.99326), flag stays composited with zero blink-out frame.
-      main.drawImages.length = 0;
-      renderer.render({ boardKey: 'offscreen-flag', width: 3, height: 3, cells: flagged, values, nowMs: 1010 + 146 });
-      expect(main.drawImages).toHaveLength(1);
-      expect(main.drawImages[0]!.alpha).toBeCloseTo(63 / 64, 5);
+    // 4. Board-wall cell stays exact s x s and snaps flush to wall by BOARD_WALL_SNAP_PRESENCE.
+    const wallAtSnap = computeParametricFlagCellGeometry({
+      x: 0,
+      y: 0,
+      width: 5,
+      height: 5,
+      s,
+      frameW,
+      rFlagConvex,
+      p: BOARD_WALL_SNAP_PRESENCE,
+      pL: 0,
+      pR: 0,
+      pT: 0,
+      pB: 0,
+      pTL: 0,
+      pTR: 0,
+      pBL: 0,
+      pBR: 0,
+      padSameR: false,
+      padSameB: false,
+    });
+    expect(wallAtSnap.xL).toBe(0);
+    expect(wallAtSnap.yT).toBe(0);
+    expect(wallAtSnap.tl).toEqual({ kind: 'round', r: 0 });
 
-      renderer.destroy();
-    } finally {
-      (globalThis as { document?: unknown }).document = prevDocument;
-    }
+    // 5. Renderer draws single-pass with zero drawImage offscreen compositing and smooth diagonal pinch transitions.
+    const { canvas, ctx, pathFills, quadCurves } = createMockCanvas();
+    const drawImageSpy = vi.fn();
+    (ctx as unknown as { drawImage?: unknown }).drawImage = drawImageSpy;
+    const renderer = new BoardRenderer(canvas, {
+      interactive: false,
+      callbacks: {
+        isAnimationsEnabled: () => true,
+        getUiTheme: () => 'clean',
+      },
+    });
+    const values = new Int8Array(25).fill(0);
+    const diagBase: PublicCellState[] = Array.from({ length: 25 }, () => 'hidden');
+    diagBase[1 * 5 + 1] = 'flagged';
+    diagBase[2 * 5 + 2] = 'flagged';
+
+    // Settled diagonal pair renders hourglass pinch (2 quadCurves).
+    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: diagBase, values, nowMs: 1000 });
+    expect(drawImageSpy).not.toHaveBeenCalled();
+    expect(quadCurves.length).toBeGreaterThanOrEqual(2);
+
+    // Filling the orthogonal corner (2, 1) animates pinch out and transitions to L-shape + smooth concave fillets.
+    const lFill = diagBase.slice();
+    lFill[1 * 5 + 2] = 'flagged';
+    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: lFill, values, nowMs: 1010 });
+
+    // Mid-animation at 40ms (p < 0.5 -> still fading, zero drawImage).
+    pathFills.length = 0;
+    quadCurves.length = 0;
+    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: lFill, values, nowMs: 1050 });
+    expect(drawImageSpy).not.toHaveBeenCalled();
+    const midFlagDraws = pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG);
+    expect(midFlagDraws.some((f) => f.alpha > 0 && f.alpha < 1)).toBe(true);
+
+    // Settled L-shape has ZERO diagonal pinch curves remaining (replaced by crisp L-shape concave fillet).
+    quadCurves.length = 0;
+    renderer.render({ boardKey: 'param-diag', width: 5, height: 5, cells: lFill, values, nowMs: 1400 });
+    expect(quadCurves).toHaveLength(0);
+
+    // Insert between two horizontally separated flags ((1, 3) & (3, 3) -> fill (2, 3)) animates smoothly with zero ghost layer.
+    const pairBase: PublicCellState[] = Array.from({ length: 25 }, () => 'hidden');
+    pairBase[3 * 5 + 1] = 'flagged';
+    pairBase[3 * 5 + 3] = 'flagged';
+    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: pairBase, values, nowMs: 2000 });
+    const triplet = pairBase.slice();
+    triplet[3 * 5 + 2] = 'flagged';
+    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: triplet, values, nowMs: 2010 });
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'param-insert', width: 5, height: 5, cells: triplet, values, nowMs: 2070 });
+    expect(drawImageSpy).not.toHaveBeenCalled();
+    expect(pathFills.filter((f) => f.style === CLEAN_FLAGGED_BG).some((f) => f.alpha > 0 && f.alpha < 1)).toBe(true);
+
+    renderer.destroy();
   });
 });
