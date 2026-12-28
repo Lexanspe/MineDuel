@@ -519,6 +519,7 @@ export class AuthBarController {
                 <span class="sidebar-queue-badge" id="sidebar-queue-badge">
                   <span class="sidebar-queue-time mono">
                     <span class="sidebar-queue-min" id="sidebar-queue-min">${queueParts.mins}</span>
+                    <span class="sidebar-queue-sep" aria-hidden="true">:</span>
                     <span class="sidebar-queue-sec" id="sidebar-queue-sec">${queueParts.secs}</span>
                   </span>
                   <span class="sidebar-queue-scan" aria-hidden="true">

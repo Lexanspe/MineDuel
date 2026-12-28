@@ -10227,6 +10227,8 @@ body.replay-inspect-open {
 
 .sidebar-play-btn.is-queued .sidebar-icon-slot {
   width: 42px;
+  justify-content: flex-start;
+  transition: width 160ms ease;
 }
 
 .sidebar-play-btn.is-queued.is-active::before {
@@ -10236,29 +10238,65 @@ body.replay-inspect-open {
 .sidebar-queue-badge {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  width: 32px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  margin-left: calc(21px - 1ch);
 }
 
 .sidebar-queue-time {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  line-height: 1.05;
+  position: relative;
+  display: block;
+  width: 2ch;
+  height: 24px;
+  line-height: 12px;
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--text);
+  transition: width 160ms ease, height 160ms ease;
+}
+
+.sidebar-queue-min,
+.sidebar-queue-sep,
+.sidebar-queue-sec {
+  position: absolute;
+  top: 0;
+  left: 0;
+  line-height: 12px;
+}
+
+.sidebar-queue-min {
+  transform: translate3d(0, 0, 0);
+}
+
+.sidebar-queue-sep {
+  width: 1ch;
+  text-align: center;
+  opacity: 0;
+  transform: translate3d(2ch, 0, 0) scale(0.5);
+  transform-origin: center;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.sidebar-queue-sec {
+  transform: translate3d(0, 12px, 0);
+  transition: transform 160ms ease;
+  will-change: transform;
 }
 
 .sidebar-queue-scan {
   position: relative;
-  width: 24px;
+  width: 22px;
   height: 2px;
   margin-top: 3px;
   background: var(--border);
   overflow: hidden;
   border-radius: 1px;
+  transform: translate3d(calc(1ch - 11px), 0, 0);
+  transition: width 160ms ease, transform 160ms ease;
 }
 
 .sidebar-queue-scan .queue-scan-bar {
@@ -10267,6 +10305,7 @@ body.replay-inspect-open {
 
 .sidebar-queue-label {
   color: var(--text);
+  transition: opacity 160ms ease, transform 160ms ease;
 }
 
 .sidebar-queue-cancel {
@@ -10287,6 +10326,39 @@ body.replay-inspect-open {
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .desktop-sidebar:hover .sidebar-play-btn.is-queued .sidebar-icon-slot,
+  .desktop-sidebar:has(:focus-visible) .sidebar-play-btn.is-queued .sidebar-icon-slot,
+  .desktop-sidebar.is-hover-expanded .sidebar-play-btn.is-queued .sidebar-icon-slot {
+    width: 60px;
+  }
+
+  .desktop-sidebar:hover .sidebar-queue-time,
+  .desktop-sidebar:has(:focus-visible) .sidebar-queue-time,
+  .desktop-sidebar.is-hover-expanded .sidebar-queue-time {
+    width: 5ch;
+    height: 12px;
+  }
+
+  .desktop-sidebar:hover .sidebar-queue-sep,
+  .desktop-sidebar:has(:focus-visible) .sidebar-queue-sep,
+  .desktop-sidebar.is-hover-expanded .sidebar-queue-sep {
+    opacity: 1;
+    transform: translate3d(2ch, 0, 0) scale(1);
+  }
+
+  .desktop-sidebar:hover .sidebar-queue-sec,
+  .desktop-sidebar:has(:focus-visible) .sidebar-queue-sec,
+  .desktop-sidebar.is-hover-expanded .sidebar-queue-sec {
+    transform: translate3d(3ch, 0, 0);
+  }
+
+  .desktop-sidebar:hover .sidebar-queue-scan,
+  .desktop-sidebar:has(:focus-visible) .sidebar-queue-scan,
+  .desktop-sidebar.is-hover-expanded .sidebar-queue-scan {
+    width: 5ch;
+    transform: translate3d(0, 0, 0);
+  }
+
   .desktop-sidebar:hover .sidebar-queue-cancel,
   .desktop-sidebar:has(:focus-visible) .sidebar-queue-cancel,
   .desktop-sidebar.is-hover-expanded .sidebar-queue-cancel {

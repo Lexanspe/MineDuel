@@ -393,7 +393,14 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     const desktopHtml = authBar.render(queuedSnap);
     expect(desktopHtml).toContain('class="sidebar-play-row is-queued"');
     expect(desktopHtml).toContain('id="sidebar-queue-min">01</span>');
+    expect(desktopHtml).toContain('<span class="sidebar-queue-sep" aria-hidden="true">:</span>');
     expect(desktopHtml).toContain('id="sidebar-queue-sec">04</span>');
+    expect(desktopHtml.indexOf('id="sidebar-queue-min"')).toBeLessThan(
+      desktopHtml.indexOf('class="sidebar-queue-sep"'),
+    );
+    expect(desktopHtml.indexOf('class="sidebar-queue-sep"')).toBeLessThan(
+      desktopHtml.indexOf('id="sidebar-queue-sec"'),
+    );
     expect(desktopHtml).toContain('class="sidebar-queue-scan"');
     expect(desktopHtml).toContain('id="btn-sidebar-queue-cancel"');
 
@@ -466,6 +473,12 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     const mobileSlice = css.slice(mobileIdx);
     expect(mobileSlice).toMatch(/\.queue-dock-shell\s*\{\s*display:\s*none\s*!important;\s*\}/);
     expect(css).toContain('.desktop-sidebar.is-hover-expanded');
+    expect(css).toContain('.sidebar-queue-sep');
+    expect(css).toContain('transform: translate3d(3ch, 0, 0);');
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-queue-scan[\s\S]*?width:\s*5ch;/);
+    expect(css).toMatch(/\.desktop-sidebar:hover \.sidebar-play-btn\.is-queued \.sidebar-icon-slot[\s\S]*?width:\s*60px;/);
+    expect(css).toMatch(/\.sidebar-queue-sec\s*\{[\s\S]*?transition:\s*transform 160ms ease;/);
+    expect(css).toMatch(/\.sidebar-queue-sep\s*\{[\s\S]*?transition:\s*opacity 160ms ease,\s*transform 160ms ease;/);
   });
 
   it('expands desktop sidebar across 2x collapsed width without blocking clicks and closes More menu on active Settings/Profile tap', () => {
@@ -657,7 +670,7 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
     expect(css).not.toContain('.desktop-sidebar:focus-within');
     const focusVisibleMatches = css.match(/\.desktop-sidebar:has\(:focus-visible\)/g) ?? [];
-    expect(focusVisibleMatches.length).toBe(3);
+    expect(focusVisibleMatches.length).toBe(8);
 
     const authBar = new AuthBarController(
       { getSnapshot: () => makeSnapshot() } as unknown as GameClient,
