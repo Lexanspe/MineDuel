@@ -10427,21 +10427,21 @@ body.replay-inspect-open {
 
 /* Desktop shell offset */
 @media (min-width: 769px) {
-  .app-shell:not(.in-match):not(.in-replay) {
+  .app-shell:not(.in-match) {
     max-width: none;
     margin: 0;
     padding: 20px 28px 48px calc(var(--sidebar-w) + 28px);
   }
 
-  .app-shell:not(.in-match):not(.in-replay) #slot-main,
-  .app-shell:not(.in-match):not(.in-replay) #slot-error {
+  .app-shell:not(.in-match) #slot-main,
+  .app-shell:not(.in-match) #slot-error {
     max-width: 960px;
     margin-left: auto;
     margin-right: auto;
     width: 100%;
   }
 
-  .app-shell:not(.in-match):not(.in-replay) #slot-topbar {
+  .app-shell:not(.in-match) #slot-topbar {
     position: static;
     height: auto;
     padding: 0;
@@ -10464,8 +10464,7 @@ body.replay-inspect-open {
     border: 1px solid var(--border-strong);
   }
 
-  .app-shell.in-match .desktop-sidebar,
-  .app-shell.in-replay .desktop-sidebar {
+  .app-shell.in-match .desktop-sidebar {
     display: none;
   }
 }
