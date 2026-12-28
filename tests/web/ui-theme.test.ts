@@ -24,6 +24,7 @@ import {
   computeCellContourEdges,
   insetIslandLoop,
   isFlagLikeCell,
+  sampleCleanTileTransition,
   traceIslandLoops,
   tracePaddedPredicateLoops,
   tracePaddedUnrevealedLoops,
@@ -1421,6 +1422,16 @@ describe('Clean UI & board theme', () => {
         expect(pathFills.some((f) => f.style === '#ca3431')).toBe(true);
         expect(fills.some((f) => f.style === '#4a1616')).toBe(true);
       } else {
+        // On frame 0 (t = 0) contentAlpha is 0; render mid-transition (nowMs: 1080) to verify the flat #f0f0ed flag icon.
+        renderer.render({
+          boardKey: `auto-flag-${theme}`,
+          width: 2,
+          height: 2,
+          cells: baseCells,
+          values,
+          autoFlagMines: [1, 3],
+          nowMs: 1080,
+        });
         expect(pathFills.some((f) => f.style === '#ca3431')).toBe(false);
         expect(pathFills.some((f) => f.style === '#f0f0ed')).toBe(true);
         expect(pathFills.some((f) => f.style === '#4a1616')).toBe(true);
@@ -1481,25 +1492,47 @@ describe('Clean UI & board theme', () => {
       (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
     );
     expect(waveHiddenFill).toBeDefined();
-    expect(waveHiddenFill!.arcTos.length).toBeGreaterThan(4);
 
-    // Permanently hidden cell (2,2) gets a convex corner cover patch while (2,1) & (1,2) are waiting.
+    // While (2,1) & (1,2) are still waiting (t = 0), vertex (2,2) stays sharp (no premature arcTo rounding)
+    // and no legacy Part C square corner patch is drawn.
     const s = canvas.width / 4;
-    const cornerPatch = fills.find(
-      (f) =>
-        f.style === CLEAN_HIDDEN_BG &&
-        Math.abs(f.x - 2 * s) < 0.01 &&
-        Math.abs(f.y - 2 * s) < 0.01 &&
-        f.w < s * 0.5 &&
-        f.h < s * 0.5,
-    );
-    expect(cornerPatch).toBeDefined();
+    const rOuter = Math.max(3.2, Math.min(7.5, s * 0.23));
+    const isCorner22 = (pt: { x1: number; y1: number }) =>
+      Math.abs(pt.x1 - 2 * s) < 0.01 && Math.abs(pt.y1 - 2 * s) < 0.01;
+    expect(waveHiddenFill!.arcTos.some(isCorner22)).toBe(false);
+    expect(
+      fills.some(
+        (f) =>
+          f.style === CLEAN_HIDDEN_BG &&
+          Math.abs(f.x - 2 * s) < 0.01 &&
+          Math.abs(f.y - 2 * s) < 0.01 &&
+          f.w < s * 0.5 &&
+          f.h < s * 0.5,
+      ),
+    ).toBe(false);
     // Waiting cells must not produce settled divider ticks ahead of the wave.
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(0);
 
-    // After reveal wave finishes at t = 2000, the final Layer 2 contour arcTos match mid-wave
-    // identically (zero transient inner holes / stray corner triangles), corner patch disappears,
-    // and settled interior divider ticks render.
+    // Mid-wave (t = 1320): (2,1) and (1,2) are actively revealing, so vertex (2,2) interpolates 0 < r < rOuter.
+    fills.length = 0;
+    pathFills.length = 0;
+    renderer.render({
+      boardKey: 'clean-wave-contour-sync',
+      width: 4,
+      height: 4,
+      cells: pocketBoard,
+      values,
+      nowMs: 1320,
+    });
+    const midHiddenFill = pathFills.find(
+      (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
+    );
+    const midCorner22 = midHiddenFill?.arcTos.find(isCorner22);
+    expect(midCorner22).toBeDefined();
+    expect(midCorner22!.r).toBeGreaterThan(0);
+    expect(midCorner22!.r).toBeLessThan(rOuter);
+
+    // After reveal wave finishes at t = 2000, vertex (2,2) reaches exact rOuter and settled divider ticks render.
     fills.length = 0;
     pathFills.length = 0;
     pathStrokes.length = 0;
@@ -1516,16 +1549,8 @@ describe('Clean UI & board theme', () => {
     const settledHiddenFill = pathFills.find(
       (f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd',
     );
-    expect(settledHiddenFill?.arcTos).toEqual(waveHiddenFill?.arcTos);
-    const settledCornerPatch = fills.find(
-      (f) =>
-        f.style === CLEAN_HIDDEN_BG &&
-        Math.abs(f.x - 2 * s) < 0.01 &&
-        Math.abs(f.y - 2 * s) < 0.01 &&
-        f.w < s * 0.5 &&
-        f.h < s * 0.5,
-    );
-    expect(settledCornerPatch).toBeUndefined();
+    const settledCorner22 = settledHiddenFill?.arcTos.find(isCorner22);
+    expect(settledCorner22?.r).toBeCloseTo(rOuter, 3);
     expect(pathStrokes.filter((st) => st.style === CLEAN_REVEALED_DIVIDER)).toHaveLength(1);
   });
 
@@ -1744,10 +1769,10 @@ describe('Clean UI & board theme', () => {
     expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
     expect(gradients.length).toBe(2);
     expect(gradients.every((g) => g.stops.length === 2)).toBe(true);
-    // Cover wave shrinks CLEAN_HIDDEN_BG over cell (2, 1) during flag_place.
+    // Flush rounded cover dissolves in place over isolated cell (2, 1) during flag_place.
     expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(true);
 
-    // 3. Animating flag_remove adjacent to settled flag keeps unified clip and leaves zero leftover bridge strip.
+    // 3. Animating flag_remove adjacent to settled flag keeps unified clip, interpolates neighbor arcTo radius, and leaves zero leftover strip.
     const twoFlags: PublicCellState[] = [
       'flagged', 'flagged', 'hidden',
       'revealed', 'hidden', 'hidden',
@@ -1766,10 +1791,11 @@ describe('Clean UI & board theme', () => {
     renderer.render({ boardKey: 'unflag-sync', width: 3, height: 3, cells: oneFlag, values, nowMs: 3090 });
     // Unified allLoops clip wraps the departing cell + settled neighbor seam morph.
     expect(clips.filter((c) => c === 'evenodd').length).toBeGreaterThanOrEqual(2);
-    // Synced hidden corner patch fades in on hidden neighbor (1, 1) touching (1, 0) and revealed (0, 1).
+    // Flush CLEAN_HIDDEN_BG cover dissolves in place via fillRect (no shrinking box moat or corner patch).
     const s = canvas.width / 3;
-    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w < s * 0.5 && f.h < s * 0.5)).toBe(true);
-    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(true);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w >= s && f.h >= s)).toBe(true);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w < s * 0.5 && f.h < s * 0.5)).toBe(false);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
 
     // After unflag completes, only settled unrevealed + single flag island remain.
     clips.length = 0;
@@ -1828,5 +1854,90 @@ describe('Clean UI & board theme', () => {
     expect(fills.some((f) => f.style === 'rgba(0, 0, 0, 0.24)')).toBe(false);
     expect(arcs.length).toBeGreaterThanOrEqual(2);
     expect(alphas.every((a) => a >= 1)).toBe(true);
+  });
+
+  it('synchronizes enclosed cell concave corner radii, flush cover dissolve, and digit fade from t = 0', () => {
+    expect(sampleCleanTileTransition(0)).toEqual({
+      progress: 0,
+      contourRadiusFactor: 0,
+      coverAlpha: 1,
+      contentAlpha: 0,
+      contentScale: 0.76,
+    });
+    expect(sampleCleanTileTransition(0.5)).toEqual({
+      progress: 0.5,
+      contourRadiusFactor: 0.5,
+      coverAlpha: 0.5,
+      contentAlpha: 0.5,
+      contentScale: 0.88,
+    });
+    expect(sampleCleanTileTransition(1)).toEqual({
+      progress: 1,
+      contourRadiusFactor: 1,
+      coverAlpha: 0,
+      contentAlpha: 1,
+      contentScale: 1,
+    });
+
+    const { canvas, fills, pathFills, texts } = createMockCanvas();
+    const renderer = new BoardRenderer(canvas, {
+      interactive: false,
+      callbacks: {
+        isAnimationsEnabled: () => true,
+        getUiTheme: () => 'clean',
+      },
+    });
+    const allHidden: PublicCellState[] = Array.from({ length: 9 }, () => 'hidden');
+    const centerOpen: PublicCellState[] = [
+      'hidden', 'hidden', 'hidden',
+      'hidden', 'revealed', 'hidden',
+      'hidden', 'hidden', 'hidden',
+    ];
+    const values = new Int8Array(9).fill(3);
+
+    renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: allHidden, values, nowMs: 1000 });
+    renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: centerOpen, values, nowMs: 1010 });
+
+    const s = canvas.width / 3;
+    const rConcave = Math.max(2.6, Math.min(6.0, s * 0.19));
+    const isInnerHoleCorner = (a: { x1: number; y1: number }) =>
+      a.x1 >= s - 0.5 && a.x1 <= 2 * s + 0.5 && a.y1 >= s - 0.5 && a.y1 <= 2 * s + 0.5;
+
+    // Early frame (nowMs = 1020, raw = 10/180): digit already renders (no 0.22 pop delay),
+    // cover is flush full-cell fillRect (zero shrinking dark moat), and all 4 concave radii satisfy 0 < r < rConcave.
+    fills.length = 0;
+    pathFills.length = 0;
+    texts.length = 0;
+    renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: centerOpen, values, nowMs: 1020 });
+    const earlyUnrev = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!;
+    const earlyInner = earlyUnrev.arcTos.filter(isInnerHoleCorner);
+    expect(earlyInner).toHaveLength(4);
+    for (const a of earlyInner) {
+      expect(a.r).toBeGreaterThan(0);
+      expect(a.r).toBeLessThan(rConcave);
+    }
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG && f.w >= s && f.h >= s)).toBe(true);
+    expect(pathFills.some((f) => f.style === CLEAN_HIDDEN_BG && f.rule === undefined)).toBe(false);
+    expect(texts.some((t) => t.text === '3')).toBe(true);
+
+    // Mid frame (nowMs = 1070): concave radii grow strictly larger than early frame and stay < rConcave.
+    fills.length = 0;
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: centerOpen, values, nowMs: 1070 });
+    const midUnrev = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!;
+    const midInner = midUnrev.arcTos.filter(isInnerHoleCorner);
+    expect(midInner).toHaveLength(4);
+    expect(midInner[0]!.r).toBeGreaterThan(earlyInner[0]!.r);
+    expect(midInner[0]!.r).toBeLessThan(rConcave);
+
+    // Settled frame (nowMs = 1300): radii hit exact rConcave and flush cover disappears.
+    fills.length = 0;
+    pathFills.length = 0;
+    renderer.render({ boardKey: 'enclosed-sync', width: 3, height: 3, cells: centerOpen, values, nowMs: 1300 });
+    const settledUnrev = pathFills.find((f) => f.style === CLEAN_HIDDEN_BG && f.rule === 'evenodd')!;
+    const settledInner = settledUnrev.arcTos.filter(isInnerHoleCorner);
+    expect(settledInner).toHaveLength(4);
+    expect(settledInner[0]!.r).toBeCloseTo(rConcave, 3);
+    expect(fills.some((f) => f.style === CLEAN_HIDDEN_BG)).toBe(false);
   });
 });

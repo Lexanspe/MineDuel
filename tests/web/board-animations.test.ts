@@ -283,29 +283,28 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
     ctrl.setStyle('clean');
     expect(ctrl.getStyle()).toBe('clean');
 
-    // Single reveal lasts 170ms (still active at 130ms, expired at 170ms).
+    // Single reveal, flag place, flag remove, and locked-flag transitions share 180ms duration.
     ctrl.syncBoard('c1', ['hidden', 'hidden', 'hidden', 'hidden'], 1000, 4);
     ctrl.syncBoard('c1', ['revealed', 'hidden', 'hidden', 'hidden'], 1010, 4);
-    expect(ctrl.getCellAnim(0, 1140)?.type).toBe('reveal');
-    expect(ctrl.getCellAnim(0, 1140)?.waiting).toBeUndefined();
-    expect(ctrl.getCellAnim(0, 1180)).toBeNull();
+    expect(ctrl.getCellAnim(0, 1180)?.type).toBe('reveal');
+    expect(ctrl.getCellAnim(0, 1180)?.waiting).toBeUndefined();
+    expect(ctrl.getCellAnim(0, 1191)).toBeNull();
 
-    // Flag place lasts 200ms; flag remove lasts 190ms.
     ctrl.syncBoard('c1', ['revealed', 'flagged', 'hidden', 'hidden'], 1200, 4);
-    expect(ctrl.getCellAnim(1, 1390)?.type).toBe('flag_place');
-    expect(ctrl.getCellAnim(1, 1401)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1370)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(1, 1381)).toBeNull();
 
     ctrl.syncBoard('c1', ['revealed', 'hidden', 'hidden', 'hidden'], 1400, 4);
-    expect(ctrl.getCellAnim(1, 1580)?.type).toBe('flag_remove');
-    expect(ctrl.getCellAnim(1, 1591)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1570)?.type).toBe('flag_remove');
+    expect(ctrl.getCellAnim(1, 1581)).toBeNull();
 
-    // Converting mine_hit (or hidden) -> locked_flag triggers flag_place smoothly.
+    // Converting mine_hit (or hidden) -> locked_flag triggers flag_place smoothly (180ms).
     ctrl.syncBoard('c_lock', ['mine_hit', 'hidden', 'hidden', 'hidden'], 1600, 4);
     ctrl.syncBoard('c_lock', ['locked_flag', 'locked_flag', 'hidden', 'hidden'], 1610, 4);
-    expect(ctrl.getCellAnim(0, 1800)?.type).toBe('flag_place');
-    expect(ctrl.getCellAnim(0, 1811)).toBeNull();
-    expect(ctrl.getCellAnim(1, 1800)?.type).toBe('flag_place');
-    expect(ctrl.getCellAnim(1, 1811)).toBeNull();
+    expect(ctrl.getCellAnim(0, 1780)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(0, 1791)).toBeNull();
+    expect(ctrl.getCellAnim(1, 1780)?.type).toBe('flag_place');
+    expect(ctrl.getCellAnim(1, 1791)).toBeNull();
 
     // Multi-cell flood-fill wave (>= 4 cells) radiates softly outward with easeInOutQuad, capped <= 400ms.
     const rowHidden = new Array<PublicCellState>(10).fill('hidden');
@@ -347,12 +346,12 @@ describe('BoardAnimationController cosmetic micro-animations', () => {
       ctrl.setNextRevealOrigin({ x: 0, y: 0 });
       ctrl.syncBoard(`ff_${style}`, afterOpening, 1010, 10);
 
-      // Single mid-game reveal stays snappy (100ms Classic / 170ms Clean).
+      // Single mid-game reveal stays snappy (100ms Classic / 180ms Clean).
       const afterSingle = afterOpening.slice();
       afterSingle[2] = 'revealed';
       ctrl.setNextRevealOrigin({ x: 2, y: 0 });
       ctrl.syncBoard(`ff_${style}`, afterSingle, 2000, 10);
-      const singleEndMs = style === 'classic' ? 100 : 170;
+      const singleEndMs = style === 'classic' ? 100 : 180;
       expect(ctrl.getCellAnim(2, 2000 + singleEndMs - 10)?.type).toBe('reveal');
       expect(ctrl.getCellAnim(2, 2000 + singleEndMs + 5)).toBeNull();
 

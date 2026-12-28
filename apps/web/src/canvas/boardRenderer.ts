@@ -291,6 +291,29 @@ export function isFlagLikeCell(state: PublicCellState): boolean {
   return state === 'flagged' || state === 'locked_flag';
 }
 
+export interface CleanTileTransitionSample {
+  readonly progress: number;
+  /** Corner radius multiplier [0..1] for adjacent unrevealed contour vertices. */
+  readonly contourRadiusFactor: number;
+  /** Flush unrevealed cover opacity [1..0] (no inward shrink, zero dark moat). */
+  readonly coverAlpha: number;
+  /** Content (revealed digit or flag icon) opacity [0..1], synchronized from t = 0. */
+  readonly contentAlpha: number;
+  /** Content (revealed digit or flag icon) scale [0.76..1.0], synchronized from t = 0. */
+  readonly contentScale: number;
+}
+
+export function sampleCleanTileTransition(t: number): CleanTileTransitionSample {
+  const progress = Math.max(0, Math.min(1, t));
+  return {
+    progress,
+    contourRadiusFactor: progress,
+    coverAlpha: 1 - progress,
+    contentAlpha: progress,
+    contentScale: 0.76 + 0.24 * progress,
+  };
+}
+
 export function isRevealedNumberCell(
   data: Pick<BoardRenderData, 'width' | 'height' | 'cells' | 'values'> | null,
   pt: Point | null,
@@ -2112,11 +2135,14 @@ export class BoardRenderer {
     pixelLoops: readonly GridPoint[][],
     convexRadius: number,
     concaveRadius: number,
+    cornerScales?: readonly (readonly number[])[] | null,
   ): void {
     ctx.beginPath();
-    for (const pts of pixelLoops) {
+    for (let li = 0; li < pixelLoops.length; li++) {
+      const pts = pixelLoops[li]!;
       const len = pts.length;
       if (len < 4) continue;
+      const loopScales = cornerScales?.[li];
       const first = pts[0]!;
       const last = pts[len - 1]!;
       ctx.moveTo((last.x + first.x) / 2, (last.y + first.y) / 2);
@@ -2131,9 +2157,14 @@ export class BoardRenderer {
         const dPrev = Math.hypot(dx1, dy1);
         const dNext = Math.hypot(dx2, dy2);
         const cross = dx1 * dy2 - dy1 * dx2;
-        const targetR = cross < 0 ? concaveRadius : convexRadius;
+        const scale = loopScales?.[i] ?? 1;
+        const targetR = (cross < 0 ? concaveRadius : convexRadius) * scale;
         const r = Math.max(0, Math.min(targetR, dPrev / 2, dNext / 2));
-        ctx.arcTo(curr.x, curr.y, next.x, next.y, r);
+        if (r <= 0.01) {
+          ctx.lineTo(curr.x, curr.y);
+        } else {
+          ctx.arcTo(curr.x, curr.y, next.x, next.y, r);
+        }
       }
       ctx.closePath();
     }
@@ -2188,11 +2219,9 @@ export class BoardRenderer {
     ctx.fillStyle = palette.cleanRevealedBg;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Sample per-cell reveal progress once when animations are active so Layer 1 (opaque revealed
-    // geometry + divider ticks), Layer 2a (unrevealed cover wave overlay), and Layer 2b (digits)
-    // all stay in exact lockstep without altering the final rounded boundary contour.
+    // Sample per-cell reveal progress once when animations are active so contour radii, flush cover
+    // dissolve, divider ticks, and digits all stay in exact lockstep from t = 0.
     let revealProg: Float32Array | null = null;
-    let revealRaw: Float32Array | null = null;
     let anyRevealActive = false;
     if (this.anim.hasCellAnims()) {
       for (let i = 0; i < data.cells.length; i++) {
@@ -2201,10 +2230,8 @@ export class BoardRenderer {
         if (ca && ca.type === 'reveal') {
           if (!revealProg) {
             revealProg = new Float32Array(data.cells.length).fill(1);
-            revealRaw = new Float32Array(data.cells.length).fill(1);
           }
           revealProg[i] = ca.waiting ? 0 : ca.progress;
-          revealRaw![i] = ca.waiting ? 0 : ca.raw;
           anyRevealActive = true;
         }
       }
@@ -2359,17 +2386,49 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2: Unrevealed (`hidden`) contour (flagged and actively unflagging cells are outside so
-    // borders stay straight and never snap over animating flags).
+    // Layer 2: Unrevealed (`hidden`) contour with per-vertex corner radii driven directly by
+    // adjacent opening/closing cell progress so corners and borders morph smoothly from frame 0.
     const unrevLoops = tracePaddedUnrevealedLoops(unrevMaskCells, data.width, data.height, 'split');
     if (unrevLoops.length > 0) {
+      let unrevCornerScales: number[][] | null = null;
+      if (anyRevealActive || anyFlagCoverActive) {
+        const getCellOpenProgress = (cx: number, cy: number): number => {
+          if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return 1;
+          const ci = cy * data.width + cx;
+          if (unrevMaskCells[ci] === 'hidden') return 0;
+          if (revealProg && data.cells[ci] === 'revealed') return revealProg[ci]!;
+          if (flagCoverProg && flagCoverProg[ci]! >= 0) return flagCoverProg[ci]!;
+          return 1;
+        };
+        unrevCornerScales = unrevLoops.map((loop) => {
+          const len = loop.length;
+          const scales = new Array<number>(len);
+          for (let i = 0; i < len; i++) {
+            const prev = loop[(i - 1 + len) % len]!;
+            const curr = loop[i]!;
+            const next = loop[(i + 1) % len]!;
+            const ux = Math.sign(curr.x - prev.x);
+            const uy = Math.sign(curr.y - prev.y);
+            const vx = Math.sign(next.x - curr.x);
+            const vy = Math.sign(next.y - curr.y);
+            const c1x = Math.floor(curr.x - 0.5 * ux + 0.5 * uy);
+            const c1y = Math.floor(curr.y - 0.5 * uy - 0.5 * ux);
+            const c2x = Math.floor(curr.x + 0.5 * vx + 0.5 * vy);
+            const c2y = Math.floor(curr.y + 0.5 * vy - 0.5 * vx);
+            scales[i] = sampleCleanTileTransition(
+              Math.min(getCellOpenProgress(c1x, c1y), getCellOpenProgress(c2x, c2y)),
+            ).contourRadiusFactor;
+          }
+          return scales;
+        });
+      }
       const unrevPixelLoops = unrevLoops.map((loop) => loop.map((p) => ({ x: p.x * s, y: p.y * s })));
-      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter, unrevCornerScales);
       ctx.fillStyle = palette.cleanHiddenBg;
       ctx.fill('evenodd');
 
       ctx.save();
-      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter);
+      this.traceRoundedPolygonPath(ctx, unrevPixelLoops, rOuter, rConcaveOuter, unrevCornerScales);
       ctx.clip('evenodd');
 
       // Hidden cell highlights (chord preview / hover) and post-round mines.
@@ -2442,66 +2501,36 @@ export class BoardRenderer {
         ctx.fill();
       }
 
-      // Part B: Shrinking & fading unrevealed cover tiles for actively animating reveal cells.
+      // Part B: Flush in-place unrevealed cover dissolve for actively animating reveal cells
+      // (zero inward shrink / zero premature dark moat).
       for (let y = visMinY; y <= visMaxY; y++) {
         for (let x = visMinX; x <= visMaxX; x++) {
           const idx = y * data.width + x;
           if (data.cells[idx] !== 'revealed') continue;
           const p = revealProg[idx]!;
           if (p <= 0 || p >= 1) continue;
-          this.drawCleanCoverTile(ctx, x * s, y * s, s, rOuter, palette.cleanHiddenBg, p, false);
+          const padL = isHiddenOrWaiting(x - 1, y) ? 0.5 : 0;
+          const padR = isHiddenOrWaiting(x + 1, y) ? 0.5 : 0;
+          const padT = isHiddenOrWaiting(x, y - 1) ? 0.5 : 0;
+          const padB = isHiddenOrWaiting(x, y + 1) ? 0.5 : 0;
+          this.drawCleanFlushCover(
+            ctx,
+            x * s,
+            y * s,
+            s,
+            rOuter,
+            palette.cleanHiddenBg,
+            sampleCleanTileTransition(p).coverAlpha,
+            padL,
+            padR,
+            padT,
+            padB,
+          );
         }
       }
     }
 
-    // Part C: Synced convex corner cover patches on permanently hidden cells touching a reveal
-    // or flag cover wave so unrevealed outer corners smoothly round out / square back in.
-    if (anyRevealActive || anyFlagCoverActive) {
-      const rPatch = Math.min(s * 0.45, rOuter + 0.5);
-      const neighborCoverProg = (nx: number, ny: number): number => {
-        if (nx < 0 || ny < 0 || nx >= data.width || ny >= data.height) return -1;
-        const ni = ny * data.width + nx;
-        if (unrevMaskCells[ni] === 'hidden') return -1;
-        if (revealProg && data.cells[ni] === 'revealed') return revealProg[ni]!;
-        if (flagCoverProg && flagCoverProg[ni]! >= 0) return flagCoverProg[ni]!;
-        return 1;
-      };
-      const drawCornerPatch = (rx: number, ry: number, p1: number, p2: number): void => {
-        if (p1 < 0 || p2 < 0) return;
-        const cornerP = Math.min(p1, p2);
-        if (cornerP >= 0.999) return;
-        const alpha = Math.max(0, 1 - cornerP);
-        if (alpha <= 0.01) return;
-        if (alpha < 0.999) {
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = palette.cleanHiddenBg;
-          ctx.fillRect(rx, ry, rPatch, rPatch);
-          ctx.restore();
-        } else {
-          ctx.fillStyle = palette.cleanHiddenBg;
-          ctx.fillRect(rx, ry, rPatch, rPatch);
-        }
-      };
-      for (let y = visMinY; y <= visMaxY; y++) {
-        for (let x = visMinX; x <= visMaxX; x++) {
-          const idx = y * data.width + x;
-          if ((unrevMaskCells[idx] ?? 'hidden') !== 'hidden') continue;
-          const px = x * s;
-          const py = y * s;
-          const pTop = neighborCoverProg(x, y - 1);
-          const pBottom = neighborCoverProg(x, y + 1);
-          const pLeft = neighborCoverProg(x - 1, y);
-          const pRight = neighborCoverProg(x + 1, y);
-          drawCornerPatch(px, py, pTop, pLeft);
-          drawCornerPatch(px + s - rPatch, py, pTop, pRight);
-          drawCornerPatch(px, py + s - rPatch, pBottom, pLeft);
-          drawCornerPatch(px + s - rPatch, py + s - rPatch, pBottom, pRight);
-        }
-      }
-    }
-
-    // Layer 2b: Crisp centered digits on revealed cells (drawn above the cover wave).
+    // Layer 2b: Crisp centered digits on revealed cells synchronized from t = 0 with the transition.
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
@@ -2512,14 +2541,12 @@ export class BoardRenderer {
         const py = y * s;
         ctx.fillStyle = palette.digitColors[v] ?? palette.contrastText;
         if (revealProg && revealProg[idx]! < 1) {
-          const raw = revealRaw![idx]!;
-          if (raw <= 0.22) continue;
-          const numT = Math.min(1, (raw - 0.22) / 0.78);
-          const scale = 0.72 + 0.28 * numT + 0.03 * Math.sin(numT * Math.PI);
+          const tr = sampleCleanTileTransition(revealProg[idx]!);
+          if (tr.contentAlpha <= 0.01) continue;
           ctx.save();
-          ctx.globalAlpha = Math.min(1, numT * 1.15);
+          ctx.globalAlpha = tr.contentAlpha;
           ctx.translate(px + s / 2, py + s / 2 + 0.5);
-          ctx.scale(scale, scale);
+          ctx.scale(tr.contentScale, tr.contentScale);
           ctx.fillText(String(v), 0, 0);
           ctx.restore();
         } else {
@@ -2714,7 +2741,13 @@ export class BoardRenderer {
               const py = y * s;
 
               if (p < 1) {
-                if (p > 0.01) {
+                const hasCover = Boolean(flagCoverProg && flagCoverProg[idx]! >= 0);
+                if (hasCover) {
+                  // Covered flagged cells fill opaque inside allLoops so Layer 2d's flush cover
+                  // produces a pure linear crossfade with zero mid-animation dark dip.
+                  ctx.fillStyle = color;
+                  ctx.fillRect(px, py, s, s);
+                } else if (p > 0.01) {
                   ctx.save();
                   ctx.globalAlpha = p;
                   ctx.fillStyle = color;
@@ -2799,8 +2832,8 @@ export class BoardRenderer {
       }
     }
 
-    // Layer 2d: Flag unrevealed cover wave drawn after Layer 2c so the emerging/departing flag tile
-    // and its dark outer border mask smoothly in exact lockstep with normal revealed cells.
+    // Layer 2d: Flush in-place unrevealed cover dissolve for flagged/unflagging cells so
+    // the tile, dark outer gutter, and adjacent rounded contour all open/close from the same t.
     if (flagCoverProg && anyFlagCoverActive) {
       const isHiddenCell = (cx: number, cy: number): boolean => {
         if (cx < 0 || cy < 0 || cx >= data.width || cy >= data.height) return false;
@@ -2815,23 +2848,24 @@ export class BoardRenderer {
           const padR = isHiddenCell(x + 1, y) ? 0.5 : 0;
           const padT = isHiddenCell(x, y - 1) ? 0.5 : 0;
           const padB = isHiddenCell(x, y + 1) ? 0.5 : 0;
-          const hasHiddenNbr = padL > 0 || padR > 0 || padT > 0 || padB > 0;
-          if (u <= 0.001) {
-            ctx.fillStyle = palette.cleanHiddenBg;
-            if (!hasHiddenNbr) {
-              this.drawRoundedRectPath(ctx, x * s, y * s, s, s, rOuter);
-              ctx.fill();
-            } else {
-              ctx.fillRect(x * s - padL, y * s - padT, s + padL + padR, s + padT + padB);
-            }
-          } else {
-            this.drawCleanCoverTile(ctx, x * s, y * s, s, rOuter, palette.cleanHiddenBg, u, !hasHiddenNbr);
-          }
+          this.drawCleanFlushCover(
+            ctx,
+            x * s,
+            y * s,
+            s,
+            rOuter,
+            palette.cleanHiddenBg,
+            sampleCleanTileTransition(u).coverAlpha,
+            padL,
+            padR,
+            padT,
+            padB,
+          );
         }
       }
     }
 
-    // Layer 2e: Flag and locked-flag icons drawn opaque above merged tiles and cover wave.
+    // Layer 2e: Flag and locked-flag icons synchronized from t = 0 with the shared transition.
     for (let y = visMinY; y <= visMaxY; y++) {
       for (let x = visMinX; x <= visMaxX; x++) {
         const idx = y * data.width + x;
@@ -2842,14 +2876,15 @@ export class BoardRenderer {
 
         if (cellState === 'hidden') {
           if (cellAnim && cellAnim.type === 'flag_remove' && cellAnim.progress < 1) {
-            const iconScale = 1 - 0.44 * cellAnim.progress;
-            const alpha = 0.9 * (1 - cellAnim.progress);
-            ctx.save();
-            ctx.globalAlpha = alpha;
-            ctx.translate(px + s / 2, py + s / 2);
-            ctx.scale(iconScale, iconScale);
-            this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
-            ctx.restore();
+            const tr = sampleCleanTileTransition(1 - cellAnim.progress);
+            if (tr.contentAlpha > 0.01) {
+              ctx.save();
+              ctx.globalAlpha = tr.contentAlpha;
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(tr.contentScale, tr.contentScale);
+              this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
+              ctx.restore();
+            }
           }
           continue;
         }
@@ -2858,14 +2893,15 @@ export class BoardRenderer {
 
         if (cellState === 'locked_flag') {
           if (cellAnim && cellAnim.type === 'flag_place' && !cellAnim.waiting) {
-            const p = cellAnim.progress;
-            const flagScale = 0.58 + 0.42 * p + 0.1 * Math.sin(p * Math.PI);
-            ctx.save();
-            ctx.globalAlpha = Math.min(1, 0.15 + p * 0.85);
-            ctx.translate(px + s / 2, py + s / 2);
-            ctx.scale(flagScale, flagScale);
-            this.drawLockedFlagClean(ctx, -s / 2, -s / 2, s, palette);
-            ctx.restore();
+            const tr = sampleCleanTileTransition(cellAnim.progress);
+            if (tr.contentAlpha > 0.01) {
+              ctx.save();
+              ctx.globalAlpha = tr.contentAlpha;
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(tr.contentScale, tr.contentScale);
+              this.drawLockedFlagClean(ctx, -s / 2, -s / 2, s, palette);
+              ctx.restore();
+            }
           } else {
             this.drawLockedFlagClean(ctx, px, py, s, palette);
           }
@@ -2874,14 +2910,15 @@ export class BoardRenderer {
 
         if (cellAnim && cellAnim.type === 'flag_place') {
           if (!cellAnim.waiting) {
-            const p = cellAnim.progress;
-            const flagScale = 0.58 + 0.42 * p + 0.1 * Math.sin(p * Math.PI);
-            ctx.save();
-            ctx.globalAlpha = Math.min(1, 0.15 + p * 0.85);
-            ctx.translate(px + s / 2, py + s / 2);
-            ctx.scale(flagScale, flagScale);
-            this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
-            ctx.restore();
+            const tr = sampleCleanTileTransition(cellAnim.progress);
+            if (tr.contentAlpha > 0.01) {
+              ctx.save();
+              ctx.globalAlpha = tr.contentAlpha;
+              ctx.translate(px + s / 2, py + s / 2);
+              ctx.scale(tr.contentScale, tr.contentScale);
+              this.drawCleanFlag(ctx, -s / 2, -s / 2, s, palette.cleanFlagIcon);
+              ctx.restore();
+            }
           }
         } else {
           this.drawCleanFlag(ctx, px, py, s, palette.cleanFlagIcon);
@@ -2980,31 +3017,36 @@ export class BoardRenderer {
     ctx.stroke();
   }
 
-  private drawCleanCoverTile(
+  private drawCleanFlushCover(
     ctx: CanvasRenderingContext2D,
     px: number,
     py: number,
     s: number,
     rOuter: number,
     fillStyle: string,
-    progress: number,
-    isolatedHidden: boolean,
+    coverAlpha: number,
+    padL: number,
+    padR: number,
+    padT: number,
+    padB: number,
   ): void {
-    const coverAlpha = Math.max(0, 1 - progress);
     if (coverAlpha <= 0.01) return;
-    const coverScale = 1 - 0.62 * progress;
-    const coverSize = s * coverScale;
-    const cx = px + (s - coverSize) / 2;
-    const cy = py + (s - coverSize) / 2;
-    const coverR = isolatedHidden
-      ? Math.min(rOuter, coverSize * 0.28)
-      : Math.min(rOuter * 0.8, coverSize * 0.28) * Math.min(1, progress * 2.5);
-    ctx.save();
-    ctx.globalAlpha = coverAlpha;
+    const hasPad = padL > 0 || padR > 0 || padT > 0 || padB > 0;
+    const useAlpha = coverAlpha < 0.999;
+    if (useAlpha) {
+      ctx.save();
+      ctx.globalAlpha = coverAlpha;
+    }
     ctx.fillStyle = fillStyle;
-    this.drawRoundedRectPath(ctx, cx, cy, coverSize, coverSize, coverR);
-    ctx.fill();
-    ctx.restore();
+    if (!hasPad) {
+      this.drawRoundedRectPath(ctx, px, py, s, s, rOuter);
+      ctx.fill();
+    } else {
+      ctx.fillRect(px - padL, py - padT, s + padL + padR, s + padT + padB);
+    }
+    if (useAlpha) {
+      ctx.restore();
+    }
   }
 
   private drawCleanFlag(
