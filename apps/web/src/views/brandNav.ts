@@ -30,10 +30,10 @@ export type BrandNavDecision =
   | { action: 'confirm_leave_match' };
 
 export function shouldToggleProfileOff(
-  viewingProfile: boolean,
-  requestedUsername?: string,
+  _viewingProfile: boolean,
+  _requestedUsername?: string,
 ): boolean {
-  return viewingProfile && !requestedUsername;
+  return false;
 }
 
 export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
@@ -122,9 +122,6 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       clearMatch: false,
       leaveRoom: false,
     };
-  }
-  if (ctx.inQueue) {
-    return { action: 'confirm_leave_queue' };
   }
   return { action: 'noop' };
 }

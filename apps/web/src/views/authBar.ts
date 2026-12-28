@@ -2,7 +2,7 @@ import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import { formatOfflineAwareError, isLikelyNetworkError } from '../offline/networkStatus';
 import type { PrimaryTab } from './brandNav';
 import { triggerAnimClass } from './animUtils';
-import { escapeHtml } from './format';
+import { escapeHtml, modeLabel } from './format';
 
 const ICON_HOME =
   '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>';
@@ -54,6 +54,17 @@ export function handleSocialPlaceholderClick(): null {
   return null;
 }
 
+export function formatQueueParts(elapsedMs: number): {
+  readonly mins: string;
+  readonly secs: string;
+  readonly clock: string;
+} {
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return { mins, secs, clock: `${mins}:${secs}` };
+}
+
 function formatOnlineAriaLabel(count: number | null): string {
   if (count === null) return '';
   return count === 1 ? '1 player online' : `${count} players online`;
@@ -65,12 +76,19 @@ function formatAvatarInitial(username: string | undefined): string {
   return ch ? ch.toUpperCase() : 'M';
 }
 
+function formatQueueLabel(snap: ClientSnapshot): string {
+  if (!snap.queueMode) return '';
+  const tier = snap.queueRanked === false ? 'Unranked' : 'Ranked';
+  return `${tier} ${modeLabel(snap.queueMode)}`;
+}
+
 export class AuthBarController {
   private modalMode: 'login' | 'register' | null = null;
   private modalError = '';
   private modalBusy = false;
   private moreMenuOpen = false;
   private lastOnlineCount: number | null = null;
+  private queueTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -102,6 +120,57 @@ export class AuthBarController {
     private readonly shouldShowMobilePlayCta?: () => boolean,
     private readonly onMobilePlayCta?: () => void,
   ) {}
+
+  private getQueueElapsedMs(snap: ClientSnapshot): number {
+    if (!snap.queueMode || !snap.queueJoinedAtMs) return 0;
+    const nowMs =
+      typeof this.client.getServerNowMs === 'function' ? this.client.getServerNowMs() : Date.now();
+    return Math.max(0, nowMs - snap.queueJoinedAtMs);
+  }
+
+  syncQueueTicker(
+    topbarRoot: HTMLElement,
+    bottomNavRoot: HTMLElement,
+    snap: ClientSnapshot,
+  ): void {
+    const updateLabels = (cur: ClientSnapshot) => {
+      const parts = formatQueueParts(this.getQueueElapsedMs(cur));
+      const minEl = topbarRoot.querySelector('#sidebar-queue-min');
+      if (minEl) minEl.textContent = parts.mins;
+      const secEl = topbarRoot.querySelector('#sidebar-queue-sec');
+      if (secEl) secEl.textContent = parts.secs;
+      const mobileEl = bottomNavRoot.querySelector('#mobile-queue-elapsed');
+      if (mobileEl) mobileEl.textContent = parts.clock;
+    };
+
+    if (snap.queueMode !== null && !this.isOffline?.()) {
+      updateLabels(snap);
+      if (!this.queueTimer) {
+        this.queueTimer = setInterval(() => {
+          const cur =
+            typeof this.client.getSnapshot === 'function' ? this.client.getSnapshot() : snap;
+          if (!cur.queueMode || this.isOffline?.()) {
+            this.stopQueueTicker();
+            return;
+          }
+          updateLabels(cur);
+        }, 250);
+      }
+    } else {
+      this.stopQueueTicker();
+    }
+  }
+
+  private stopQueueTicker(): void {
+    if (this.queueTimer) {
+      clearInterval(this.queueTimer);
+      this.queueTimer = null;
+    }
+  }
+
+  destroy(): void {
+    this.stopQueueTicker();
+  }
 
   openModal(mode: 'login' | 'register'): void {
     const wasOpen = this.modalMode !== null;
@@ -145,6 +214,8 @@ export class AuthBarController {
       snap.user?.username ?? '',
       snap.user?.isGuest ? '1' : '0',
       this.modalMode !== null || this.isOfflineLeaving?.() ? '' : snap.connectionStatus,
+      snap.queueMode ?? '',
+      snap.queueRanked === false ? '0' : '1',
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
       this.isViewingDaily?.() ? '1' : '0',
@@ -162,8 +233,11 @@ export class AuthBarController {
   }
 
   getBottomNavKey(): string {
+    const snap = typeof this.client.getSnapshot === 'function' ? this.client.getSnapshot() : null;
     return [
       this.getActiveTab?.() ?? '',
+      snap?.queueMode ?? '',
+      snap?.queueRanked === false ? '0' : '1',
       this.isViewingDaily?.() ? '1' : '0',
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
@@ -227,12 +301,32 @@ export class AuthBarController {
     const profileActive = Boolean(this.isViewingOwnProfile?.());
     const debugLabActive = Boolean(this.isViewingDebugLab?.());
     const moreActive = this.moreMenuOpen || settingsActive || profileActive || debugLabActive;
+    const isQueued = Boolean(snap && snap.queueMode !== null && !offline);
 
-    const ctaHtml = showPlayCta
-      ? `<div class="mobile-play-cta-dock">
+    let ctaHtml = '';
+    if (showPlayCta) {
+      if (isQueued && snap) {
+        const parts = formatQueueParts(this.getQueueElapsedMs(snap));
+        const qLabel = formatQueueLabel(snap);
+        ctaHtml = `<div class="mobile-play-cta-dock is-queued">
+          <div class="mobile-queue-bar" role="status" aria-live="polite">
+            <button type="button" class="mobile-queue-main" id="btn-mobile-play-cta" aria-label="Searching ${escapeHtml(qLabel)} — open Play tab">
+              <span class="queue-dock-dot" aria-hidden="true"></span>
+              <span class="mobile-queue-mode" id="mobile-queue-mode">${escapeHtml(qLabel)}</span>
+              <span class="mobile-queue-elapsed mono" id="mobile-queue-elapsed">${parts.clock}</span>
+            </button>
+            <button type="button" class="mobile-queue-cancel" id="btn-mobile-queue-cancel" aria-label="Cancel matchmaking queue">Cancel</button>
+            <div class="queue-scan-track" aria-hidden="true">
+              <div class="queue-scan-bar"></div>
+            </div>
+          </div>
+        </div>`;
+      } else {
+        ctaHtml = `<div class="mobile-play-cta-dock">
           <button type="button" class="btn btn-primary mobile-play-cta-btn" id="btn-mobile-play-cta">Play</button>
-        </div>`
-      : '';
+        </div>`;
+      }
+    }
 
     const moreSheetHtml = this.moreMenuOpen
       ? `<div class="mobile-more-backdrop" id="mobile-more-backdrop"></div>
@@ -266,6 +360,10 @@ export class AuthBarController {
       } else {
         this.onSelectTab?.('play');
       }
+    });
+    root.querySelector('#btn-mobile-queue-cancel')?.addEventListener('click', (ev) => {
+      ev.stopPropagation?.();
+      this.client.leaveQueue();
     });
     root.querySelectorAll?.<HTMLElement>('[data-nav-tab]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -353,10 +451,33 @@ export class AuthBarController {
     const loginStreak = this.getLoginStreak?.() ?? null;
     const showMobileStreak = Boolean(snap.user && loginStreak !== null);
     const avatarInitial = formatAvatarInitial(snap.user?.username);
+    const isQueued = Boolean(snap.queueMode !== null && !offline);
+    const queueParts = isQueued ? formatQueueParts(this.getQueueElapsedMs(snap)) : null;
+
+    const sidebarPlayHtml =
+      isQueued && queueParts
+        ? `<div class="sidebar-play-row is-queued${activeTab === 'play' ? ' is-active' : ''}">
+            <button type="button" class="sidebar-icon-btn sidebar-play-btn is-queued${activeTab === 'play' ? ' is-active' : ''}" id="btn-sidebar-play" data-nav-tab="play" title="Play — searching in queue" aria-label="Play — searching in queue"${activeTab === 'play' ? ' aria-current="page"' : ''}>
+              <span class="sidebar-icon-slot">
+                <span class="sidebar-queue-badge" id="sidebar-queue-badge">
+                  <span class="sidebar-queue-time mono">
+                    <span class="sidebar-queue-min" id="sidebar-queue-min">${queueParts.mins}</span>
+                    <span class="sidebar-queue-sec" id="sidebar-queue-sec">${queueParts.secs}</span>
+                  </span>
+                  <span class="sidebar-queue-scan" aria-hidden="true">
+                    <span class="queue-scan-bar"></span>
+                  </span>
+                </span>
+              </span>
+              <span class="sidebar-label sidebar-queue-label">Play</span>
+            </button>
+            <button type="button" class="sidebar-queue-cancel" id="btn-sidebar-queue-cancel" aria-label="Cancel matchmaking queue">Cancel</button>
+          </div>`
+        : `<button type="button" class="sidebar-icon-btn${activeTab === 'play' ? ' is-active' : ''}" id="btn-sidebar-play" data-nav-tab="play" title="Play" aria-label="Play"${activeTab === 'play' ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_PLAY}</span><span class="sidebar-label">Play</span></button>`;
 
     const sidebarProfileHtml = snap.user
-      ? `<button type="button" class="sidebar-icon-btn sidebar-profile-btn${snap.user.isGuest ? ' is-guest' : ''}${profileActive ? ' is-active' : ''}" id="btn-open-profile" data-tooltip="${escapeHtml(snap.user.isGuest ? 'Guest Profile' : snap.user.username)}" title="${escapeHtml(snap.user.isGuest ? `${snap.user.username} (Guest)` : `${snap.user.username} · Profile`)}" aria-label="${escapeHtml(snap.user.isGuest ? 'Guest profile' : `Open profile for ${snap.user.username}`)}">${snap.user.isGuest ? ICON_USER : `<span class="sidebar-avatar" aria-hidden="true">${escapeHtml(avatarInitial)}</span>`}</button>`
-      : `<button type="button" class="sidebar-icon-btn" id="btn-open-login" data-tooltip="Sign In" title="${offline ? 'Offline — connect to sign in' : 'Sign In'}" aria-label="Sign In"${offline ? ' disabled' : ''}>${ICON_USER}</button>`;
+      ? `<button type="button" class="sidebar-icon-btn sidebar-profile-btn${snap.user.isGuest ? ' is-guest' : ''}${profileActive ? ' is-active' : ''}" id="btn-open-profile" title="${escapeHtml(snap.user.isGuest ? `${snap.user.username} (Guest)` : `${snap.user.username} · Profile`)}" aria-label="${escapeHtml(snap.user.isGuest ? 'Guest profile' : `Open profile for ${snap.user.username}`)}"><span class="sidebar-icon-slot">${snap.user.isGuest ? ICON_USER : `<span class="sidebar-avatar" aria-hidden="true">${escapeHtml(avatarInitial)}</span>`}</span><span class="sidebar-label">${escapeHtml(snap.user.isGuest ? 'Guest' : snap.user.username)}</span></button>`
+      : `<button type="button" class="sidebar-icon-btn" id="btn-open-login" title="${offline ? 'Offline — connect to sign in' : 'Sign In'}" aria-label="Sign In"${offline ? ' disabled' : ''}><span class="sidebar-icon-slot">${ICON_USER}</span><span class="sidebar-label">Sign In</span></button>`;
 
     const mobileProfileHtml = snap.user
       ? `<button type="button" class="mobile-avatar-btn${snap.user.isGuest ? ' is-guest' : ''}${profileActive ? ' is-active' : ''}" id="btn-mobile-profile" aria-label="${escapeHtml(snap.user.isGuest ? 'Guest profile' : `Open profile for ${snap.user.username}`)}" title="${escapeHtml(snap.user.username)}">${snap.user.isGuest ? ICON_USER : `<span aria-hidden="true">${escapeHtml(avatarInitial)}</span>`}</button>`
@@ -401,8 +522,9 @@ export class AuthBarController {
     return `
       <aside class="desktop-sidebar" aria-label="Primary navigation">
         <div class="sidebar-top">
-          <button type="button" class="brand sidebar-brand" id="btn-brand-home" aria-label="Home" title="MineDuel · Home" data-tooltip="Home">
-            <span class="brand-mark" aria-hidden="true">M</span>
+          <button type="button" class="brand sidebar-brand" id="btn-brand-home" aria-label="Home" title="MineDuel · Home">
+            <span class="sidebar-icon-slot"><span class="brand-mark" aria-hidden="true">M</span></span>
+            <span class="sidebar-label sidebar-brand-label">MineDuel</span>
           </button>
           <span
             class="online-indicator sidebar-online-indicator${snap.queueMode !== null && this._isAnimationsEnabled() ? ' is-queued-pulse' : ''}"
@@ -410,22 +532,22 @@ export class AuthBarController {
             aria-label="${escapeHtml(onlineAria)}"
             title="${escapeHtml(onlineAria)}"
             ${hasOnline ? '' : 'hidden'}
-          ><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span></span>
+          ><span class="sidebar-icon-slot sidebar-online-slot"><span class="online-indicator-dot" aria-hidden="true"></span><span class="online-indicator-count mono" id="online-players-count">${hasOnline ? String(snap.onlineCount) : ''}</span></span><span class="sidebar-label sidebar-online-label">online</span></span>
           ${showTransientConnWarning ? `<span class="topbar-conn-pill sidebar-conn-pill ${connClass}" id="topbar-conn-status" title="${connLabel}"><span class="topbar-status-dot" aria-hidden="true"></span></span>` : ''}
         </div>
 
         <nav class="sidebar-nav" aria-label="Main sections">
-          <button type="button" class="sidebar-icon-btn${activeTab === 'play' ? ' is-active' : ''}" data-nav-tab="play" data-tooltip="Play" title="Play" aria-label="Play"${activeTab === 'play' ? ' aria-current="page"' : ''}>${ICON_PLAY}</button>
-          <button type="button" class="sidebar-icon-btn${dailyActive ? ' is-active' : ''}" data-nav-action="daily" data-tooltip="Daily" title="Daily Challenge" aria-label="Daily Challenge"${dailyActive ? ' aria-current="page"' : ''}>${ICON_DAILY}</button>
-          <button type="button" class="sidebar-icon-btn${activeTab === 'leaderboard' ? ' is-active' : ''}" data-nav-tab="leaderboard" data-tooltip="Leaderboard" title="Leaderboard" aria-label="Leaderboard"${activeTab === 'leaderboard' ? ' aria-current="page"' : ''}>${ICON_LEADERBOARD}</button>
-          <button type="button" class="sidebar-icon-btn${activeTab === 'history' ? ' is-active' : ''}" data-nav-tab="history" data-tooltip="History" title="History" aria-label="History"${activeTab === 'history' ? ' aria-current="page"' : ''}>${ICON_HISTORY}</button>
-          <button type="button" class="sidebar-icon-btn sidebar-social-btn" id="btn-sidebar-social" data-nav-action="social" data-tooltip="Social" title="Social" aria-label="Social">${ICON_SOCIAL}</button>
+          ${sidebarPlayHtml}
+          <button type="button" class="sidebar-icon-btn${dailyActive ? ' is-active' : ''}" data-nav-action="daily" title="Daily Challenge" aria-label="Daily Challenge"${dailyActive ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_DAILY}</span><span class="sidebar-label">Daily</span></button>
+          <button type="button" class="sidebar-icon-btn${activeTab === 'leaderboard' ? ' is-active' : ''}" data-nav-tab="leaderboard" title="Leaderboard" aria-label="Leaderboard"${activeTab === 'leaderboard' ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_LEADERBOARD}</span><span class="sidebar-label">Leaderboard</span></button>
+          <button type="button" class="sidebar-icon-btn${activeTab === 'history' ? ' is-active' : ''}" data-nav-tab="history" title="History" aria-label="History"${activeTab === 'history' ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_HISTORY}</span><span class="sidebar-label">History</span></button>
+          <button type="button" class="sidebar-icon-btn sidebar-social-btn" id="btn-sidebar-social" data-nav-action="social" title="Social" aria-label="Social"><span class="sidebar-icon-slot">${ICON_SOCIAL}</span><span class="sidebar-label">Social</span></button>
         </nav>
 
         <div class="sidebar-utils">
-          ${debugModeOn && this.onOpenDebugLab ? `<button type="button" class="sidebar-icon-btn sidebar-debug-btn${debugLabActive ? ' is-active' : ''}" id="btn-open-debug-lab" data-tooltip="Debug Lab" title="Debug Lab" aria-label="Debug Lab" aria-pressed="${debugLabActive ? 'true' : 'false'}">${ICON_DEBUG}</button>` : ''}
-          ${this.onOpenFeedback ? `<button type="button" class="sidebar-icon-btn" id="btn-topbar-feedback" data-tooltip="Feedback" title="Feedback" aria-label="Send feedback">${ICON_FEEDBACK}</button>` : ''}
-          ${this.onOpenSettings ? `<button type="button" class="sidebar-icon-btn${settingsActive ? ' is-active' : ''}" id="btn-open-settings" data-tooltip="Settings" title="Settings" aria-label="Settings" aria-pressed="${settingsActive ? 'true' : 'false'}">${ICON_SETTINGS}</button>` : ''}
+          ${debugModeOn && this.onOpenDebugLab ? `<button type="button" class="sidebar-icon-btn sidebar-debug-btn${debugLabActive ? ' is-active' : ''}" id="btn-open-debug-lab" title="Debug Lab" aria-label="Debug Lab" aria-pressed="${debugLabActive ? 'true' : 'false'}"><span class="sidebar-icon-slot">${ICON_DEBUG}</span><span class="sidebar-label">Debug Lab</span></button>` : ''}
+          ${this.onOpenFeedback ? `<button type="button" class="sidebar-icon-btn" id="btn-topbar-feedback" title="Feedback" aria-label="Send feedback"><span class="sidebar-icon-slot">${ICON_FEEDBACK}</span><span class="sidebar-label">Feedback</span></button>` : ''}
+          ${this.onOpenSettings ? `<button type="button" class="sidebar-icon-btn${settingsActive ? ' is-active' : ''}" id="btn-open-settings" title="Settings" aria-label="Settings" aria-pressed="${settingsActive ? 'true' : 'false'}"><span class="sidebar-icon-slot">${ICON_SETTINGS}</span><span class="sidebar-label">Settings</span></button>` : ''}
           ${sidebarProfileHtml}
         </div>
       </aside>
@@ -465,6 +587,10 @@ export class AuthBarController {
     root.querySelector('#btn-mobile-home')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
       this.onHome();
+    });
+    root.querySelector('#btn-sidebar-queue-cancel')?.addEventListener('click', (ev) => {
+      ev.stopPropagation?.();
+      this.client.leaveQueue();
     });
     root.querySelector('#btn-open-debug-lab')?.addEventListener('click', () => this.onOpenDebugLab?.());
     root.querySelectorAll?.<HTMLElement>('.sidebar-nav [data-nav-tab]')?.forEach((btn) => {

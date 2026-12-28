@@ -9984,15 +9984,16 @@ body.replay-inspect-open {
    ========================================================================== */
 :root {
   --sidebar-w: 64px;
+  --sidebar-expanded-w: 212px;
   --mobile-header-h: 50px;
   --mobile-bottom-nav-h: 58px;
-  --mobile-play-cta-h: 52px;
+  --mobile-play-cta-h: 56px;
 }
 
 .desktop-sidebar {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   position: fixed;
   top: 0;
   left: 0;
@@ -10001,20 +10002,73 @@ body.replay-inspect-open {
   padding: 12px 0;
   background: var(--surface-inset);
   border-right: 1px solid var(--border);
+  overflow: hidden;
+  white-space: nowrap;
   z-index: 50;
+  transition: width 160ms ease, border-color 160ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .desktop-sidebar:hover,
+  .desktop-sidebar:focus-within {
+    width: var(--sidebar-expanded-w);
+    border-right-color: var(--border-strong);
+  }
+}
+
+.sidebar-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.sidebar-label {
+  opacity: 0;
+  transform: translateX(-4px);
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .desktop-sidebar:hover .sidebar-label,
+  .desktop-sidebar:focus-within .sidebar-label {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 .sidebar-top {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 8px;
+  padding: 0 10px;
   margin-bottom: 14px;
 }
 
 .sidebar-brand {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 44px;
   padding: 0;
-  justify-content: center;
+}
+
+.sidebar-brand-label {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
 }
 
 .sidebar-brand .brand-mark {
@@ -10028,16 +10082,27 @@ body.replay-inspect-open {
 }
 
 .sidebar-online-indicator {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 2px 6px;
-  font-size: 10.5px;
+  justify-content: flex-start;
+  gap: 0;
+  height: 22px;
+  padding: 0;
+  font-size: 11px;
   line-height: 1;
   border-radius: 999px;
   color: var(--online-green);
   position: relative;
+}
+
+.sidebar-online-slot {
+  gap: 4px;
+}
+
+.sidebar-online-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .sidebar-online-indicator[hidden] {
@@ -10048,26 +10113,27 @@ body.replay-inspect-open {
   width: 10px;
   height: 10px;
   padding: 0;
+  margin-left: 17px;
   border-radius: 999px;
 }
 
 .sidebar-nav {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
   width: 100%;
-  padding: 0 8px;
+  padding: 0 10px;
 }
 
 .sidebar-utils {
   margin-top: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
   width: 100%;
-  padding: 12px 8px 0;
+  padding: 12px 10px 0;
   border-top: 1px solid var(--border);
 }
 
@@ -10077,11 +10143,12 @@ body.replay-inspect-open {
 }
 
 .sidebar-icon-btn {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 44px;
+  justify-content: flex-start;
+  width: 100%;
   height: 44px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -10105,7 +10172,7 @@ body.replay-inspect-open {
 .sidebar-icon-btn.is-active::before {
   content: '';
   position: absolute;
-  left: -8px;
+  left: -10px;
   top: 10px;
   bottom: 10px;
   width: 3px;
@@ -10124,25 +10191,110 @@ body.replay-inspect-open {
   outline-offset: 2px;
 }
 
-/* Hover tooltips positioned cleanly to the right of the left sidebar */
-.desktop-sidebar [data-tooltip]:hover::after,
-.desktop-sidebar [data-tooltip]:focus-visible::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  left: calc(100% + 12px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 5px 9px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-strong);
+/* Queued Play icon: stacked MM/SS timer + compact scan bar + hover-revealed Cancel */
+.sidebar-play-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid rgba(129, 182, 76, 0.45);
   background: var(--surface);
+}
+
+.sidebar-play-row.is-active::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  background: var(--accent);
+  border-radius: 0 2px 2px 0;
+}
+
+.sidebar-play-btn.is-queued {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+}
+
+.sidebar-play-btn.is-queued .sidebar-icon-slot {
+  width: 42px;
+}
+
+.sidebar-play-btn.is-queued.is-active::before {
+  display: none;
+}
+
+.sidebar-queue-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+}
+
+.sidebar-queue-time {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+  font-size: 11px;
+  font-weight: 700;
   color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
+}
+
+.sidebar-queue-scan {
+  position: relative;
+  width: 24px;
+  height: 2px;
+  margin-top: 3px;
+  background: var(--border);
+  overflow: hidden;
+  border-radius: 1px;
+}
+
+.sidebar-queue-scan .queue-scan-bar {
+  width: 45%;
+}
+
+.sidebar-queue-label {
+  color: var(--text);
+}
+
+.sidebar-queue-cancel {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  margin-right: 7px;
+  border-radius: var(--radius);
+  border: 1px solid var(--danger);
+  background: var(--danger-subtle);
+  color: var(--loss-text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0;
   pointer-events: none;
-  z-index: 80;
+  transition: opacity 120ms ease, background 100ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .desktop-sidebar:hover .sidebar-queue-cancel,
+  .desktop-sidebar:focus-within .sidebar-queue-cancel {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .sidebar-queue-cancel:hover {
+    background: var(--danger);
+    color: #ffffff;
+  }
 }
 
 .sidebar-avatar {
@@ -10225,6 +10377,11 @@ body.replay-inspect-open {
 /* Mobile shell (<= 768px) */
 @media (max-width: 768px) {
   .desktop-sidebar {
+    display: none !important;
+  }
+
+  /* Hide separate top queue banner on mobile only; queue status is integrated into bottom sticky Play button. */
+  .queue-dock-shell {
     display: none !important;
   }
 
@@ -10371,6 +10528,69 @@ body.replay-inspect-open {
     font-size: 14px;
     font-weight: 700;
     letter-spacing: 0.01em;
+  }
+
+  .mobile-queue-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 42px;
+    padding: 0 6px 0 0;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid rgba(129, 182, 76, 0.55);
+    overflow: hidden;
+  }
+
+  .mobile-queue-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 4px 0 12px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mobile-queue-mode {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-queue-elapsed {
+    margin-left: auto;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .mobile-queue-cancel {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--danger);
+    background: var(--danger-subtle);
+    color: var(--loss-text);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .mobile-queue-cancel:active {
+    background: var(--danger);
+    color: #ffffff;
   }
 
   .bottom-nav-bar {

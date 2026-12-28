@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
 import {
   AuthBarController,
+  formatQueueParts,
   handleSocialPlaceholderClick,
 } from '../../apps/web/src/views/authBar';
 import {
@@ -43,8 +46,8 @@ function makeSnapshot(overrides: Partial<ClientSnapshot> = {}): ClientSnapshot {
 }
 
 describe('decideBrandNavigation', () => {
-  it('returns noop when already in lobby without queue', () => {
-    expect(shouldToggleProfileOff(true)).toBe(true);
+  it('returns noop when already in lobby (including while queued) and never toggles profile off on repeat click', () => {
+    expect(shouldToggleProfileOff(true)).toBe(false);
     expect(shouldToggleProfileOff(false)).toBe(false);
     expect(shouldToggleProfileOff(true, 'OtherPlayer')).toBe(false);
     expect(
@@ -58,7 +61,7 @@ describe('decideBrandNavigation', () => {
     ).toEqual({ action: 'noop' });
   });
 
-  it('asks to confirm cancelling queue when in lobby with active queue', () => {
+  it('returns noop instead of confirm_leave_queue when already on Home while queued', () => {
     expect(
       decideBrandNavigation({
         viewingReplay: false,
@@ -67,7 +70,7 @@ describe('decideBrandNavigation', () => {
         hasRoom: false,
         inQueue: true,
       }),
-    ).toEqual({ action: 'confirm_leave_queue' });
+    ).toEqual({ action: 'noop' });
   });
 
   it('returns to lobby without leaving room from custom room lobby', () => {
@@ -246,13 +249,15 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
 
     expect(html).toContain('class="desktop-sidebar"');
     expect(html).toContain('id="btn-brand-home"');
-    expect(html).toContain('data-tooltip="Home"');
+    expect(html).toContain('class="sidebar-label sidebar-brand-label">MineDuel</span>');
     expect(html).toContain('data-nav-tab="play"');
+    expect(html).toContain('class="sidebar-label">Play</span>');
     expect(html).toContain('data-nav-action="daily"');
+    expect(html).toContain('class="sidebar-label">Daily</span>');
     expect(html).toContain('data-nav-tab="leaderboard"');
     expect(html).toContain('data-nav-tab="history"');
     expect(html).toContain('id="btn-sidebar-social"');
-    expect(html).toContain('data-tooltip="Social"');
+    expect(html).toContain('class="sidebar-label">Social</span>');
     expect(html).toContain('id="btn-topbar-feedback"');
     expect(html).toContain('id="btn-open-settings"');
     expect(html).toContain('id="btn-open-profile"');
@@ -331,6 +336,132 @@ describe('AuthBarController Chess.com-style sidebar & mobile shell', () => {
     expect(openSheetHtml).toContain('id="btn-more-feedback"');
     authBar.closeMoreMenu();
     expect(authBar.isMoreMenuOpen()).toBe(false);
+  });
+
+  it('renders queued stacked timer + mini scan + Cancel on desktop sidebar and integrated queue bar on mobile sticky Play button', () => {
+    expect(formatQueueParts(64_200)).toEqual({ mins: '01', secs: '04', clock: '01:04' });
+
+    const leaveQueue = vi.fn();
+    const goToPlay = vi.fn();
+    const queuedSnap = makeSnapshot({
+      queueMode: 'no_guess',
+      queueRanked: true,
+      queueJoinedAtMs: 1_000,
+    });
+    const fakeClient = {
+      getSnapshot: () => queuedSnap,
+      getServerNowMs: () => 65_200,
+      leaveQueue,
+    } as unknown as GameClient;
+
+    const authBar = new AuthBarController(
+      fakeClient,
+      () => {},
+      () => {},
+      () => true,
+      () => {},
+      () => {},
+      () => {},
+      () => false,
+      () => {},
+      () => false,
+      () => {},
+      () => 'home',
+      (tab) => {
+        if (tab === 'play') goToPlay();
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => false,
+      () => {},
+      () => 2,
+      () => true,
+      () => goToPlay(),
+    );
+
+    const desktopHtml = authBar.render(queuedSnap);
+    expect(desktopHtml).toContain('class="sidebar-play-row is-queued"');
+    expect(desktopHtml).toContain('id="sidebar-queue-min">01</span>');
+    expect(desktopHtml).toContain('id="sidebar-queue-sec">04</span>');
+    expect(desktopHtml).toContain('class="sidebar-queue-scan"');
+    expect(desktopHtml).toContain('id="btn-sidebar-queue-cancel"');
+
+    const bottomHtml = authBar.renderBottomNav();
+    expect(bottomHtml).toContain('class="mobile-play-cta-dock is-queued"');
+    expect(bottomHtml).toContain('id="mobile-queue-mode">Ranked No-Guess</span>');
+    expect(bottomHtml).toContain('id="mobile-queue-elapsed">01:04</span>');
+    expect(bottomHtml).toContain('id="btn-mobile-queue-cancel"');
+
+    // Bind and verify Cancel leaves queue without triggering Play navigation
+    const desktopHandlers = new Map<string, (ev: unknown) => void>();
+    const desktopCancel = {
+      addEventListener: (ev: string, cb: (e: unknown) => void) => desktopHandlers.set(`cancel:${ev}`, cb),
+    };
+    authBar.bind({
+      querySelector: (sel: string) => (sel === '#btn-sidebar-queue-cancel' ? desktopCancel : null),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement);
+    desktopHandlers.get('cancel:click')?.({ stopPropagation: vi.fn() });
+    expect(leaveQueue).toHaveBeenCalledTimes(1);
+    expect(goToPlay).not.toHaveBeenCalled();
+
+    const mobileHandlers = new Map<string, (ev: unknown) => void>();
+    const mobileMain = {
+      addEventListener: (ev: string, cb: (e: unknown) => void) => mobileHandlers.set(`main:${ev}`, cb),
+    };
+    const mobileCancel = {
+      addEventListener: (ev: string, cb: (e: unknown) => void) => mobileHandlers.set(`cancel:${ev}`, cb),
+    };
+    authBar.bindBottomNav({
+      querySelector: (sel: string) =>
+        sel === '#btn-mobile-play-cta'
+          ? mobileMain
+          : sel === '#btn-mobile-queue-cancel'
+            ? mobileCancel
+            : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement);
+    mobileHandlers.get('cancel:click')?.({ stopPropagation: vi.fn() });
+    expect(leaveQueue).toHaveBeenCalledTimes(2);
+    expect(goToPlay).not.toHaveBeenCalled();
+    mobileHandlers.get('main:click')?.({});
+    expect(goToPlay).toHaveBeenCalledTimes(1);
+
+    // Verify syncQueueTicker updates both desktop stacked MM/SS and mobile clock
+    const minEl = { textContent: '' };
+    const secEl = { textContent: '' };
+    const mobileEl = { textContent: '' };
+    authBar.syncQueueTicker(
+      {
+        querySelector: (sel: string) =>
+          sel === '#sidebar-queue-min' ? minEl : sel === '#sidebar-queue-sec' ? secEl : null,
+      } as unknown as HTMLElement,
+      {
+        querySelector: (sel: string) => (sel === '#mobile-queue-elapsed' ? mobileEl : null),
+      } as unknown as HTMLElement,
+      queuedSnap,
+    );
+    expect(minEl.textContent).toBe('01');
+    expect(secEl.textContent).toBe('04');
+    expect(mobileEl.textContent).toBe('01:04');
+    authBar.destroy();
+
+    // Verify mobile-only hiding of .queue-dock-shell and desktop sidebar hover expansion in CSS
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toContain('.desktop-sidebar:hover');
+    expect(css).toContain('width: var(--sidebar-expanded-w);');
+    const mobileIdx = css.indexOf('/* Mobile shell (<= 768px) */');
+    expect(mobileIdx).toBeGreaterThan(-1);
+    const mobileSlice = css.slice(mobileIdx);
+    expect(mobileSlice).toMatch(/\.queue-dock-shell\s*\{\s*display:\s*none\s*!important;\s*\}/);
   });
 });
 

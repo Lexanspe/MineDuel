@@ -938,7 +938,7 @@ const render = (): void => {
   const showMobilePlayCta =
     !hideBottomNav &&
     activeView !== 'room' &&
-    !(activeView === 'lobby' && activeTab === 'play');
+    (snap.queueMode !== null || !(activeView === 'lobby' && activeTab === 'play'));
   appShell.classList.toggle('has-mobile-play-cta', showMobilePlayCta);
   bottomNavSlot.hidden = hideBottomNav;
   if (!hideBottomNav) {
@@ -949,6 +949,7 @@ const render = (): void => {
       authBar.bindBottomNav(bottomNavSlot);
     }
   }
+  authBar.syncQueueTicker(topbarSlot, bottomNavSlot, snap);
 
   // 2. Update error banner or non-fatal room notice banner.
   const suppressOfflineToast =
@@ -1654,7 +1655,6 @@ const closeSettings = (useHistoryBack = true): void => {
 
 const openSettings = (pushUrl = true): void => {
   if (viewingSettings) {
-    closeSettings(true);
     return;
   }
   cancelSettingsExit();
@@ -1668,6 +1668,21 @@ const openSettings = (pushUrl = true): void => {
 };
 
 const openProfile = (username?: string, pushUrl = true): void => {
+  const curSnap = client.getSnapshot();
+  if (
+    !username &&
+    viewingProfile &&
+    !viewingSettings &&
+    !viewingReplay &&
+    !viewingSolo &&
+    !viewingDaily &&
+    !viewingDebugLab &&
+    (curSnap.user && !curSnap.user.isGuest
+      ? profileView.getTargetUsername()?.toLowerCase() === curSnap.user.username.toLowerCase()
+      : true)
+  ) {
+    return;
+  }
   if (shouldToggleProfileOff(viewingProfile, username)) {
     navigateBackOrFallback({ view: 'lobby', tab: 'play' });
     return;
@@ -1943,7 +1958,7 @@ const authBar = new AuthBarController(
     router.dismissOverlay('auth');
   },
   () => debugModeEnabled,
-  () => viewingDebugLab,
+  () => viewingDebugLab && !viewingSettings && !viewingReplay,
   () => openDebugLab(),
   () => networkStatus.isOffline(),
   () => networkStatus.isReconnecting(),
@@ -1956,7 +1971,7 @@ const authBar = new AuthBarController(
       networkStatus.reportNetworkFailure();
     }
   },
-  () => viewingDaily,
+  () => viewingDaily && !viewingSettings && !viewingReplay,
   () => openDaily(),
   () => lobbyView.getLoginStreak(),
   () => {
@@ -1967,6 +1982,9 @@ const authBar = new AuthBarController(
       (viewingDaily && dailyView.isPlaying());
     if (inGameplay || viewingReplay || viewingDebugLab || (viewingRoom && Boolean(snap.room))) {
       return false;
+    }
+    if (snap.queueMode !== null) {
+      return true;
     }
     const isLobbyPlay =
       !viewingSettings &&
