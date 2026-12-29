@@ -5,7 +5,7 @@ import type {
   DailySubmitResponse,
 } from '@minesweeper/protocol';
 import type { SoundEngine } from '../audio/soundEngine';
-import { BoardAnimationController } from '../canvas/boardAnimations';
+import { BoardAnimationController, evalSoloCurve } from '../canvas/boardAnimations';
 import { BOARD_MAX_ZOOM, BOARD_MIN_ZOOM } from '../canvas/boardInput';
 import { BoardRenderer } from '../canvas/boardRenderer';
 import { formatOfflineAwareError, isLikelyNetworkError } from '../offline/networkStatus';
@@ -15,6 +15,7 @@ import {
   DEFAULT_TOUCH_HOVER_HIGHLIGHT,
   loadInputMode,
   loadLeftClickChord,
+  loadSoloWinCurve,
   saveInputMode,
   type BoardColors,
   type BoardInputMode,
@@ -23,7 +24,13 @@ import {
 } from '../settings/preferences';
 import { SoloGameSession } from '../solo/soloEngine';
 import { escapeHtml, formatTimeMs } from './format';
+import {
+  captureResultTransitionBefore,
+  playResultTransition,
+  shouldAnimateResultTransition,
+} from './resultTransition';
 import { copyTextToClipboard } from './roomView';
+import { SOLO_LOSS_RESULT_DELAY_MS, SOLO_SETTLE_CAMERA_MS } from './soloView';
 
 const CLEAN_ICON_BACK =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
@@ -55,6 +62,8 @@ export class DailyViewController {
   private rafId: number | null = null;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private shareFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private resultRevealTimer: ReturnType<typeof setTimeout> | null = null;
+  private cleanupResultTransition: (() => void) | null = null;
   private loadSeq = 0;
 
   private subView: 'overview' | 'play' = 'overview';
@@ -62,6 +71,10 @@ export class DailyViewController {
   private activeStart: DailyStartResponse | null = null;
   private session: SoloGameSession | null = null;
   private submitResult: DailySubmitResponse | null = null;
+  private finishHandled = false;
+  private resultCardReady = false;
+  private endgameMinesReady = false;
+  private lastResultKey = '';
   private submitting = false;
   private starting = false;
   private loading = false;
@@ -154,6 +167,7 @@ export class DailyViewController {
   openOverview(notify = false): void {
     this.stopLoop();
     this.clearTimers();
+    this.clearResultShellClasses();
     this.renderer?.destroy();
     this.renderer = null;
     this.boundCanvas = null;
@@ -161,6 +175,10 @@ export class DailyViewController {
     this.session = null;
     this.activeStart = null;
     this.submitResult = null;
+    this.finishHandled = false;
+    this.resultCardReady = false;
+    this.endgameMinesReady = false;
+    this.lastResultKey = '';
     this.confirmingForfeit = false;
     this.shareStatus = '';
     this.error = '';
@@ -231,8 +249,14 @@ export class DailyViewController {
     try {
       const started = await this.client.startDaily();
       this.onNetworkSuccess?.();
+      this.clearTimers();
+      this.clearResultShellClasses();
       this.activeStart = started;
       this.submitResult = null;
+      this.finishHandled = false;
+      this.resultCardReady = false;
+      this.endgameMinesReady = false;
+      this.lastResultKey = '';
       this.boardAnim.reset();
       this.boardZoom = 1;
       this.session = new SoloGameSession({
@@ -272,7 +296,11 @@ export class DailyViewController {
       elapsedMs: snap.elapsedMs,
       ...(forfeited ? { forfeited: true } : {}),
     };
-    this.onRerender();
+    if (this.boundRoot) {
+      this.patchResultSlot(this.boundRoot);
+    } else {
+      this.onRerender();
+    }
     try {
       const res = await this.client.submitDaily(payload);
       this.onNetworkSuccess?.();
@@ -369,6 +397,12 @@ export class DailyViewController {
     }
   }
 
+  private clearResultShellClasses(): void {
+    if (typeof document !== 'undefined') {
+      document.querySelector('.app-shell')?.classList.remove('has-result', 'result-transitioning');
+    }
+  }
+
   private clearTimers(): void {
     if (this.countdownTimer !== null) {
       clearInterval(this.countdownTimer);
@@ -378,6 +412,12 @@ export class DailyViewController {
       clearTimeout(this.shareFeedbackTimer);
       this.shareFeedbackTimer = null;
     }
+    if (this.resultRevealTimer !== null) {
+      clearTimeout(this.resultRevealTimer);
+      this.resultRevealTimer = null;
+    }
+    this.cleanupResultTransition?.();
+    this.cleanupResultTransition = null;
   }
 
   private stopLoop(): void {
@@ -390,6 +430,7 @@ export class DailyViewController {
   destroy(): void {
     this.stopLoop();
     this.clearTimers();
+    this.clearResultShellClasses();
     this.loadSeq++;
     this.boundRoot = null;
     this.renderer?.destroy();
@@ -468,11 +509,72 @@ export class DailyViewController {
     });
   }
 
+  private syncBoardControlsVisibility(root: HTMLElement): void {
+    const finished = Boolean(this.session?.isFinished());
+    const controls = root.querySelector('.board-controls-bar') as HTMLElement | null;
+    if (controls) {
+      controls.hidden = finished;
+      controls.classList?.toggle('is-hidden-postgame', finished);
+    }
+    const viewport = root.querySelector('#daily-board-viewport') as HTMLElement | null;
+    if (viewport) {
+      viewport.classList?.toggle('is-live', !finished);
+    }
+  }
+
+  private handleRunFinished(root: HTMLElement): void {
+    if (!this.session || !this.session.isFinished()) return;
+    this.syncBoardControlsVisibility(root);
+    if (!this.finishHandled) {
+      this.finishHandled = true;
+      const won = this.session.getSnapshot().status === 'FINISHED';
+      const outcome = won ? 'win' : 'loss';
+      this.renderer?.clearInteractionState();
+      this.renderer?.triggerRoundFinish(outcome, performance.now());
+      void this.submitCurrentRun(false);
+
+      const animate = shouldAnimateResultTransition(this.isAnimationsEnabled());
+      const winCurve = won ? loadSoloWinCurve() : null;
+      if (animate) {
+        this.resultCardReady = false;
+        this.endgameMinesReady = false;
+        this.renderer?.setCameraInputLocked(true);
+        if (winCurve) {
+          this.renderer?.animateToCenter(
+            1,
+            winCurve.durationMs,
+            (t) => evalSoloCurve(t, winCurve),
+            { lockInput: false },
+          );
+        } else {
+          this.renderer?.animateToCenter(1, SOLO_SETTLE_CAMERA_MS, undefined, { lockInput: false });
+        }
+        if (this.resultRevealTimer !== null) clearTimeout(this.resultRevealTimer);
+        const resultDelayMs = winCurve
+          ? Math.max(450, winCurve.durationMs + 250)
+          : SOLO_LOSS_RESULT_DELAY_MS;
+        this.resultRevealTimer = setTimeout(() => {
+          this.resultRevealTimer = null;
+          this.endgameMinesReady = true;
+          this.resultCardReady = true;
+          this.renderer?.setCameraInputLocked(false);
+          this.paintFrame(root);
+          this.patchResultSlot(root);
+        }, resultDelayMs);
+        return;
+      }
+
+      this.renderer?.animateToCenter(1, 0);
+      this.renderer?.setCameraInputLocked(false);
+      this.endgameMinesReady = true;
+      this.resultCardReady = true;
+    }
+    this.patchResultSlot(root);
+  }
+
   private afterAction(root: HTMLElement): void {
     if (this.session?.isFinished()) {
-      const won = this.session.getSnapshot().status === 'FINISHED';
-      this.renderer?.triggerRoundFinish(won ? 'win' : 'loss', performance.now());
-      void this.submitCurrentRun(false);
+      this.handleRunFinished(root);
     }
     this.paintFrame(root);
     this.startLoop(root);
@@ -499,7 +601,7 @@ export class DailyViewController {
     const canvas = root.querySelector('#daily-board-canvas') as HTMLCanvasElement | null;
     if (canvas) {
       this.ensureRenderer(canvas, root);
-      this.renderer?.render(this.session.getRenderData(snap.status !== 'PLAYING', nowMs));
+      this.renderer?.render(this.session.getRenderData(snap.status !== 'PLAYING' && this.endgameMinesReady, nowMs));
     }
     const minesEl = root.querySelector('#daily-clean-mines');
     if (minesEl) minesEl.textContent = String(snap.remainingMinesEstimate);
@@ -535,24 +637,42 @@ export class DailyViewController {
   }
 
   private patchResultSlot(root: HTMLElement): void {
+    this.syncBoardControlsVisibility(root);
+    const appShell = root.closest?.('.app-shell') as HTMLElement | null;
+    const wasHasResult = Boolean(appShell?.classList?.contains('has-result'));
+    const before = captureResultTransitionBefore(root);
     const slot = root.querySelector('#daily-result-slot') as HTMLElement | null;
+    const showCard = Boolean(this.session?.isFinished() && this.resultCardReady);
+    appShell?.classList?.toggle('has-result', showCard);
     if (!slot || !this.session) return;
-    if (!this.session.isFinished()) {
-      slot.innerHTML = '';
+    if (!showCard) {
+      if (this.lastResultKey !== '') {
+        this.lastResultKey = '';
+        slot.innerHTML = '';
+      }
       return;
     }
-    if (this.submitting && !this.submitResult) {
+
+    const res = this.submitResult;
+    const nextKey = res
+      ? `res:${res.date}:${res.status}:${res.replayId}:${res.attempt.isReplayPublic ? '1' : '0'}:${this.sharing ? '1' : '0'}:${this.shareStatus}:${this.error}`
+      : this.submitting
+        ? 'submitting'
+        : `err:${this.error}`;
+    if (nextKey === this.lastResultKey) return;
+    this.lastResultKey = nextKey;
+
+    const animateCard = !wasHasResult && shouldAnimateResultTransition(this.isAnimationsEnabled());
+
+    if (this.submitting && !res) {
       slot.innerHTML = `
-        <div class="card result-panel solo-result-card">
+        <div class="card result-panel solo-result-card${animateCard ? ' result-animate' : ''}">
           <div class="muted mono" style="font-size:12px">Submitting daily result...</div>
         </div>
       `;
-      return;
-    }
-    const res = this.submitResult;
-    if (!res) {
+    } else if (!res) {
       slot.innerHTML = `
-        <div class="card result-panel solo-result-card">
+        <div class="card result-panel solo-result-card${animateCard ? ' result-animate' : ''}">
           <div class="toast-error" style="margin:0">${escapeHtml(this.error || 'Could not submit result')}</div>
           <div class="row" style="margin-top:8px">
             <button type="button" class="btn btn-primary btn-sm" id="btn-daily-retry-submit">Retry Submit</button>
@@ -566,64 +686,76 @@ export class DailyViewController {
       slot.querySelector('#btn-daily-result-overview')?.addEventListener('click', () => {
         this.openOverview(true);
       });
-      return;
-    }
+    } else {
+      const won = res.status === 'SOLVED';
+      const tagText = res.isPractice
+        ? won
+          ? 'PRACTICE CLEAR'
+          : 'PRACTICE DNF'
+        : won
+          ? 'DAILY SOLVED'
+          : 'DAILY DNF';
+      const headline = won && res.timeMs !== null ? formatTimeMs(res.timeMs, 2) : 'DNF';
+      const rankNote = !res.isPractice && res.myRank !== null ? `Rank #${res.myRank}` : res.isPractice ? 'Not ranked' : '';
+      const canShare = !res.isPractice && won;
+      const shareLabel = this.shareStatus
+        ? this.shareStatus
+        : res.attempt.isReplayPublic
+          ? 'Copy Share Link'
+          : 'Share';
 
-    const won = res.status === 'SOLVED';
-    const tagText = res.isPractice
-      ? won
-        ? 'PRACTICE CLEAR'
-        : 'PRACTICE DNF'
-      : won
-        ? 'DAILY SOLVED'
-        : 'DAILY DNF';
-    const headline = won && res.timeMs !== null ? formatTimeMs(res.timeMs, 2) : 'DNF';
-    const rankNote = !res.isPractice && res.myRank !== null ? `Rank #${res.myRank}` : res.isPractice ? 'Not ranked' : '';
-    const canShare = !res.isPractice && won;
-    const shareLabel = this.shareStatus
-      ? this.shareStatus
-      : res.attempt.isReplayPublic
-        ? 'Copy Share Link'
-        : 'Share';
-
-    slot.innerHTML = `
-      <div class="card result-panel solo-result-card">
-        <div class="solo-result-head">
-          <div class="result-banner-main">
-            <span class="result-outcome-tag mono ${won ? 'is-win' : 'is-loss'}">${tagText}</span>
-            <span class="result-headline mono">${headline}</span>
-            ${rankNote ? `<span class="muted mono" style="font-size:11px">${escapeHtml(rankNote)}</span>` : ''}
+      slot.innerHTML = `
+        <div class="card result-panel solo-result-card${animateCard ? ' result-animate' : ''}">
+          <div class="solo-result-head">
+            <div class="result-banner-main">
+              <span class="result-outcome-tag mono ${won ? 'is-win' : 'is-loss'}">${tagText}</span>
+              <span class="result-headline mono">${headline}</span>
+              ${rankNote ? `<span class="muted mono" style="font-size:11px">${escapeHtml(rankNote)}</span>` : ''}
+            </div>
+          </div>
+          <div class="solo-result-metrics mono">
+            <span class="solo-metric-chip"><strong>${res.clicks}</strong> clicks</span>
+            <span class="solo-metric-chip"><strong>${res.threeBv}</strong> 3BV</span>
+            <span class="solo-metric-chip"><strong>${res.threeBvPerSec.toFixed(2)}</strong> /s</span>
+            <span class="solo-metric-chip"><strong>${res.streaks.boardStreak}</strong> board streak</span>
+          </div>
+          ${this.error ? `<div class="toast-error" style="margin:6px 0 0">${escapeHtml(this.error)}</div>` : ''}
+          <div class="row result-actions solo-result-actions">
+            ${canShare ? `<button type="button" class="btn btn-primary btn-sm" id="btn-daily-result-share"${this.sharing ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>` : ''}
+            <button type="button" class="btn btn-sm" id="btn-daily-result-replay">Watch Replay</button>
+            <button type="button" class="btn btn-sm" id="btn-daily-result-practice">Play Practice</button>
+            <button type="button" class="btn btn-sm" id="btn-daily-result-overview">Daily Overview</button>
           </div>
         </div>
-        <div class="solo-result-metrics mono">
-          <span class="solo-metric-chip"><strong>${res.clicks}</strong> clicks</span>
-          <span class="solo-metric-chip"><strong>${res.threeBv}</strong> 3BV</span>
-          <span class="solo-metric-chip"><strong>${res.threeBvPerSec.toFixed(2)}</strong> /s</span>
-          <span class="solo-metric-chip"><strong>${res.streaks.boardStreak}</strong> board streak</span>
-        </div>
-        ${this.error ? `<div class="toast-error" style="margin:6px 0 0">${escapeHtml(this.error)}</div>` : ''}
-        <div class="row result-actions solo-result-actions">
-          ${canShare ? `<button type="button" class="btn btn-primary btn-sm" id="btn-daily-result-share"${this.sharing ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>` : ''}
-          <button type="button" class="btn btn-sm" id="btn-daily-result-replay">Watch Replay</button>
-          <button type="button" class="btn btn-sm" id="btn-daily-result-practice">Play Practice</button>
-          <button type="button" class="btn btn-sm" id="btn-daily-result-overview">Daily Overview</button>
-        </div>
-      </div>
-    `;
+      `;
 
-    slot.querySelector('#btn-daily-result-share')?.addEventListener('click', () => {
-      void this.shareDailyReplay(res.date, res.replayId);
-    });
-    slot.querySelector('#btn-daily-result-replay')?.addEventListener('click', () => {
-      const uid = this.client.getSnapshot().user?.userId;
-      this.onOpenReplay(res.replayId, uid);
-    });
-    slot.querySelector('#btn-daily-result-practice')?.addEventListener('click', () => {
-      void this.startPlay();
-    });
-    slot.querySelector('#btn-daily-result-overview')?.addEventListener('click', () => {
-      this.openOverview(true);
-    });
+      slot.querySelector('#btn-daily-result-share')?.addEventListener('click', () => {
+        void this.shareDailyReplay(res.date, res.replayId);
+      });
+      slot.querySelector('#btn-daily-result-replay')?.addEventListener('click', () => {
+        const uid = this.client.getSnapshot().user?.userId;
+        this.onOpenReplay(res.replayId, uid);
+      });
+      slot.querySelector('#btn-daily-result-practice')?.addEventListener('click', () => {
+        void this.startPlay();
+      });
+      slot.querySelector('#btn-daily-result-overview')?.addEventListener('click', () => {
+        this.openOverview(true);
+      });
+    }
+
+    if (!wasHasResult && showCard) {
+      this.cleanupResultTransition?.();
+      this.cleanupResultTransition = playResultTransition({
+        appShell,
+        root,
+        before,
+        renderer: this.renderer,
+        animate: animateCard,
+        fitBoard: true,
+        targetZoom: 1,
+      });
+    }
   }
 
   private buildOverviewActionCardHtml(snap: ClientSnapshot): string {
@@ -869,6 +1001,7 @@ export class DailyViewController {
   private renderPlay(): string {
     if (!this.session || !this.activeStart) return this.renderOverview(this.client.getSnapshot());
     const s = this.session.getSnapshot();
+    const isFinished = this.session.isFinished();
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
     const isPractice = this.activeStart.isPractice;
 
@@ -913,7 +1046,7 @@ export class DailyViewController {
           </div>
         </div>
 
-        <div class="board-controls-bar">
+        <div class="board-controls-bar${isFinished ? ' is-hidden-postgame' : ''}"${isFinished ? ' hidden' : ''}>
           <div class="mode-switch" role="group" aria-label="Board input mode">
             <button type="button" class="mode-switch-btn${this.inputMode === 'reveal' ? ' is-active' : ''}" id="daily-btn-mode-reveal" aria-pressed="${this.inputMode === 'reveal' ? 'true' : 'false'}">${MODE_ICON_MINE}<span class="mode-switch-label">Reveal</span></button>
             <button type="button" class="mode-switch-btn mode-flag${this.inputMode === 'flag' ? ' is-active' : ''}" id="daily-btn-mode-flag" aria-pressed="${this.inputMode === 'flag' ? 'true' : 'false'}">${MODE_ICON_FLAG}<span class="mode-switch-label"><span class="flag-glyph" aria-hidden="true">⚑</span> Flag</span></button>
@@ -1017,7 +1150,12 @@ export class DailyViewController {
     });
 
     this.paintFrame(root);
-    this.patchResultSlot(root);
+    this.syncBoardControlsVisibility(root);
+    if (this.session?.isFinished()) {
+      this.handleRunFinished(root);
+    } else {
+      this.patchResultSlot(root);
+    }
     this.startLoop(root);
   }
 }

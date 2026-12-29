@@ -5851,7 +5851,10 @@ select {
   font-size: 10.5px;
 }
 
-.app-shell.in-match .board-controls-bar.is-hidden-postgame {
+.board-controls-bar[hidden],
+.board-controls-bar.is-hidden-postgame,
+.app-shell.in-match .board-controls-bar.is-hidden-postgame,
+.app-shell.in-match.has-result .board-controls-bar.is-hidden-postgame {
   display: none;
 }
 

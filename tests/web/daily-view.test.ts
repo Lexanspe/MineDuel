@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
-import type { DailyOverviewResponse, DailyShareResponse } from '@minesweeper/protocol';
+import type {
+  DailyOverviewResponse,
+  DailyShareResponse,
+  DailyStartResponse,
+  DailySubmitResponse,
+} from '@minesweeper/protocol';
 import { DailyViewController, formatUtcCountdown } from '../../apps/web/src/views/dailyView';
 
 function makeSnapshot(userId = 'u_alice', username = 'Alice'): ClientSnapshot {
@@ -178,5 +185,220 @@ describe('DailyViewController', () => {
     expect(datePill.textContent).toBe('2026-12-28 UTC');
 
     ctrl.destroy();
+  });
+
+  it('triggers win finish animation, smooth zoom-out/fit, and hides board controls immediately on Daily solve', async () => {
+    vi.useFakeTimers();
+    const prevDocument = (globalThis as { document?: unknown }).document;
+
+    const makeClassList = (initial: string[] = []) => {
+      const set = new Set<string>(initial);
+      return {
+        add: (...names: string[]) => names.forEach((n) => set.add(n)),
+        remove: (...names: string[]) => names.forEach((n) => set.delete(n)),
+        toggle: (name: string, force?: boolean) => {
+          const next = force ?? !set.has(name);
+          if (next) set.add(name);
+          else set.delete(name);
+          return next;
+        },
+        contains: (name: string) => set.has(name),
+      };
+    };
+
+    const appShell = { classList: makeClassList() };
+    (globalThis as { document?: unknown }).document = {
+      querySelector: (sel: string) => (sel === '.app-shell' ? appShell : null),
+    };
+
+    try {
+      const startRes: DailyStartResponse = {
+        date: '2026-12-29',
+        nextResetAtMs: Date.now() + 3_600_000,
+        mode: 'no_guess',
+        boardConfig: { width: 3, height: 3, mines: 2 },
+        seed: 'daily-test-seed',
+        mines: [7, 8],
+        startCell: { x: 0, y: 0 },
+        threeBv: 2,
+        streaks: {
+          boardStreak: 0,
+          maxBoardStreak: 0,
+          lastBoardSolvedDate: null,
+          loginStreak: 1,
+          maxLoginStreak: 1,
+          lastLoginDate: '2026-12-29',
+          bestDailyTimeMs: null,
+          totalDailySolved: 0,
+        },
+        isPractice: false,
+      };
+      const submitRes: DailySubmitResponse = {
+        date: '2026-12-29',
+        isPractice: false,
+        status: 'SOLVED',
+        timeMs: 1200,
+        clicks: 1,
+        threeBv: 1,
+        threeBvPerSec: 0.83,
+        replayId: 'daily_20261229_win',
+        myRank: 1,
+        attempt: {
+          date: '2026-12-29',
+          userId: 'u_alice',
+          username: 'Alice',
+          status: 'SOLVED',
+          timeMs: 1200,
+          clicks: 1,
+          threeBv: 1,
+          threeBvPerSec: 0.83,
+          finishedAt: 1000,
+          replayId: 'daily_20261229_win',
+          isReplayPublic: false,
+        },
+        streaks: {
+          boardStreak: 1,
+          maxBoardStreak: 1,
+          lastBoardSolvedDate: '2026-12-29',
+          loginStreak: 1,
+          maxLoginStreak: 1,
+          lastLoginDate: '2026-12-29',
+          bestDailyTimeMs: 1200,
+          totalDailySolved: 1,
+        },
+      };
+
+      const client = {
+        getSnapshot: () => makeSnapshot(),
+        getServerNowMs: () => Date.now(),
+        startDaily: vi.fn(async () => startRes),
+        submitDaily: vi.fn(async () => submitRes),
+        fetchDaily: vi.fn(async () => ({
+          date: '2026-12-29',
+          nextResetAtMs: Date.now() + 3_600_000,
+          mode: 'no_guess' as const,
+          boardConfig: { width: 3, height: 3, mines: 1 },
+          myAttempt: submitRes.attempt,
+          myRank: 1,
+          streaks: submitRes.streaks,
+          leaderboard: [],
+        })),
+      } as unknown as GameClient;
+
+      const ctrl = new DailyViewController(
+        client,
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        () => true,
+      );
+
+      await ctrl.startPlay();
+
+      const fakeRenderer = {
+        clearInteractionState: vi.fn(),
+        triggerRoundFinish: vi.fn(),
+        setCameraInputLocked: vi.fn(),
+        animateToCenter: vi.fn(),
+        syncViewportLayout: vi.fn(),
+        getBaseBoardSize: vi.fn(() => ({ width: 300, height: 300 })),
+        render: vi.fn(),
+        hasActiveAnimations: vi.fn(() => false),
+        destroy: vi.fn(),
+      };
+
+      const controlsEl = {
+        hidden: false,
+        classList: makeClassList(),
+        style: { transition: '', transform: '' },
+        getBoundingClientRect: () => ({ top: 400, height: 48 }),
+      };
+      const viewportEl = {
+        clientWidth: 360,
+        clientHeight: 360,
+        classList: makeClassList(['is-live']),
+        getBoundingClientRect: () => ({ top: 60, height: 360 }),
+      };
+      const resultSlot = {
+        innerHTML: '',
+        querySelector: () => null,
+      };
+      const canvasEl = {};
+      const fakeRoot = {
+        closest: (sel: string) => (sel === '.app-shell' ? appShell : null),
+        querySelector: (sel: string) =>
+          sel === '.board-controls-bar'
+            ? controlsEl
+            : sel === '#daily-board-viewport' || sel === '.board-viewport'
+              ? viewportEl
+              : sel === '#daily-result-slot'
+                ? resultSlot
+                : sel === '#daily-board-canvas'
+                  ? canvasEl
+                  : null,
+        querySelectorAll: () => [],
+      } as unknown as HTMLElement;
+
+      const internals = ctrl as unknown as {
+        renderer: typeof fakeRenderer | null;
+        boundCanvas: HTMLCanvasElement | null;
+        boundRoot: HTMLElement | null;
+        session: { reveal: (x: number, y: number) => { changed: boolean; won: boolean } } | null;
+        afterAction: (root: HTMLElement) => void;
+      };
+      internals.renderer = fakeRenderer;
+      internals.boundCanvas = canvasEl as HTMLCanvasElement;
+      internals.boundRoot = fakeRoot;
+
+      // Auto-start at (0, 0) reveals rows 0-1; revealing (0, 2) clears the final safe cell and solves it.
+      const out = internals.session!.reveal(0, 2);
+      expect(out.changed).toBe(true);
+      expect(out.won).toBe(true);
+      internals.afterAction(fakeRoot);
+
+      // Controls hide immediately and finish animation + zoom-out start immediately.
+      expect(controlsEl.hidden).toBe(true);
+      expect(controlsEl.classList.contains('is-hidden-postgame')).toBe(true);
+      expect(viewportEl.classList.contains('is-live')).toBe(false);
+      expect(fakeRenderer.clearInteractionState).toHaveBeenCalledTimes(1);
+      expect(fakeRenderer.triggerRoundFinish).toHaveBeenCalledWith('win', expect.any(Number));
+      expect(fakeRenderer.setCameraInputLocked).toHaveBeenCalledWith(true);
+      expect(fakeRenderer.animateToCenter).toHaveBeenCalledWith(
+        1,
+        expect.any(Number),
+        expect.any(Function),
+        { lockInput: false },
+      );
+      expect(appShell.classList.contains('has-result')).toBe(false);
+
+      // renderPlay() also marks the controls bar hidden once finished.
+      const finishedHtml = ctrl.render(makeSnapshot());
+      expect(finishedHtml).toMatch(/class="board-controls-bar is-hidden-postgame" hidden/);
+
+      // Advance past the win delay & flush submission microtasks.
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(fakeRenderer.setCameraInputLocked).toHaveBeenCalledWith(false);
+      expect(appShell.classList.contains('has-result')).toBe(true);
+      expect(fakeRenderer.syncViewportLayout).toHaveBeenCalledWith(
+        expect.objectContaining({ targetZoom: 1 }),
+      );
+      expect(resultSlot.innerHTML).toContain('DAILY SOLVED');
+      expect(resultSlot.innerHTML).toContain('Watch Replay');
+      expect(resultSlot.innerHTML).toContain('Share');
+
+      // Leaving to overview clears has-result.
+      ctrl.openOverview(false);
+      expect(appShell.classList.contains('has-result')).toBe(false);
+      ctrl.destroy();
+
+      // CSS specificity guard: hidden post-game bar overrides .in-match.has-result rules.
+      const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+      expect(css).toContain('.app-shell.in-match.has-result .board-controls-bar.is-hidden-postgame');
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDocument;
+      vi.useRealTimers();
+    }
   });
 });
