@@ -37,6 +37,7 @@ import { escapeHtml, formatTimeMs } from './format';
 import {
   captureResultTransitionBefore,
   playResultTransition,
+  prefersReducedMotion,
   shouldAnimateResultTransition,
 } from './resultTransition';
 import { copyTextToClipboard } from './roomView';
@@ -264,6 +265,17 @@ export class DailyViewController {
     void this.loadOverview(trimmed);
   }
 
+  private scrollCalendarToBottom(root: HTMLElement | Element | null, smooth: boolean): void {
+    const scrollEl = root?.querySelector?.('#daily-calendar-scroll') as HTMLElement | null;
+    if (!scrollEl) return;
+    const targetTop = Math.max(0, scrollEl.scrollHeight - (scrollEl.clientHeight || 0));
+    if (smooth && !prefersReducedMotion() && typeof scrollEl.scrollTo === 'function') {
+      scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+      return;
+    }
+    scrollEl.scrollTop = targetTop || scrollEl.scrollHeight;
+  }
+
   private syncCalendarSelectionDom(root: HTMLElement): void {
     const selected = this.getResolvedSelectedDate();
     root.querySelectorAll?.<HTMLElement>('[data-daily-date]')?.forEach((btn) => {
@@ -274,9 +286,15 @@ export class DailyViewController {
     });
     const jumpBtn = root.querySelector('#btn-daily-jump-today') as HTMLButtonElement | null;
     if (jumpBtn) {
-      const onToday = selected === this.todayUtc;
-      jumpBtn.hidden = onToday;
-      jumpBtn.disabled = onToday;
+      const scrollEl = root.querySelector('#daily-calendar-scroll') as HTMLElement | null;
+      const scrolledAwayFromBottom = Boolean(
+        scrollEl &&
+          scrollEl.scrollHeight > (scrollEl.clientHeight || 0) &&
+          scrollEl.scrollHeight - (scrollEl.clientHeight || 0) - scrollEl.scrollTop > 40,
+      );
+      const hideJump = selected === this.todayUtc && !scrolledAwayFromBottom;
+      jumpBtn.hidden = hideJump;
+      jumpBtn.disabled = hideJump;
     }
   }
 
@@ -1104,11 +1122,13 @@ export class DailyViewController {
   }
 
   private buildCalendarScrollHtml(): string {
-    const months = buildUtcCalendarMonths(
+    const monthsDesc = buildUtcCalendarMonths(
       this.todayUtc,
       this.calendarMonthsShown,
       this.archiveMinDate,
     );
+    const earliestShown = monthsDesc[monthsDesc.length - 1]?.dates[0] ?? this.archiveMinDate;
+    const months = [...monthsDesc].reverse();
     const selected = this.getResolvedSelectedDate();
     const monthsHtml = months
       .map((m) => {
@@ -1175,13 +1195,12 @@ export class DailyViewController {
       })
       .join('');
 
-    const earliestShown = months[months.length - 1]?.dates[0] ?? this.archiveMinDate;
     const hasMore = earliestShown > this.archiveMinDate;
     const loadMoreHtml = hasMore
       ? `<button type="button" class="btn btn-sm daily-cal-load-more" id="btn-daily-load-more-months">Load Earlier Months</button>`
       : '';
 
-    return `${monthsHtml}${loadMoreHtml}`;
+    return `${loadMoreHtml}${monthsHtml}`;
   }
 
   private buildCalendarStreakText(): string {
@@ -1220,29 +1239,34 @@ export class DailyViewController {
     `;
   }
 
+  private loadEarlierMonths(scrollEl: HTMLElement): void {
+    const prevScrollHeight = scrollEl.scrollHeight;
+    const prevScrollTop = scrollEl.scrollTop;
+    this.calendarMonthsShown += 6;
+    scrollEl.innerHTML = this.buildCalendarScrollHtml();
+    this.lastCalendarSig = this.getCalendarSignature();
+    scrollEl.scrollTop = prevScrollTop + Math.max(0, scrollEl.scrollHeight - prevScrollHeight);
+    this.bindCalendarScrollButtons(scrollEl);
+  }
+
   private bindCalendarSlot(container: Element): void {
     container.querySelector('#btn-daily-jump-today')?.addEventListener('click', () => {
       this.selectDate(this.todayUtc);
+      this.scrollCalendarToBottom(this.boundRoot ?? container, true);
     });
-    container.querySelectorAll?.<HTMLElement>('[data-daily-date]')?.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const d = btn.dataset?.dailyDate;
-        if (d) this.selectDate(d);
-      });
-    });
-    container.querySelector('#btn-daily-load-more-months')?.addEventListener('click', () => {
-      this.calendarMonthsShown += 6;
-      const scrollEl = container.querySelector('#daily-calendar-scroll') as HTMLElement | null;
-      if (scrollEl) {
-        const prevScrollTop = scrollEl.scrollTop;
-        scrollEl.innerHTML = this.buildCalendarScrollHtml();
-        this.lastCalendarSig = this.getCalendarSignature();
-        scrollEl.scrollTop = prevScrollTop;
-        this.bindCalendarScrollButtons(scrollEl);
-      } else {
-        this.onRerender();
-      }
-    });
+    const scrollEl = container.querySelector('#daily-calendar-scroll') as HTMLElement | null;
+    if (scrollEl) {
+      scrollEl.addEventListener?.(
+        'scroll',
+        () => {
+          this.syncCalendarSelectionDom(this.boundRoot ?? (container as HTMLElement));
+        },
+        { passive: true },
+      );
+      this.bindCalendarScrollButtons(scrollEl);
+      return;
+    }
+    this.bindCalendarScrollButtons(container);
   }
 
   private bindCalendarScrollButtons(scrollEl: Element): void {
@@ -1253,13 +1277,11 @@ export class DailyViewController {
       });
     });
     scrollEl.querySelector('#btn-daily-load-more-months')?.addEventListener('click', () => {
-      this.calendarMonthsShown += 6;
-      const el = scrollEl as HTMLElement;
-      const prevScrollTop = el.scrollTop;
-      el.innerHTML = this.buildCalendarScrollHtml();
-      this.lastCalendarSig = this.getCalendarSignature();
-      el.scrollTop = prevScrollTop;
-      this.bindCalendarScrollButtons(el);
+      if (scrollEl.id === 'daily-calendar-scroll') {
+        this.loadEarlierMonths(scrollEl as HTMLElement);
+      } else {
+        this.onRerender();
+      }
     });
   }
 
@@ -1368,10 +1390,19 @@ export class DailyViewController {
     if (calScroll) {
       const nextSig = this.getCalendarSignature();
       if (nextSig !== this.lastCalendarSig) {
+        const prevScrollHeight = calScroll.scrollHeight;
         const prevScrollTop = calScroll.scrollTop;
+        const wasNearBottom =
+          prevScrollHeight <= 0 ||
+          prevScrollHeight - (calScroll.clientHeight || 0) - prevScrollTop <= 24;
+        const prevBottomOffset = prevScrollHeight - prevScrollTop;
         calScroll.innerHTML = this.buildCalendarScrollHtml();
         this.lastCalendarSig = nextSig;
-        calScroll.scrollTop = prevScrollTop;
+        if (wasNearBottom) {
+          calScroll.scrollTop = calScroll.scrollHeight;
+        } else {
+          calScroll.scrollTop = Math.max(0, calScroll.scrollHeight - prevBottomOffset);
+        }
         this.bindCalendarScrollButtons(calScroll);
       }
       this.syncCalendarSelectionDom(root);
@@ -1527,6 +1558,8 @@ export class DailyViewController {
       });
       this.bindOverviewActionSlot(root.querySelector('#daily-status-slot') ?? root);
       this.bindCalendarSlot(root.querySelector('#daily-calendar-slot') ?? root);
+      this.scrollCalendarToBottom(root, false);
+      this.syncCalendarSelectionDom(root);
       this.bindOverviewLeaderboardSlot(root.querySelector('#daily-leaderboard-tbody') ?? root);
       return;
     }

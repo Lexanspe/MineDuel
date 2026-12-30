@@ -10210,7 +10210,7 @@ body.replay-inspect-open {
 
 .daily-cal-load-more {
   align-self: center;
-  margin-top: 2px;
+  margin: 2px 0;
 }
 
 .daily-calendar-footer {

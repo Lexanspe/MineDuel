@@ -628,4 +628,140 @@ describe('DailyViewController', () => {
     expect(resultSlot.innerHTML).toContain('Watch Replay');
     ctrl.destroy();
   });
+
+  it('orders archive calendar months oldest-to-newest, opens scrolled to bottom, smoothly scrolls Today, and anchors Load Earlier Months', async () => {
+    const todayUtc = '2026-12-30';
+    const overview: DailyOverviewResponse = {
+      date: todayUtc,
+      todayUtc,
+      nextResetAtMs: Date.UTC(2026, 11, 31, 0, 0, 0),
+      mode: 'no_guess',
+      boardConfig: { width: 16, height: 16, mines: 40 },
+      myAttempt: null,
+      myRank: null,
+      streaks: {
+        boardStreak: 0,
+        maxBoardStreak: 0,
+        lastBoardSolvedDate: null,
+        loginStreak: 1,
+        maxLoginStreak: 1,
+        lastLoginDate: todayUtc,
+        bestDailyTimeMs: null,
+        totalDailySolved: 0,
+      },
+      leaderboard: [],
+    };
+
+    const client = {
+      getSnapshot: () => makeSnapshot(),
+      getServerNowMs: () => Date.UTC(2026, 11, 30, 12, 0, 0),
+      fetchDaily: vi.fn(async () => overview),
+      fetchDailyHistory: vi.fn(async () => ({
+        todayUtc,
+        minDate: '2024-01-01',
+        entries: [],
+        streaks: overview.streaks,
+      })),
+    } as unknown as GameClient;
+
+    const ctrl = new DailyViewController(
+      client,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      () => true,
+    );
+
+    await ctrl.loadOverview();
+    const html = ctrl.render(makeSnapshot());
+    const loadMoreIdx = html.indexOf('id="btn-daily-load-more-months"');
+    const julyIdx = html.indexOf('data-daily-month="2026-07"');
+    const novIdx = html.indexOf('data-daily-month="2026-11"');
+    const decIdx = html.indexOf('data-daily-month="2026-12"');
+    expect(loadMoreIdx).toBeGreaterThan(-1);
+    expect(julyIdx).toBeGreaterThan(loadMoreIdx);
+    expect(novIdx).toBeGreaterThan(julyIdx);
+    expect(decIdx).toBeGreaterThan(novIdx);
+
+    const scrollHandlers = new Map<string, () => void>();
+    const jumpHandlers = new Map<string, () => void>();
+    const loadMoreHandlers: Array<() => void> = [];
+    const loadMoreBtn = {
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'click') loadMoreHandlers.push(fn);
+      },
+    };
+    const scrollToSpy = vi.fn();
+    let currentScrollHeight = 1200;
+    const scrollEl = {
+      id: 'daily-calendar-scroll',
+      clientHeight: 330,
+      scrollTop: 0,
+      innerHTML: '',
+      get scrollHeight() {
+        return currentScrollHeight;
+      },
+      scrollTo: scrollToSpy,
+      addEventListener: (ev: string, fn: () => void) => {
+        scrollHandlers.set(ev, fn);
+      },
+      querySelector: (sel: string) => (sel === '#btn-daily-load-more-months' ? loadMoreBtn : null),
+      querySelectorAll: () => [],
+    };
+    const jumpBtn = {
+      hidden: true,
+      disabled: true,
+      addEventListener: (ev: string, fn: () => void) => {
+        jumpHandlers.set(ev, fn);
+      },
+    };
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#daily-calendar-scroll'
+          ? scrollEl
+          : sel === '#btn-daily-jump-today'
+            ? jumpBtn
+            : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    ctrl.bind(fakeRoot);
+    // Default open scrolls straight to the bottom (current month).
+    expect(scrollEl.scrollTop).toBe(1200 - 330);
+    expect(jumpBtn.hidden).toBe(true);
+    expect(jumpBtn.disabled).toBe(true);
+
+    // Scrolling up into older months reveals the Today button even when today is selected.
+    scrollEl.scrollTop = 200;
+    scrollHandlers.get('scroll')?.();
+    expect(jumpBtn.hidden).toBe(false);
+    expect(jumpBtn.disabled).toBe(false);
+
+    // Clicking Today scrolls smoothly back down to the bottom.
+    jumpHandlers.get('click')?.();
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1200, behavior: 'smooth' });
+
+    // Loading earlier months prepends older content and preserves viewport scroll position.
+    let htmlValue = '';
+    Object.defineProperty(scrollEl, 'innerHTML', {
+      get: () => htmlValue,
+      set: (val: string) => {
+        htmlValue = val;
+        currentScrollHeight = 2000;
+      },
+      configurable: true,
+    });
+    scrollEl.scrollTop = 100;
+    currentScrollHeight = 1200;
+    expect(loadMoreHandlers.length).toBeGreaterThan(0);
+    loadMoreHandlers[0]!();
+    expect(htmlValue.indexOf('data-daily-month="2026-01"')).toBeLessThan(
+      htmlValue.indexOf('data-daily-month="2026-12"'),
+    );
+    expect(scrollEl.scrollTop).toBe(100 + (2000 - 1200));
+
+    ctrl.destroy();
+  });
 });
