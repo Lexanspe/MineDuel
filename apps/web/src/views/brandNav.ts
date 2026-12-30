@@ -1,5 +1,47 @@
 export type PrimaryTab = 'home' | 'play' | 'leaderboard' | 'history';
 
+export type ActiveViewKind =
+  | 'lobby'
+  | 'room'
+  | 'match'
+  | 'replay'
+  | 'profile'
+  | 'solo'
+  | 'daily'
+  | 'settings'
+  | 'debug_lab';
+
+export interface MobilePlayCtaContext {
+  readonly activeView: ActiveViewKind;
+  readonly activeTab: PrimaryTab;
+  readonly inGameplay: boolean;
+  readonly isQueued: boolean;
+}
+
+export function isPlaySubMenuView(activeView: ActiveViewKind, inGameplay: boolean): boolean {
+  if (inGameplay) return false;
+  return activeView === 'solo' || activeView === 'room';
+}
+
+export function shouldShowMobilePlayCta(ctx: MobilePlayCtaContext): boolean {
+  if (
+    ctx.inGameplay ||
+    ctx.activeView === 'match' ||
+    ctx.activeView === 'replay' ||
+    ctx.activeView === 'debug_lab' ||
+    ctx.activeView === 'room'
+  ) {
+    return false;
+  }
+  if (ctx.isQueued) {
+    return true;
+  }
+  if (isPlaySubMenuView(ctx.activeView, ctx.inGameplay)) {
+    return false;
+  }
+  return !(ctx.activeView === 'lobby' && ctx.activeTab === 'play');
+}
+
 export interface BrandNavContext {
   viewingReplay: boolean;
   viewingProfile?: boolean;

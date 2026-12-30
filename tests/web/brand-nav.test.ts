@@ -12,7 +12,10 @@ import {
 } from '../../apps/web/src/views/authBar';
 import {
   decideBrandNavigation,
+  isPlaySubMenuView,
+  shouldShowMobilePlayCta,
   shouldToggleProfileOff,
+  type ActiveViewKind,
 } from '../../apps/web/src/views/brandNav';
 import { LobbyViewController } from '../../apps/web/src/views/lobbyView';
 import { parseUrlToRoute } from '../../apps/web/src/navigation/historyRouter';
@@ -1017,5 +1020,107 @@ describe('AuthBarController online players indicator', () => {
     expect(isImeComposingKeyEvent({ isComposing: true, keyCode: 8 })).toBe(true);
     expect(isImeComposingKeyEvent({ isComposing: false, keyCode: 229 })).toBe(true);
     expect(isImeComposingKeyEvent({ isComposing: false, keyCode: 8 })).toBe(false);
+  });
+});
+
+describe('Play sub-menu mobile header & sticky Play CTA helpers', () => {
+  it('identifies Play sub-menus accurately across all view kinds and gameplay states', () => {
+    const allViews: ActiveViewKind[] = [
+      'lobby',
+      'room',
+      'match',
+      'replay',
+      'profile',
+      'solo',
+      'daily',
+      'settings',
+      'debug_lab',
+    ];
+    for (const view of allViews) {
+      expect(isPlaySubMenuView(view, true)).toBe(false);
+      expect(isPlaySubMenuView(view, false)).toBe(view === 'solo' || view === 'room');
+    }
+  });
+
+  it('hides mobile sticky Play CTA inside Play and Play sub-menus while preserving queued status bar rules', () => {
+    // Hidden when not queued inside Play, Solo menu, Room, gameplay, match, replay, debug_lab
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'lobby', activeTab: 'play', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'solo', activeTab: 'play', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'solo', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'room', activeTab: 'play', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'solo', activeTab: 'play', inGameplay: true, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'daily', activeTab: 'home', inGameplay: true, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'match', activeTab: 'play', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'replay', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'debug_lab', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(false);
+
+    // Shown on non-Play top-level tabs and screens
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'lobby', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'lobby', activeTab: 'leaderboard', inGameplay: false, isQueued: false }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'lobby', activeTab: 'history', inGameplay: false, isQueued: false }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'daily', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'profile', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'settings', activeTab: 'home', inGameplay: false, isQueued: false }),
+    ).toBe(true);
+
+    // Active queue bar shows on Play and Solo menu, stays hidden in Room and gameplay
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'lobby', activeTab: 'play', inGameplay: false, isQueued: true }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'solo', activeTab: 'play', inGameplay: false, isQueued: true }),
+    ).toBe(true);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'room', activeTab: 'play', inGameplay: false, isQueued: true }),
+    ).toBe(false);
+    expect(
+      shouldShowMobilePlayCta({ activeView: 'solo', activeTab: 'play', inGameplay: true, isQueued: true }),
+    ).toBe(false);
+  });
+
+  it('wires .in-play-submenu in main.ts and hides .mobile-topbar on mobile while styling .submenu-top-bar', () => {
+    const mainSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/main.ts'), 'utf8');
+    expect(mainSrc).toContain("appShell.classList.toggle('in-play-submenu', inPlaySubMenu);");
+    expect(mainSrc).toContain('shouldShowMobilePlayCta({');
+
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.submenu-top-bar\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1;/);
+    expect(css).toContain('.submenu-back-btn');
+
+    const mobileIdx = css.indexOf('/* Mobile shell (<= 768px) */');
+    expect(mobileIdx).toBeGreaterThan(-1);
+    const mobileSlice = css.slice(mobileIdx);
+    expect(mobileSlice).toMatch(
+      /\.app-shell\.in-play-submenu:not\(\.in-match\):not\(\.in-replay\)\s+\.mobile-topbar\s*\{\s*display:\s*none;\s*\}/,
+    );
   });
 });

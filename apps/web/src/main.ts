@@ -63,7 +63,10 @@ import {
 import { AuthBarController } from './views/authBar';
 import {
   decideBrandNavigation,
+  isPlaySubMenuView,
+  shouldShowMobilePlayCta,
   shouldToggleProfileOff,
+  type ActiveViewKind,
   type PrimaryTab,
 } from './views/brandNav';
 import { DailyViewController } from './views/dailyView';
@@ -832,9 +835,8 @@ const triggerMainEnter = (): void => {
   mainEnterTimer = setTimeout(clearMainEnter, 240);
 };
 
-const render = (): void => {
-  const snap = client.getSnapshot();
-  const activeView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'daily' | 'settings' | 'debug_lab' = viewingSettings
+const resolveActiveView = (snap: ClientSnapshot): ActiveViewKind =>
+  viewingSettings
     ? 'settings'
     : viewingDebugLab && debugModeEnabled
       ? 'debug_lab'
@@ -851,6 +853,10 @@ const render = (): void => {
                 : viewingProfile
                   ? 'profile'
                   : 'lobby';
+
+const render = (): void => {
+  const snap = client.getSnapshot();
+  const activeView = resolveActiveView(snap);
   // Sync pre-match "Match found" notification pill during server join window.
   const pmf = snap.pendingMatchFound ?? null;
   if (pmf && !snap.match) {
@@ -936,10 +942,13 @@ const render = (): void => {
     appShell.classList.remove('has-result', 'result-transitioning');
   }
 
+  const inPlaySubMenu = isPlaySubMenuView(activeView, inGameplay);
+  appShell.classList.toggle('in-play-submenu', inPlaySubMenu);
+
   currentNavTab =
     activeView === 'lobby'
       ? activeTab
-      : activeView === 'solo' && !soloView.isPlaying()
+      : inPlaySubMenu
         ? 'play'
         : null;
 
@@ -957,8 +966,12 @@ const render = (): void => {
   const hideBottomNav = inGameplay || activeView === 'replay' || activeView === 'debug_lab';
   const showMobilePlayCta =
     !hideBottomNav &&
-    activeView !== 'room' &&
-    (snap.queueMode !== null || !(activeView === 'lobby' && activeTab === 'play'));
+    shouldShowMobilePlayCta({
+      activeView,
+      activeTab,
+      inGameplay,
+      isQueued: snap.queueMode !== null && !networkStatus.isOffline(),
+    });
   appShell.classList.toggle('has-mobile-play-cta', showMobilePlayCta);
   bottomNavSlot.hidden = hideBottomNav;
   if (!hideBottomNav) {
@@ -2053,23 +2066,17 @@ const authBar = new AuthBarController(
   () => lobbyView.getLoginStreak(),
   () => {
     const snap = client.getSnapshot();
+    const activeView = resolveActiveView(snap);
     const inGameplay =
-      Boolean(snap.match) ||
-      (viewingSolo && soloView.isPlaying()) ||
-      (viewingDaily && dailyView.isPlaying());
-    if (inGameplay || viewingReplay || viewingDebugLab || (viewingRoom && Boolean(snap.room))) {
-      return false;
-    }
-    if (snap.queueMode !== null) {
-      return true;
-    }
-    const isLobbyPlay =
-      !viewingSettings &&
-      !viewingProfile &&
-      !viewingSolo &&
-      !viewingDaily &&
-      activeTab === 'play';
-    return !isLobbyPlay;
+      activeView === 'match' ||
+      (activeView === 'solo' && soloView.isPlaying()) ||
+      (activeView === 'daily' && dailyView.isPlaying());
+    return shouldShowMobilePlayCta({
+      activeView,
+      activeTab,
+      inGameplay,
+      isQueued: snap.queueMode !== null && !networkStatus.isOffline(),
+    });
   },
   () => selectTab('play'),
 );
@@ -2360,6 +2367,14 @@ const roomView = new RoomViewController(
     clearRoomQueryParam();
     navigateBackOrFallback({ view: 'lobby', tab: 'home' });
   },
+  () => {
+    const back = router.peekBackRoute();
+    if (!back || (back.view !== 'room' && back.view !== 'match')) {
+      navigateBackOrFallback({ view: 'lobby', tab: 'play' });
+      return;
+    }
+    selectTab('play');
+  },
 );
 const toggleUiTheme = (): void => {
   setUiTheme(uiTheme === 'clean' ? 'classic' : 'clean');
@@ -2498,7 +2513,14 @@ const profileView = new ProfileViewController(
 const soloView = new SoloViewController(
   client,
   soloStore,
-  goHome,
+  () => {
+    const back = router.peekBackRoute();
+    if (!back || (back.view !== 'solo' && back.view !== 'match')) {
+      navigateBackOrFallback({ view: 'lobby', tab: 'play' });
+      return;
+    }
+    selectTab('play');
+  },
   (replay, seedCtx) => {
     viewingReplay = true;
     router.push({ view: 'replay', replayId: null });

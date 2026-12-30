@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMemoryStorage, type ClientSnapshot, type GameClient } from '@minesweeper/client-sdk';
 import { replayPlayerAtOffset } from '@minesweeper/core';
 import type { SoloRunRecord } from '@minesweeper/protocol';
@@ -308,10 +308,11 @@ describe('Client-side Singleplayer engine & storage', () => {
     const run = session.toRunRecord(Date.UTC(2026, 2, 10));
     store.saveLocalAndQueue('guest_local', run);
 
+    const onBackToLobby = vi.fn();
     const soloCtrl = new SoloViewController(
       { getSnapshot: () => makeSnap() } as GameClient,
       store,
-      () => {},
+      onBackToLobby,
       () => {},
       () => {},
       () => true,
@@ -322,6 +323,30 @@ describe('Client-side Singleplayer engine & storage', () => {
     expect(menuHtml).toContain('id="solo-menu-root"');
     expect(menuHtml).not.toContain('view-enter');
     expect(soloCtrl.getMountKey()).toBe('menu');
+
+    // Top-left back bar appears before the Singleplayer header card and wires onBackToLobby.
+    const backBarIdx = menuHtml.indexOf('class="submenu-top-bar"');
+    const backBtnIdx = menuHtml.indexOf('id="btn-solo-back"');
+    const headerIdx = menuHtml.indexOf('class="card profile-header"');
+    expect(backBarIdx).toBeGreaterThan(-1);
+    expect(backBtnIdx).toBeGreaterThan(backBarIdx);
+    expect(headerIdx).toBeGreaterThan(backBtnIdx);
+
+    let soloBackClick: (() => void) | null = null;
+    soloCtrl.bind({
+      querySelector: (sel: string) =>
+        sel === '#btn-solo-back'
+          ? {
+              addEventListener: (ev: string, cb: () => void) => {
+                if (ev === 'click') soloBackClick = cb;
+              },
+            }
+          : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement);
+    expect(soloBackClick).not.toBeNull();
+    soloBackClick!();
+    expect(onBackToLobby).toHaveBeenCalledTimes(1);
 
     const tableMatch = menuHtml.match(/<table class="table" id="solo-leaderboard-table">([\s\S]*?)<\/table>/);
     expect(tableMatch).not.toBeNull();

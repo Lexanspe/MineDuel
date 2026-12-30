@@ -1055,4 +1055,36 @@ describe('Queue ETA display & online count roll animation', () => {
     expect(classicHtml).toContain('1190 Elo');
     expect(classicHtml).not.toContain('38.45s');
   });
+
+  it('renders top-left Back button before Private Room card for host and guest and navigates back without leaving the room', () => {
+    const leaveRoom = vi.fn();
+    const onLeaveRoom = vi.fn();
+    const onBack = vi.fn();
+    const room = makeRoom();
+    const hostSnap = makeSnapshot('u_host', room);
+    const guestSnap = makeSnapshot('u_guest', room);
+    const fakeClient = {
+      getSnapshot: () => hostSnap,
+      leaveRoom,
+    } as unknown as GameClient;
+
+    const roomView = new RoomViewController(fakeClient, () => {}, () => true, onLeaveRoom, onBack);
+
+    for (const snap of [hostSnap, guestSnap]) {
+      const html = roomView.render(snap);
+      const backBarIdx = html.indexOf('class="submenu-top-bar"');
+      const backBtnIdx = html.indexOf('id="btn-room-back"');
+      const cardIdx = html.indexOf('<section class="play-card room-card">');
+      expect(backBarIdx).toBeGreaterThan(-1);
+      expect(backBtnIdx).toBeGreaterThan(backBarIdx);
+      expect(cardIdx).toBeGreaterThan(backBtnIdx);
+    }
+
+    const backBtn = makeFakeElement();
+    roomView.bind(makeFakeRoot({ '#btn-room-back': backBtn }));
+    backBtn.dispatch('click');
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onLeaveRoom).not.toHaveBeenCalled();
+    expect(leaveRoom).not.toHaveBeenCalled();
+  });
 });

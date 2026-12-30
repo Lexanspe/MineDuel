@@ -14,6 +14,8 @@ import { isImeComposingKeyEvent } from './inputGuard';
 import { bindWheelNumberInputs } from './wheelNumberInput';
 
 const ROOM_CODE_COPIED_MS = 1600;
+const ROOM_ICON_BACK =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
 
 function renderCopyButtonContent(label: string, copied: boolean): string {
   if (copied) {
@@ -71,6 +73,7 @@ export class RoomViewController {
     private readonly onRerender: () => void,
     private readonly isAnimationsEnabled: () => boolean = () => true,
     private readonly onLeaveRoom?: () => void,
+    private readonly onBack?: () => void,
   ) {}
 
   setCustomModeOpen(open: boolean): void {
@@ -180,6 +183,11 @@ export class RoomViewController {
 
     return `
       <div class="room-page">
+        <div class="submenu-top-bar">
+          <button type="button" class="submenu-back-btn" id="btn-room-back" aria-label="Back to previous menu" title="Back">
+            ${ROOM_ICON_BACK}<span>Back</span>
+          </button>
+        </div>
         <section class="play-card room-card">
           <div class="play-card-head">
             <div class="room-title-group">
@@ -318,6 +326,10 @@ export class RoomViewController {
     this.disposeWheelInputs = null;
     const room = this.client.getSnapshot().room;
     if (!room) return;
+
+    root.querySelector('#btn-room-back')?.addEventListener('click', () => {
+      this.onBack?.();
+    });
 
     root.querySelector('#btn-copy-link')?.addEventListener('click', () => {
       const shareUrl = `${window.location.origin}${room.sharePath}`;

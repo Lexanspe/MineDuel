@@ -1148,6 +1148,11 @@ export class SoloViewController {
 
     return `
       <div class="stack" id="solo-menu-root">
+        <div class="submenu-top-bar">
+          <button type="button" class="submenu-back-btn" id="btn-solo-back" aria-label="Back to previous menu" title="Back">
+            ${CLEAN_ICON_BACK}<span>Back</span>
+          </button>
+        </div>
         <div class="card profile-header">
           <div class="row" style="gap:10px">
             <div>
@@ -1314,10 +1319,12 @@ export class SoloViewController {
   }
 
   bind(root: HTMLElement): void {
-    void this.onBackToLobby;
     this.disposeWheelInputs?.();
     this.disposeWheelInputs = null;
     if (this.subView === 'menu') {
+      root.querySelector('#btn-solo-back')?.addEventListener('click', () => {
+        this.onBackToLobby();
+      });
       root.querySelectorAll<HTMLElement>('[data-solo-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const next = btn.dataset.soloPreset as SoloPresetId | undefined;
