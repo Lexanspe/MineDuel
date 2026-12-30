@@ -8,6 +8,7 @@ import {
   DEFAULT_MATCH_WIPE_SPEED,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
+  hasStoredSoundVolume,
   loadAnimationsEnabled,
   loadBoardColors,
   loadColorsSynced,
@@ -617,7 +618,7 @@ const hydrateServerSettings = async (userId: string): Promise<void> => {
       soundEngine.setPreset(settings.soundPreset);
       saveSoundPreset(settings.soundPreset);
     }
-    if (pendingSettingsPatch.soundVolume === undefined) {
+    if (!hasStoredSoundVolume()) {
       soundEngine.setVolume(settings.soundVolume);
       saveSoundVolume(settings.soundVolume);
     }
@@ -2146,7 +2147,6 @@ const settingsView = new SettingsViewController({
   onChangeSoundVolume: (volume, commit) => {
     soundEngine.setVolume(volume);
     saveSoundVolume(volume);
-    scheduleSettingsSync({ soundVolume: volume }, commit ? 0 : 300);
     if (commit) {
       soundEngine.preview();
     }

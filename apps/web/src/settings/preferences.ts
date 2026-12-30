@@ -748,6 +748,17 @@ export function saveSoundPreset(preset: SoundPresetId): void {
   }
 }
 
+export function hasStoredSoundVolume(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SOUND_VOLUME_STORAGE_KEY);
+    if (raw === null) return false;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed);
+  } catch {
+    return false;
+  }
+}
+
 export function loadSoundVolume(): number {
   try {
     const raw = window.localStorage.getItem(SOUND_VOLUME_STORAGE_KEY);
@@ -1158,9 +1169,6 @@ function normalizePendingSettingsPatch(raw: unknown): Partial<UserSettings> {
   const out: { -readonly [K in keyof UserSettings]?: UserSettings[K] } = {};
   if (typeof src.soundPreset === 'string' && isSoundPresetId(src.soundPreset)) {
     out.soundPreset = src.soundPreset;
-  }
-  if (typeof src.soundVolume === 'number' && Number.isFinite(src.soundVolume)) {
-    out.soundVolume = Math.max(0, Math.min(1, src.soundVolume));
   }
   if (typeof src.enableAnimations === 'boolean') {
     out.enableAnimations = src.enableAnimations;

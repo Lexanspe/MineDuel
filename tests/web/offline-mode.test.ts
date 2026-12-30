@@ -203,7 +203,6 @@ describe('Offline Mode & Service Worker', () => {
       });
       expect(loadPendingSettingsSync()).toEqual({
         soundPreset: 'thock',
-        soundVolume: 1,
         enableAnimations: false,
         leftClickChord: true,
         matchProgressDisplay: 'opponent',

@@ -27,6 +27,7 @@ import {
   applySiteColorPreset,
   applySyncedColorState,
   deriveSitePaletteFromBoardColors,
+  hasStoredSoundVolume,
   loadBoardColors,
   loadColorsSynced,
   loadDangerAlertEnabled,
@@ -46,6 +47,7 @@ import {
   saveSiteColorPreset,
   saveSoloOpeningCurve,
   saveSoloWinCurve,
+  saveSoundVolume,
   type BoardColors,
   type SoloAnimationCurveConfig,
   type SoloWinCurveConfig,
@@ -159,6 +161,7 @@ describe('SettingsViewController', () => {
     expect(html).toContain('value="65"');
     expect(html).toContain('>65%</span>');
     expect(html).toMatch(/id="settings-audio-scope">Synced</);
+    expect(html).toMatch(/id="settings-volume-scope">Device</);
     expect(html).toMatch(/id="settings-account-scope">Synced</);
 
     for (const item of SOUND_PREVIEW_ITEMS) {
@@ -968,6 +971,34 @@ describe('SettingsViewController', () => {
     vi.advanceTimersByTime(5000);
     expect(feedbackEl.textContent).toBe('should-stay');
     vi.useRealTimers();
+  });
+
+  it('keeps master volume device-local with initial server fallback while keeping sound preset synced', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+
+    expect(hasStoredSoundVolume()).toBe(false);
+    saveSoundVolume(0);
+    expect(hasStoredSoundVolume()).toBe(true);
+    saveSoundVolume(0.35);
+    expect(hasStoredSoundVolume()).toBe(true);
+    store.set('ms_comp_sound_volume', 'not-a-number');
+    expect(hasStoredSoundVolume()).toBe(false);
+
+    const mainSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/main.ts'), 'utf8');
+    expect(mainSrc).not.toMatch(/scheduleSettingsSync\(\s*\{[^}]*soundVolume/);
+    expect(mainSrc).toContain('scheduleSettingsSync({ soundPreset: preset }, 0);');
+    expect(mainSrc).toMatch(/if\s*\(!hasStoredSoundVolume\(\)\)\s*\{\s*soundEngine\.setVolume\(settings\.soundVolume\);\s*saveSoundVolume\(settings\.soundVolume\);\s*\}/);
   });
 
   afterEach(() => {

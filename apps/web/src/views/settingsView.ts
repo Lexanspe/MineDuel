@@ -1137,11 +1137,10 @@ export class SettingsViewController {
         <section class="play-card settings-tab-panel" data-settings-panel="audio" role="tabpanel" aria-labelledby="tab-settings-audio"${this.activeTab === 'audio' ? '' : ' hidden'}>
           <div class="play-card-head">
             <h2 class="play-card-title" id="settings-audio-heading">Audio</h2>
-            <span class="settings-scope-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-audio-scope">${scope.text}</span>
           </div>
 
           <div class="settings-group">
-            <div class="settings-group-label">Sound Preset</div>
+            <div class="settings-group-label">Sound Preset <span class="settings-inline-tag${scope.cls ? ` ${scope.cls}` : ''}" id="settings-audio-scope">${scope.text}</span></div>
             <div class="settings-preset-row" role="group" aria-label="Sound preset">
               ${presetButtons}
             </div>
@@ -1149,7 +1148,7 @@ export class SettingsViewController {
           </div>
 
           <div class="settings-group settings-divider-top">
-            <div class="settings-group-label">Volume</div>
+            <div class="settings-group-label">Volume <span class="settings-inline-tag" id="settings-volume-scope">Device</span></div>
             <div class="settings-volume-row">
               <input
                 class="settings-volume-slider"
