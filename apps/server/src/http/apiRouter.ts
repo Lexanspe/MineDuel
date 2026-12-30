@@ -953,21 +953,6 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
         return;
       }
 
-      if (method === 'POST' && pathname === '/api/daily/regenerate') {
-        if (!deps.dailyService) {
-          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
-          return;
-        }
-        const { hasToken, user } = await resolveBearerUser(req);
-        if (!hasToken || !user) {
-          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
-          return;
-        }
-        const started = await deps.dailyService.regenerateTodayPuzzle(user);
-        sendJson(res, 200, started);
-        return;
-      }
-
       if (method === 'POST' && pathname === '/api/daily/submit') {
         if (!deps.dailyService) {
           sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });

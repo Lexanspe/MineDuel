@@ -9157,20 +9157,11 @@ body.replay-inspect-open {
   font-weight: 700;
 }
 
-.debug-daily-card,
 .debug-scenarios-card,
 .debug-controls-card {
   position: relative;
   z-index: 10;
   gap: 10px;
-}
-
-.debug-daily-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 .debug-scenario-list {

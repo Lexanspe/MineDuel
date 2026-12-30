@@ -874,7 +874,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
     }
   });
 
-  it('persists frozen DB puzzles across restarts, resets legacy daily data once while keeping login streaks, and overwrites today via /api/daily/regenerate', async () => {
+  it('persists frozen DB puzzles across restarts, resets legacy daily data once while keeping login streaks, and removes /api/daily/regenerate', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mineduel-daily-db-'));
     const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
     const seedStorage = new FileStorage(tmpDir);
@@ -1030,16 +1030,12 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(startAfterReload.initialRevealed).toEqual(start1.initialRevealed);
       expect(startAfterReload.initialFlagged).toEqual(start1.initialFlagged);
 
-      // Regenerate overwrites today's DB record and clears today's attempts.
+      // Removed temporary regenerate endpoint returns 404 and leaves today's frozen DB puzzle untouched.
       const regenRes = await fetch(`${server.url}/api/daily/regenerate`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${player.token}` },
       });
-      expect(regenRes.status).toBe(200);
-      const regenStart = (await regenRes.json()) as DailyStartResponse;
-      expect(regenStart.date).toBe('2026-12-30');
-      expect(regenStart.isPractice).toBe(false);
-      expect(regenStart.seed).not.toBe(start1.seed);
+      expect(regenRes.status).toBe(404);
 
       const startAfterRegen = (await (
         await fetch(`${server.url}/api/daily/start`, {
@@ -1047,10 +1043,10 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
           headers: { Authorization: `Bearer ${player.token}` },
         })
       ).json()) as DailyStartResponse;
-      expect(startAfterRegen.isPractice).toBe(false);
-      expect(startAfterRegen.seed).toBe(regenStart.seed);
-      expect(startAfterRegen.mines).toEqual(regenStart.mines);
-      expect(startAfterRegen.initialRevealed).toEqual(regenStart.initialRevealed);
+      expect(startAfterRegen.isPractice).toBe(true);
+      expect(startAfterRegen.seed).toBe(start1.seed);
+      expect(startAfterRegen.mines).toEqual(start1.mines);
+      expect(startAfterRegen.initialRevealed).toEqual(start1.initialRevealed);
     } finally {
       await server.close();
       await fs.rm(tmpDir, { recursive: true, force: true });

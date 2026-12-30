@@ -858,4 +858,91 @@ describe('DailyViewController', () => {
     expect(fakeRenderer.focusCellRegion).toHaveBeenCalledTimes(1);
     ctrl.destroy();
   });
+
+  it('starts the Daily timer immediately on Play, freezes on solve/fail, and resets on retry', () => {
+    let nowMs = 10_000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    try {
+      const startRes: DailyStartResponse = {
+        date: '2026-12-30',
+        nextResetAtMs: Date.UTC(2026, 11, 31, 0, 0, 0),
+        mode: 'no_guess',
+        boardConfig: { width: 3, height: 3, mines: 1 },
+        seed: 'timer-seed',
+        mines: [8],
+        startCell: { x: 0, y: 0 },
+        initialRevealed: [0, 1, 2, 3, 4, 5, 6],
+        initialFlagged: [],
+        remainingMines: 1,
+        remainingCells: 2,
+        focusRegion: { minX: 0, minY: 1, maxX: 2, maxY: 2 },
+        technique: 'subset',
+        puzzleVersion: 2,
+        threeBv: 1,
+        streaks: {
+          boardStreak: 0,
+          maxBoardStreak: 0,
+          lastBoardSolvedDate: null,
+          loginStreak: 1,
+          maxLoginStreak: 1,
+          lastLoginDate: '2026-12-30',
+          bestDailyTimeMs: null,
+          totalDailySolved: 0,
+        },
+        isPractice: false,
+      };
+      const client = {
+        getSnapshot: () => makeSnapshot(),
+        getServerNowMs: () => Date.UTC(2026, 11, 30, 12, 0, 0),
+      } as unknown as GameClient;
+      const ctrl = new DailyViewController(
+        client,
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        () => false,
+      );
+
+      ctrl.startFromPayload(startRes);
+      const internals = ctrl as unknown as {
+        session: {
+          getSnapshot: () => { elapsedMs: number; status: string };
+          reveal: (x: number, y: number) => { changed: boolean; won: boolean };
+        } | null;
+      };
+
+      // Timer runs immediately before any board click.
+      nowMs += 1500;
+      expect(internals.session!.getSnapshot().elapsedMs).toBe(1500);
+
+      // Solving freezes elapsed time.
+      const solved = internals.session!.reveal(1, 2);
+      expect(solved.won).toBe(true);
+      const frozenSolveMs = internals.session!.getSnapshot().elapsedMs;
+      expect(frozenSolveMs).toBe(1500);
+      nowMs += 2000;
+      expect(internals.session!.getSnapshot().elapsedMs).toBe(frozenSolveMs);
+
+      // Retry resets timer back to 0 and immediately ticks again.
+      ctrl.startFromPayload({ ...startRes, isPractice: true });
+      expect(internals.session!.getSnapshot().elapsedMs).toBe(0);
+      nowMs += 800;
+      expect(internals.session!.getSnapshot().elapsedMs).toBe(800);
+
+      // Failing (mine hit) also freezes elapsed time.
+      const hit = internals.session!.reveal(2, 2);
+      expect(hit.changed).toBe(true);
+      expect(internals.session!.getSnapshot().status).toBe('LOST_MINE');
+      const frozenFailMs = internals.session!.getSnapshot().elapsedMs;
+      expect(frozenFailMs).toBe(800);
+      nowMs += 2000;
+      expect(internals.session!.getSnapshot().elapsedMs).toBe(frozenFailMs);
+
+      ctrl.destroy();
+    } finally {
+      perfSpy.mockRestore();
+    }
+  });
 });

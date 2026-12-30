@@ -182,22 +182,6 @@ export class DailyService {
     };
   }
 
-  async regenerateTodayPuzzle(user: UserProfile): Promise<DailyStartResponse> {
-    await this.ensureMigrated();
-    const nowMs = this.config.clockNowMs();
-    const todayUtc = getUtcDateString(nowMs);
-    const puzzle = generateDailyPuzzle(todayUtc, {
-      seed: randomBytes(16).toString('hex'),
-      nowMs,
-    });
-    await this.storage.saveDailyPuzzle(puzzle);
-    await this.storage.deleteDailyAttemptsForDate(todayUtc);
-    const streaks =
-      (await this.recordLoginActivity(user.userId, nowMs)) ??
-      resolveDailyStreakSummary(undefined, todayUtc);
-    return this.buildStartResponse(puzzle, nowMs, false, streaks);
-  }
-
   private async getUserStreakSummary(userId: string, todayUtc = this.getTodayDate()): Promise<DailyStreakSummary> {
     const user = await this.storage.getUserById(userId);
     return resolveDailyStreakSummary(user?.dailyStreaks, todayUtc);

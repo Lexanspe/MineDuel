@@ -2755,20 +2755,6 @@ const debugLabView = new DebugLabViewController(
   () => numberColorMode,
   () => dangerAlertEnabled,
   () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
-  async () => {
-    if (!client.getSnapshot().user) {
-      await client.loginAsGuest();
-    }
-    const started = await client.regenerateDailyPuzzle();
-    dailyView.invalidateCache(true);
-    viewingDebugLab = false;
-    viewingProfile = false;
-    viewingSolo = false;
-    viewingSettings = false;
-    viewingReplay = false;
-    viewingDaily = true;
-    dailyView.startFromPayload(started);
-  },
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {

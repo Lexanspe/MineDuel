@@ -398,7 +398,7 @@ export class DailyViewController {
         ...(started.initialFlagged ? { initialFlagged: started.initialFlagged } : {}),
         threeBv: started.threeBv,
       },
-      startTimerImmediately: false,
+      startTimerImmediately: true,
     });
     this.subView = 'play';
     this.onEnterPlay?.();

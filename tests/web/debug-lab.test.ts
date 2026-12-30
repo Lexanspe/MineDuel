@@ -448,14 +448,7 @@ describe('Debug Scenario Sandbox', () => {
     ctrl.destroy();
   });
 
-  it('renders the temporary Generate New Puzzle button and invokes callback with loading guard', async () => {
-    let resolveGen!: () => void;
-    const onGenerateNewDailyPuzzle = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveGen = resolve;
-        }),
-    );
+  it('does not render the removed temporary Generate New Puzzle button', () => {
     const ctrl = new DebugLabViewController(
       () => {},
       () => true,
@@ -464,41 +457,11 @@ describe('Debug Scenario Sandbox', () => {
       undefined,
       undefined,
       () => true,
-      undefined,
-      onGenerateNewDailyPuzzle,
     );
 
     const html = ctrl.render();
-    expect(html).toContain('id="btn-debug-generate-daily-puzzle"');
-    expect(html).toContain('Generate New Puzzle');
-
-    const genBtn = { ...makeFakeElement('BUTTON'), disabled: false };
-    const errEl = makeFakeElement('DIV');
-    const fakeRoot = {
-      querySelector: (sel: string) =>
-        sel === '#btn-debug-generate-daily-puzzle'
-          ? genBtn
-          : sel === '#debug-daily-error'
-            ? errEl
-            : null,
-      querySelectorAll: () => [],
-    } as unknown as HTMLElement;
-
-    ctrl.bind(fakeRoot);
-    genBtn.dispatch('click', {});
-    expect(onGenerateNewDailyPuzzle).toHaveBeenCalledTimes(1);
-    expect(genBtn.disabled).toBe(true);
-    expect(genBtn.textContent).toBe('Generating...');
-
-    // Second click while generating is ignored.
-    genBtn.dispatch('click', {});
-    expect(onGenerateNewDailyPuzzle).toHaveBeenCalledTimes(1);
-
-    resolveGen();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(genBtn.disabled).toBe(false);
-    expect(genBtn.textContent).toBe('Generate New Puzzle');
+    expect(html).not.toContain('btn-debug-generate-daily-puzzle');
+    expect(html).not.toContain('Generate New Puzzle');
     ctrl.destroy();
   });
 });
