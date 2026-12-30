@@ -77,6 +77,22 @@ export function calculateSolved3BV(board: MineBoard, revealed: Uint8Array): numb
   return solved;
 }
 
+/**
+ * Remaining unsolved 3BV for a partially revealed puzzle snapshot (minimum 1).
+ */
+export function calculatePuzzle3BV(
+  board: MineBoard,
+  initialRevealed: readonly number[],
+): number {
+  const mask = new Uint8Array(board.totalCells);
+  for (const idx of initialRevealed) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < board.totalCells) {
+      mask[idx] = 1;
+    }
+  }
+  return Math.max(1, calculate3BV(board) - calculateSolved3BV(board, mask));
+}
+
 export function calculatePlayerMetrics(
   threeBv: number,
   elapsedMs: number,

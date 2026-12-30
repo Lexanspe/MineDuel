@@ -1,19 +1,20 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   applyChord,
   applyDailyStreakIncrement,
   applyFlag,
+  applyInitialPuzzleState,
   applyReveal,
+  buildBoardFromMines,
   calculatePlayerMetrics,
   createInitialPlayerState,
   DAILY_ARCHIVE_MIN_DATE,
-  DAILY_BOARD_CONFIG,
-  generateDailyBoard,
+  DAILY_PUZZLE_GENERATOR_VERSION,
+  generateDailyPuzzle,
   getNextUtcResetMs,
   getUtcDateString,
   isValidUtcDateString,
   resolveEffectiveDailyStreak,
-  type DailyBoardResult,
 } from '@minesweeper/core';
 import type {
   DailyActivityResponse,
@@ -32,6 +33,7 @@ import type {
   DailySubmitResponse,
   DailyVisibilityResponse,
   ReplayMove,
+  StoredDailyPuzzle,
   StoredReplay,
   UserProfile,
 } from '@minesweeper/protocol';
@@ -45,7 +47,6 @@ import {
   type StoredUser,
 } from '../storage/repository';
 
-const MAX_CACHED_BOARDS = 64;
 const MAX_DAILY_MOVES = 5000;
 
 export function emptyStoredDailyStreaks(): StoredDailyStreaks {
@@ -93,12 +94,25 @@ function sortDailyAttempts(attempts: readonly DailyAttemptRecord[]): DailyAttemp
 }
 
 export class DailyService {
-  private readonly boardCache = new Map<string, DailyBoardResult>();
+  private migrationPromise: Promise<void> | null = null;
+  private readonly inflightPuzzles = new Map<string, Promise<StoredDailyPuzzle>>();
 
   constructor(
     private readonly config: ServerConfig,
     private readonly storage: StorageRepository,
   ) {}
+
+  private ensureMigrated(): Promise<void> {
+    if (!this.migrationPromise) {
+      this.migrationPromise = this.storage
+        .resetLegacyDailyData(DAILY_ARCHIVE_MIN_DATE, DAILY_PUZZLE_GENERATOR_VERSION)
+        .catch((err) => {
+          this.migrationPromise = null;
+          throw err;
+        });
+    }
+    return this.migrationPromise;
+  }
 
   getTodayDate(): string {
     return getUtcDateString(this.config.clockNowMs());
@@ -116,17 +130,72 @@ export class DailyService {
     }
   }
 
-  getDailyBoard(dateStr: string): DailyBoardResult {
-    const cached = this.boardCache.get(dateStr);
-    if (cached) return cached;
-    const generated = generateDailyBoard(dateStr, this.config.dailySeedSalt);
-    this.boardCache.set(dateStr, generated);
-    while (this.boardCache.size > MAX_CACHED_BOARDS) {
-      const oldestKey = this.boardCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.boardCache.delete(oldestKey);
-    }
-    return generated;
+  async getOrCreateDailyPuzzle(dateStr: string): Promise<StoredDailyPuzzle> {
+    await this.ensureMigrated();
+    const existing = await this.storage.getDailyPuzzle(dateStr);
+    if (existing) return existing;
+
+    const inflight = this.inflightPuzzles.get(dateStr);
+    if (inflight) return inflight;
+
+    const task = (async (): Promise<StoredDailyPuzzle> => {
+      const generated = generateDailyPuzzle(dateStr, {
+        seed: randomBytes(16).toString('hex'),
+        nowMs: this.config.clockNowMs(),
+      });
+      const latest = await this.storage.getDailyPuzzle(dateStr);
+      if (latest) return latest;
+      await this.storage.saveDailyPuzzle(generated);
+      return generated;
+    })().finally(() => {
+      this.inflightPuzzles.delete(dateStr);
+    });
+
+    this.inflightPuzzles.set(dateStr, task);
+    return task;
+  }
+
+  private buildStartResponse(
+    puzzle: StoredDailyPuzzle,
+    nowMs: number,
+    isPractice: boolean,
+    streaks: DailyStreakSummary,
+  ): DailyStartResponse {
+    return {
+      date: puzzle.date,
+      nextResetAtMs: getNextUtcResetMs(nowMs),
+      isPractice,
+      mode: 'no_guess',
+      boardConfig: { ...puzzle.boardConfig },
+      seed: puzzle.seed,
+      mines: [...puzzle.mines],
+      startCell: { ...puzzle.startCell },
+      initialRevealed: [...puzzle.initialRevealed],
+      initialFlagged: [...puzzle.initialFlagged],
+      remainingMines: puzzle.remainingMines,
+      remainingCells: puzzle.remainingCells,
+      focusRegion: { ...puzzle.focusRegion },
+      technique: puzzle.technique,
+      puzzleVersion: puzzle.version,
+      threeBv: puzzle.threeBv,
+      streaks,
+    };
+  }
+
+  async regenerateTodayPuzzle(user: UserProfile): Promise<DailyStartResponse> {
+    await this.ensureMigrated();
+    const nowMs = this.config.clockNowMs();
+    const todayUtc = getUtcDateString(nowMs);
+    const puzzle = generateDailyPuzzle(todayUtc, {
+      seed: randomBytes(16).toString('hex'),
+      nowMs,
+    });
+    await this.storage.saveDailyPuzzle(puzzle);
+    await this.storage.deleteDailyAttemptsForDate(todayUtc);
+    const streaks =
+      (await this.recordLoginActivity(user.userId, nowMs)) ??
+      resolveDailyStreakSummary(undefined, todayUtc);
+    return this.buildStartResponse(puzzle, nowMs, false, streaks);
   }
 
   private async getUserStreakSummary(userId: string, todayUtc = this.getTodayDate()): Promise<DailyStreakSummary> {
@@ -190,12 +259,16 @@ export class DailyService {
     viewer: UserProfile | null,
     requestedDate?: string,
   ): Promise<DailyOverviewResponse> {
+    await this.ensureMigrated();
     const nowMs = this.config.clockNowMs();
     const todayUtc = getUtcDateString(nowMs);
     const date = requestedDate ? requestedDate.trim() : todayUtc;
     this.validatePlayableDate(date, todayUtc);
 
-    const attempts = await this.storage.getDailyAttempts(date);
+    const [puzzle, attempts] = await Promise.all([
+      this.getOrCreateDailyPuzzle(date),
+      this.storage.getDailyAttempts(date),
+    ]);
     const sorted = sortDailyAttempts(attempts);
     const viewerId = viewer?.userId ?? null;
     const leaderboard: DailyLeaderboardEntry[] = sorted.map((entry, idx) => ({
@@ -221,7 +294,11 @@ export class DailyService {
       todayUtc,
       nextResetAtMs: getNextUtcResetMs(nowMs),
       mode: 'no_guess',
-      boardConfig: { ...DAILY_BOARD_CONFIG },
+      boardConfig: { ...puzzle.boardConfig },
+      remainingMines: puzzle.remainingMines,
+      remainingCells: puzzle.remainingCells,
+      technique: puzzle.technique,
+      puzzleVersion: puzzle.version,
       myAttempt,
       myRank,
       streaks,
@@ -230,6 +307,7 @@ export class DailyService {
   }
 
   async getHistory(viewer: UserProfile | null): Promise<DailyHistoryResponse> {
+    await this.ensureMigrated();
     const nowMs = this.config.clockNowMs();
     const todayUtc = getUtcDateString(nowMs);
     if (!viewer) {
@@ -265,29 +343,22 @@ export class DailyService {
   }
 
   async startDaily(user: UserProfile, requestedDate?: string): Promise<DailyStartResponse> {
+    await this.ensureMigrated();
     const nowMs = this.config.clockNowMs();
     const todayUtc = getUtcDateString(nowMs);
     const date = requestedDate && requestedDate.trim() ? requestedDate.trim() : todayUtc;
     this.validatePlayableDate(date, todayUtc);
     const streaks = (await this.recordLoginActivity(user.userId, nowMs)) ?? resolveDailyStreakSummary(undefined, todayUtc);
-    const existing = await this.storage.getDailyAttempt(date, user.userId);
-    const daily = this.getDailyBoard(date);
+    const [existing, puzzle] = await Promise.all([
+      this.storage.getDailyAttempt(date, user.userId),
+      this.getOrCreateDailyPuzzle(date),
+    ]);
 
-    return {
-      date,
-      nextResetAtMs: getNextUtcResetMs(nowMs),
-      isPractice: existing !== null,
-      mode: 'no_guess',
-      boardConfig: { ...DAILY_BOARD_CONFIG },
-      seed: daily.seed,
-      mines: [...daily.mines],
-      startCell: { ...daily.startCell },
-      threeBv: daily.threeBv,
-      streaks,
-    };
+    return this.buildStartResponse(puzzle, nowMs, existing !== null, streaks);
   }
 
   async submitAttempt(user: UserProfile, req: DailySubmitRequest): Promise<DailySubmitResponse> {
+    await this.ensureMigrated();
     const nowMs = this.config.clockNowMs();
     const todayUtc = getUtcDateString(nowMs);
     const date = typeof req.date === 'string' ? req.date.trim() : '';
@@ -296,22 +367,16 @@ export class DailyService {
       throw new AuthError('INVALID_PAYLOAD', 'Invalid daily moves payload', 400);
     }
 
-    const daily = this.getDailyBoard(date);
-    const board = daily.board;
+    const puzzle = await this.getOrCreateDailyPuzzle(date);
+    const board = buildBoardFromMines(
+      puzzle.boardConfig,
+      puzzle.seed,
+      puzzle.mines,
+      puzzle.startCell,
+    );
     const state = createInitialPlayerState(board);
-    const normalizedMoves: ReplayMove[] = [
-      {
-        userId: user.userId,
-        offsetMs: 0,
-        type: 'auto_start',
-        x: board.startCell.x,
-        y: board.startCell.y,
-      },
-    ];
-
-    applyReveal(board, state, board.startCell.x, board.startCell.y, 'no_guess', 0, {
-      isAutoStart: true,
-    });
+    applyInitialPuzzleState(board, state, puzzle.initialRevealed, puzzle.initialFlagged);
+    const normalizedMoves: ReplayMove[] = [];
 
     let lastOffsetMs = 0;
     let userForfeited = Boolean(req.forfeited);
@@ -375,7 +440,7 @@ export class DailyService {
         : 0;
     const elapsedMs = Math.max(1, lastOffsetMs, rawElapsed);
     const totalClicks = state.clicks.left + state.clicks.right + state.clicks.chord;
-    const metrics = calculatePlayerMetrics(daily.threeBv, elapsedMs, 0, state.clicks, true);
+    const metrics = calculatePlayerMetrics(puzzle.threeBv, elapsedMs, 0, state.clicks, true);
     const timeMs = won ? elapsedMs : null;
 
     const storedUser = await this.storage.getUserById(user.userId);
@@ -395,11 +460,14 @@ export class DailyService {
       roundNumber: 1,
       mode: 'no_guess',
       isRanked: false,
-      boardConfig: { ...DAILY_BOARD_CONFIG },
-      seed: daily.seed,
-      mines: [...daily.mines],
-      startCell: { ...daily.startCell },
-      threeBv: daily.threeBv,
+      boardConfig: { ...puzzle.boardConfig },
+      seed: puzzle.seed,
+      mines: [...puzzle.mines],
+      startCell: { ...puzzle.startCell },
+      initialRevealed: [...puzzle.initialRevealed],
+      initialFlagged: [...puzzle.initialFlagged],
+      focusRegion: { ...puzzle.focusRegion },
+      threeBv: puzzle.threeBv,
       noGuessFallback: false,
       createdAtMs: nowMs,
       players: [
@@ -421,7 +489,7 @@ export class DailyService {
           elapsedMs,
           penaltyMs: 0,
           finalTimeMs: won ? elapsedMs : null,
-          threeBv: daily.threeBv,
+          threeBv: puzzle.threeBv,
           threeBvPerSec: won ? metrics.threeBvPerSec : 0,
           efficiency: won ? metrics.efficiency : 0,
           clicks: { ...state.clicks },
@@ -459,7 +527,7 @@ export class DailyService {
         status,
         timeMs,
         clicks: totalClicks,
-        threeBv: daily.threeBv,
+        threeBv: puzzle.threeBv,
         threeBvPerSec: won ? metrics.threeBvPerSec : 0,
         attempt: updatedExisting,
         myRank: rankIdx >= 0 ? rankIdx + 1 : null,
@@ -476,7 +544,7 @@ export class DailyService {
       status,
       timeMs,
       clicks: totalClicks,
-      threeBv: daily.threeBv,
+      threeBv: puzzle.threeBv,
       threeBvPerSec: won ? metrics.threeBvPerSec : 0,
       finishedAt: nowMs,
       replayId,
@@ -499,7 +567,7 @@ export class DailyService {
       status,
       timeMs,
       clicks: totalClicks,
-      threeBv: daily.threeBv,
+      threeBv: puzzle.threeBv,
       threeBvPerSec: record.threeBvPerSec,
       attempt: record,
       myRank: rankIdx >= 0 ? rankIdx + 1 : null,

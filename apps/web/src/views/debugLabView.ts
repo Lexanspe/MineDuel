@@ -93,6 +93,8 @@ export class DebugLabViewController {
   private lastRenderedScrubberVal = '';
   private renderers: { A: BoardRenderer | null; B: BoardRenderer | null } = { A: null, B: null };
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private generatingDaily = false;
+  private dailyGenError = '';
 
   constructor(
     private readonly onBack: () => void,
@@ -103,6 +105,7 @@ export class DebugLabViewController {
     private readonly getNumberColorMode?: () => NumberColorMode,
     private readonly isDangerAlertEnabled?: () => boolean,
     private readonly isExternalModalOpen?: () => boolean,
+    private readonly onGenerateNewDailyPuzzle?: () => Promise<void> | void,
   ) {}
 
   private getActiveScenario(): DebugScenarioDefinition {
@@ -643,6 +646,17 @@ export class DebugLabViewController {
           </div>
         </div>
 
+        <section class="play-card debug-daily-card" aria-label="Daily puzzle playtest">
+          <div class="debug-daily-row">
+            <div>
+              <strong style="font-size:13.5px">Daily Puzzle Playtest</strong>
+              <p class="muted debug-scenario-summary" style="margin-top:2px">Temporary tool: generates a fresh solver-verified puzzle, overwrites today's DB record, and opens it immediately.</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-debug-generate-daily-puzzle"${this.generatingDaily ? ' disabled' : ''}>${this.generatingDaily ? 'Generating...' : 'Generate New Puzzle'}</button>
+          </div>
+          <div class="toast-error" id="debug-daily-error"${this.dailyGenError ? '' : ' hidden'} style="margin:0">${escapeHtml(this.dailyGenError)}</div>
+        </section>
+
         <section class="play-card debug-scenarios-card" aria-label="Test scenarios">
           <div class="debug-scenario-list" role="group" aria-label="Select debug scenario">
             ${DEBUG_SCENARIOS.map((s) => {
@@ -713,6 +727,34 @@ export class DebugLabViewController {
     root.querySelector('#btn-debug-back')?.addEventListener('click', () => {
       this.stopPlaybackRaf();
       this.onBack();
+    });
+
+    const genBtn = root.querySelector('#btn-debug-generate-daily-puzzle') as HTMLButtonElement | null;
+    genBtn?.addEventListener('click', () => {
+      if (this.generatingDaily || !this.onGenerateNewDailyPuzzle) return;
+      this.generatingDaily = true;
+      this.dailyGenError = '';
+      genBtn.disabled = true;
+      genBtn.textContent = 'Generating...';
+      const errEl = root.querySelector('#debug-daily-error') as HTMLElement | null;
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+      Promise.resolve(this.onGenerateNewDailyPuzzle())
+        .catch((err: unknown) => {
+          this.dailyGenError =
+            err instanceof Error && err.message ? err.message : 'Failed to generate daily puzzle';
+          if (errEl) {
+            errEl.textContent = this.dailyGenError;
+            errEl.hidden = false;
+          }
+        })
+        .finally(() => {
+          this.generatingDaily = false;
+          genBtn.disabled = false;
+          genBtn.textContent = 'Generate New Puzzle';
+        });
     });
 
     root.querySelectorAll<HTMLButtonElement>('[data-debug-scenario]').forEach((btn) => {

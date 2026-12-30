@@ -1,6 +1,39 @@
 import { buildBoardFromMines, cellIndex, forEachNeighbor, generateClassicBoard, getMineIndices, indexToPoint } from './board';
 import { createPrng, deriveSubSeed } from './prng';
-import type { CoreBoardConfig, CorePoint, MineBoard } from './types';
+import type { CoreBoardConfig, CorePoint, DailyPuzzleTechnique, MineBoard } from './types';
+
+export type PuzzleOpeningTechnique = 'none' | 'tier1' | DailyPuzzleTechnique;
+
+export interface PuzzleStateAnalysis {
+  readonly solvable: boolean;
+  readonly timedOut: boolean;
+  readonly openingHasTier1: boolean;
+  readonly openingTechnique: PuzzleOpeningTechnique;
+  readonly deductionSteps: number;
+  readonly usedMinecount: boolean;
+  readonly usedTank: boolean;
+  readonly usedSubset: boolean;
+  readonly remainingMines: number;
+  readonly remainingUnknown: number;
+  readonly remainingSafeCells: number;
+}
+
+export interface PuzzleCheckpointCandidate {
+  readonly initialRevealed: readonly number[];
+  readonly initialFlagged: readonly number[];
+  readonly remainingMines: number;
+  readonly remainingUnknown: number;
+  readonly remainingSafeCells: number;
+  readonly openingTechnique: DailyPuzzleTechnique;
+}
+
+export interface CollectPuzzleCandidatesOptions extends SolveOptions {
+  readonly minRemainingMines?: number;
+  readonly maxRemainingMines?: number;
+  readonly minRemainingSafe?: number;
+  readonly minRemainingUnknown?: number;
+  readonly maxRemainingUnknown?: number;
+}
 
 export interface SolveOptions {
   readonly deadlineMs?: number;
@@ -56,25 +89,57 @@ function arrayDifference(a: readonly number[], bSet: Set<number>): number[] {
   return out;
 }
 
-/**
- * Pure logical Minesweeper solver.
- * Tier 1: Single-constraint deduction.
- * Tier 2: Pairwise overlapping subset/difference deduction.
- * Tier 3: Connected-component Tank backtracking + global minecount DP.
- *
- * Only reads board.adjCounts / board.mines when revealing a cell that has been
- * logically proven SAFE — making false-positive solvability claims impossible.
- */
-export function solveNoGuess(
+interface SolverInitialStateStart {
+  readonly kind: 'start';
+  readonly startX: number;
+  readonly startY: number;
+}
+
+interface SolverInitialStatePuzzle {
+  readonly kind: 'puzzle';
+  readonly initialRevealed: readonly number[];
+  readonly initialFlagged: readonly number[];
+}
+
+interface InternalSolverOptions extends SolveOptions {
+  readonly trackTechniques?: boolean;
+  readonly captureCheckpoints?: boolean;
+  readonly minRemainingMines?: number;
+  readonly maxRemainingMines?: number;
+  readonly minRemainingSafe?: number;
+  readonly minRemainingUnknown?: number;
+  readonly maxRemainingUnknown?: number;
+}
+
+interface InternalSolveOutput extends SolveResult {
+  readonly openingHasTier1: boolean;
+  readonly openingTechnique: PuzzleOpeningTechnique;
+  readonly deductionSteps: number;
+  readonly usedMinecount: boolean;
+  readonly usedTank: boolean;
+  readonly usedSubset: boolean;
+  readonly initialRemainingMines: number;
+  readonly initialRemainingUnknown: number;
+  readonly initialRemainingSafeCells: number;
+  readonly candidates: PuzzleCheckpointCandidate[];
+}
+
+function runLogicalSolver(
   board: MineBoard,
-  startX: number,
-  startY: number,
-  options: SolveOptions = {},
-): SolveResult {
+  initial: SolverInitialStateStart | SolverInitialStatePuzzle,
+  options: InternalSolverOptions = {},
+): InternalSolveOutput {
   const nowFn = options.nowMs ?? defaultNowMs;
   const deadlineMs = options.deadlineMs ?? Number.POSITIVE_INFINITY;
   const maxTankVars = options.maxTankVars ?? 22;
   const maxNodesPerComponent = options.maxNodesPerComponent ?? 4096;
+  const trackTechniques = options.trackTechniques === true;
+  const captureCheckpoints = options.captureCheckpoints === true;
+  const minRemainingMines = options.minRemainingMines ?? 2;
+  const maxRemainingMines = options.maxRemainingMines ?? 6;
+  const minRemainingSafe = options.minRemainingSafe ?? 2;
+  const minRemainingUnknown = options.minRemainingUnknown ?? 5;
+  const maxRemainingUnknown = options.maxRemainingUnknown ?? 28;
 
   const { width, height, totalCells, totalSafeCells } = board;
   const state = new Uint8Array(totalCells);
@@ -107,12 +172,81 @@ export function solveNoGuess(
     }
   };
 
-  const startIdx = cellIndex(width, startX, startY);
-  if (board.mines[startIdx] === 1) {
-    return { solvable: false, timedOut: false, progressSafeCount: 0, stuckFrontier: [] };
+  if (initial.kind === 'start') {
+    const startIdx = cellIndex(width, initial.startX, initial.startY);
+    if (board.mines[startIdx] === 1) {
+      return {
+        solvable: false,
+        timedOut: false,
+        progressSafeCount: 0,
+        stuckFrontier: [],
+        openingHasTier1: false,
+        openingTechnique: 'none',
+        deductionSteps: 0,
+        usedMinecount: false,
+        usedTank: false,
+        usedSubset: false,
+        initialRemainingMines: board.mineCount,
+        initialRemainingUnknown: totalCells,
+        initialRemainingSafeCells: totalSafeCells,
+        candidates: [],
+      };
+    }
+    revealSafe(startIdx);
+  } else {
+    for (const idx of initial.initialRevealed) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= totalCells || board.mines[idx] === 1) {
+        return {
+          solvable: false,
+          timedOut: false,
+          progressSafeCount: revealedSafeCount,
+          stuckFrontier: [],
+          openingHasTier1: false,
+          openingTechnique: 'none',
+          deductionSteps: 0,
+          usedMinecount: false,
+          usedTank: false,
+          usedSubset: false,
+          initialRemainingMines: board.mineCount,
+          initialRemainingUnknown: totalCells,
+          initialRemainingSafeCells: totalSafeCells,
+          candidates: [],
+        };
+      }
+      if (state[idx] === UNKNOWN) {
+        state[idx] = REVEALED;
+        revealedSafeCount++;
+      }
+    }
+    for (const idx of initial.initialFlagged) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= totalCells || board.mines[idx] !== 1) {
+        return {
+          solvable: false,
+          timedOut: false,
+          progressSafeCount: revealedSafeCount,
+          stuckFrontier: [],
+          openingHasTier1: false,
+          openingTechnique: 'none',
+          deductionSteps: 0,
+          usedMinecount: false,
+          usedTank: false,
+          usedSubset: false,
+          initialRemainingMines: board.mineCount,
+          initialRemainingUnknown: totalCells,
+          initialRemainingSafeCells: totalSafeCells,
+          candidates: [],
+        };
+      }
+      if (state[idx] === UNKNOWN) {
+        state[idx] = KNOWN_MINE;
+        knownMineCount++;
+      }
+    }
   }
 
-  revealSafe(startIdx);
+  const initialRemainingMines = board.mineCount - knownMineCount;
+  const initialRemainingUnknown = totalCells - revealedSafeCount - knownMineCount;
+  const initialRemainingSafeCells = totalSafeCells - revealedSafeCount;
 
   const buildConstraints = (): { constraints: Constraint[]; frontierUnknownSet: Set<number> } => {
     const dedup = new Set<string>();
@@ -163,6 +297,25 @@ export function solveNoGuess(
     return progressed;
   };
 
+  const snapshotState = (): { revealed: number[]; flagged: number[] } => {
+    const revealed: number[] = [];
+    const flagged: number[] = [];
+    for (let i = 0; i < totalCells; i++) {
+      if (state[i] === REVEALED) revealed.push(i);
+      else if (state[i] === KNOWN_MINE) flagged.push(i);
+    }
+    return { revealed, flagged };
+  };
+
+  let waveIndex = 0;
+  let deductionSteps = 0;
+  let openingHasTier1 = false;
+  let openingTechnique: PuzzleOpeningTechnique = 'none';
+  let usedMinecount = false;
+  let usedTank = false;
+  let usedSubset = false;
+  const candidates: PuzzleCheckpointCandidate[] = [];
+
   while (revealedSafeCount < totalSafeCells) {
     if (nowFn() >= deadlineMs) {
       timedOut = true;
@@ -172,22 +325,35 @@ export function solveNoGuess(
     const { constraints, frontierUnknownSet } = buildConstraints();
     const remainingMines = board.mineCount - knownMineCount;
     const totalUnknown = totalCells - revealedSafeCount - knownMineCount;
+    const remainingSafe = totalSafeCells - revealedSafeCount;
 
     // Trivial global check when there are no frontier constraints.
     if (constraints.length === 0) {
       if (totalUnknown > 0 && remainingMines === 0) {
+        if (waveIndex === 0) {
+          openingHasTier1 = true;
+          openingTechnique = 'tier1';
+        }
         for (let i = 0; i < totalCells; i++) {
           if (state[i] === UNKNOWN) revealSafe(i);
         }
+        waveIndex++;
+        deductionSteps++;
         continue;
       }
       if (totalUnknown > 0 && remainingMines === totalUnknown) {
+        if (waveIndex === 0) {
+          openingHasTier1 = true;
+          openingTechnique = 'tier1';
+        }
         for (let i = 0; i < totalCells; i++) {
           if (state[i] === UNKNOWN) {
             state[i] = KNOWN_MINE;
             knownMineCount++;
           }
         }
+        waveIndex++;
+        deductionSteps++;
         continue;
       }
       break;
@@ -203,7 +369,31 @@ export function solveNoGuess(
         for (const v of c.vars) tier1Mine.add(v);
       }
     }
-    if (applyDeductions(tier1Safe, tier1Mine)) continue;
+    if (applyDeductions(tier1Safe, tier1Mine)) {
+      if (waveIndex === 0) {
+        openingHasTier1 = true;
+        openingTechnique = 'tier1';
+      }
+      waveIndex++;
+      deductionSteps++;
+      continue;
+    }
+
+    // At this point Tier 1 stalled cleanly — snapshot if this fits puzzle criteria.
+    const pendingCheckpoint =
+      captureCheckpoints &&
+      remainingMines >= minRemainingMines &&
+      remainingMines <= maxRemainingMines &&
+      remainingSafe >= minRemainingSafe &&
+      totalUnknown >= minRemainingUnknown &&
+      totalUnknown <= maxRemainingUnknown
+        ? {
+            ...snapshotState(),
+            remainingMines,
+            remainingUnknown: totalUnknown,
+            remainingSafeCells: remainingSafe,
+          }
+        : null;
 
     // Tier 2: Pairwise overlapping subset/difference deduction.
     const varToConstraints = new Map<number, number[]>();
@@ -252,7 +442,25 @@ export function solveNoGuess(
         }
       }
     }
-    if (applyDeductions(tier2Safe, tier2Mine)) continue;
+    if (applyDeductions(tier2Safe, tier2Mine)) {
+      usedSubset = true;
+      if (waveIndex === 0) {
+        openingTechnique = 'subset';
+      }
+      if (pendingCheckpoint) {
+        candidates.push({
+          initialRevealed: pendingCheckpoint.revealed,
+          initialFlagged: pendingCheckpoint.flagged,
+          remainingMines: pendingCheckpoint.remainingMines,
+          remainingUnknown: pendingCheckpoint.remainingUnknown,
+          remainingSafeCells: pendingCheckpoint.remainingSafeCells,
+          openingTechnique: 'subset',
+        });
+      }
+      waveIndex++;
+      deductionSteps++;
+      continue;
+    }
 
     // Tier 3: Connected-component Tank backtracking + global minecount DP.
     const frontierUnknowns = Array.from(frontierUnknownSet);
@@ -260,9 +468,25 @@ export function solveNoGuess(
 
     // Global immediate check on non-frontier cells.
     if (nonFrontierCount > 0 && remainingMines === 0) {
+      usedMinecount = true;
+      if (waveIndex === 0) {
+        openingTechnique = 'minecount';
+      }
+      if (pendingCheckpoint) {
+        candidates.push({
+          initialRevealed: pendingCheckpoint.revealed,
+          initialFlagged: pendingCheckpoint.flagged,
+          remainingMines: pendingCheckpoint.remainingMines,
+          remainingUnknown: pendingCheckpoint.remainingUnknown,
+          remainingSafeCells: pendingCheckpoint.remainingSafeCells,
+          openingTechnique: 'minecount',
+        });
+      }
       for (let i = 0; i < totalCells; i++) {
         if (state[i] === UNKNOWN && !frontierUnknownSet.has(i)) revealSafe(i);
       }
+      waveIndex++;
+      deductionSteps++;
       continue;
     }
 
@@ -280,8 +504,10 @@ export function solveNoGuess(
 
     const components: ComponentInfo[] = [];
     let anyTruncated = false;
-    const tier3Safe = new Set<number>();
-    const tier3Mine = new Set<number>();
+    const localTier3Safe = new Set<number>();
+    const localTier3Mine = new Set<number>();
+    const globalTier3Safe = new Set<number>();
+    const globalTier3Mine = new Set<number>();
 
     for (const startVar of frontierUnknowns) {
       if (visitedVar.has(startVar)) continue;
@@ -346,8 +572,10 @@ export function solveNoGuess(
       let nodes = 0;
       let aborted = false;
       let totalSolutions = 0;
-      const globalMinForComp = Math.max(0, remainingMines - (totalUnknown - n));
-      const globalMaxForComp = Math.min(n, remainingMines);
+      // When classifying minecount vs local Tank deductions, avoid global pruning inside DFS
+      // so localSafeMask/localMineMask reflect purely local constraint consequences.
+      const globalMinForComp = trackTechniques ? 0 : Math.max(0, remainingMines - (totalUnknown - n));
+      const globalMaxForComp = trackTechniques ? n : Math.min(n, remainingMines);
 
       const pickNextVar = (): number => {
         let best = -1;
@@ -451,8 +679,8 @@ export function solveNoGuess(
 
       for (let i = 0; i < n; i++) {
         const bit = 1 << i;
-        if ((localSafeMask & bit) !== 0) tier3Safe.add(compVars[i]!);
-        if ((localMineMask & bit) !== 0) tier3Mine.add(compVars[i]!);
+        if ((localSafeMask & bit) !== 0) localTier3Safe.add(compVars[i]!);
+        if ((localMineMask & bit) !== 0) localTier3Mine.add(compVars[i]!);
       }
 
       components.push({
@@ -518,11 +746,11 @@ export function solveNoGuess(
       if (nonFrontierCount > 0) {
         if (minFrontierMines === remainingMines) {
           for (let i = 0; i < totalCells; i++) {
-            if (state[i] === UNKNOWN && !frontierUnknownSet.has(i)) tier3Safe.add(i);
+            if (state[i] === UNKNOWN && !frontierUnknownSet.has(i)) globalTier3Safe.add(i);
           }
         } else if (maxFrontierMines + nonFrontierCount === remainingMines) {
           for (let i = 0; i < totalCells; i++) {
-            if (state[i] === UNKNOWN && !frontierUnknownSet.has(i)) tier3Mine.add(i);
+            if (state[i] === UNKNOWN && !frontierUnknownSet.has(i)) globalTier3Mine.add(i);
           }
         }
       }
@@ -565,14 +793,57 @@ export function solveNoGuess(
         if (anyFeasible) {
           for (let bi = 0; bi < n; bi++) {
             const bit = 1 << bi;
-            if ((gSafeMask & bit) !== 0) tier3Safe.add(comp.vars[bi]!);
-            if ((gMineMask & bit) !== 0) tier3Mine.add(comp.vars[bi]!);
+            if ((gSafeMask & bit) !== 0) globalTier3Safe.add(comp.vars[bi]!);
+            if ((gMineMask & bit) !== 0) globalTier3Mine.add(comp.vars[bi]!);
           }
         }
       }
     }
 
-    if (applyDeductions(tier3Safe, tier3Mine)) continue;
+    let hasGlobalOnlyDeduction = false;
+    for (const idx of globalTier3Safe) {
+      if (!localTier3Safe.has(idx) && state[idx] === UNKNOWN) {
+        hasGlobalOnlyDeduction = true;
+        break;
+      }
+    }
+    if (!hasGlobalOnlyDeduction) {
+      for (const idx of globalTier3Mine) {
+        if (!localTier3Mine.has(idx) && state[idx] === UNKNOWN) {
+          hasGlobalOnlyDeduction = true;
+          break;
+        }
+      }
+    }
+    const hasLocalDeduction = localTier3Safe.size > 0 || localTier3Mine.size > 0;
+
+    const mergedSafe = new Set<number>(localTier3Safe);
+    for (const idx of globalTier3Safe) mergedSafe.add(idx);
+    const mergedMine = new Set<number>(localTier3Mine);
+    for (const idx of globalTier3Mine) mergedMine.add(idx);
+
+    if (applyDeductions(mergedSafe, mergedMine)) {
+      const waveTech: DailyPuzzleTechnique =
+        !hasLocalDeduction && hasGlobalOnlyDeduction ? 'minecount' : 'tank';
+      if (hasLocalDeduction) usedTank = true;
+      if (hasGlobalOnlyDeduction) usedMinecount = true;
+      if (waveIndex === 0) {
+        openingTechnique = waveTech;
+      }
+      if (pendingCheckpoint) {
+        candidates.push({
+          initialRevealed: pendingCheckpoint.revealed,
+          initialFlagged: pendingCheckpoint.flagged,
+          remainingMines: pendingCheckpoint.remainingMines,
+          remainingUnknown: pendingCheckpoint.remainingUnknown,
+          remainingSafeCells: pendingCheckpoint.remainingSafeCells,
+          openingTechnique: waveTech,
+        });
+      }
+      waveIndex++;
+      deductionSteps++;
+      continue;
+    }
 
     // Stuck: cannot make further logical progress without guessing.
     break;
@@ -584,7 +855,94 @@ export function solveNoGuess(
     const { frontierUnknownSet } = buildConstraints();
     stuckFrontier = Array.from(frontierUnknownSet);
   }
-  return { solvable, timedOut, progressSafeCount: revealedSafeCount, stuckFrontier };
+  return {
+    solvable,
+    timedOut,
+    progressSafeCount: revealedSafeCount,
+    stuckFrontier,
+    openingHasTier1,
+    openingTechnique,
+    deductionSteps,
+    usedMinecount,
+    usedTank,
+    usedSubset,
+    initialRemainingMines,
+    initialRemainingUnknown,
+    initialRemainingSafeCells,
+    candidates,
+  };
+}
+
+/**
+ * Pure logical Minesweeper solver.
+ * Tier 1: Single-constraint deduction.
+ * Tier 2: Pairwise overlapping subset/difference deduction.
+ * Tier 3: Connected-component Tank backtracking + global minecount DP.
+ *
+ * Only reads board.adjCounts / board.mines when revealing a cell that has been
+ * logically proven SAFE — making false-positive solvability claims impossible.
+ */
+export function solveNoGuess(
+  board: MineBoard,
+  startX: number,
+  startY: number,
+  options: SolveOptions = {},
+): SolveResult {
+  const res = runLogicalSolver(board, { kind: 'start', startX, startY }, options);
+  return {
+    solvable: res.solvable,
+    timedOut: res.timedOut,
+    progressSafeCount: res.progressSafeCount,
+    stuckFrontier: res.stuckFrontier,
+  };
+}
+
+/**
+ * Verifies a partially revealed/flagged puzzle state using the exact 3-tier solver
+ * with global-pruning-free local Tank classification so minecount vs local Tank
+ * deductions are classified accurately.
+ */
+export function analyzePuzzleState(
+  board: MineBoard,
+  initialRevealed: readonly number[],
+  initialFlagged: readonly number[],
+  options: SolveOptions = {},
+): PuzzleStateAnalysis {
+  const res = runLogicalSolver(
+    board,
+    { kind: 'puzzle', initialRevealed, initialFlagged },
+    { ...options, trackTechniques: true },
+  );
+  return {
+    solvable: res.solvable,
+    timedOut: res.timedOut,
+    openingHasTier1: res.openingHasTier1,
+    openingTechnique: res.openingTechnique,
+    deductionSteps: res.deductionSteps,
+    usedMinecount: res.usedMinecount,
+    usedTank: res.usedTank,
+    usedSubset: res.usedSubset,
+    remainingMines: res.initialRemainingMines,
+    remainingUnknown: res.initialRemainingUnknown,
+    remainingSafeCells: res.initialRemainingSafeCells,
+  };
+}
+
+/**
+ * Runs the forward 3-tier logical solver from board.startCell and captures midgame/endgame
+ * snapshots whenever Tier 1 stalls and Tier 2/3 (subset/tank/minecount) breaks the deadlock.
+ * Returns [] if the board is not 100% logically solvable.
+ */
+export function collectPuzzleCandidatesFromBoard(
+  board: MineBoard,
+  options: CollectPuzzleCandidatesOptions = {},
+): PuzzleCheckpointCandidate[] {
+  const res = runLogicalSolver(
+    board,
+    { kind: 'start', startX: board.startCell.x, startY: board.startCell.y },
+    { ...options, trackTechniques: true, captureCheckpoints: true },
+  );
+  return res.solvable ? res.candidates : [];
 }
 
 function tryRepairBoard(

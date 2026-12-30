@@ -512,6 +512,25 @@ export class GameClient {
     return data as DailyStartResponse;
   }
 
+  async regenerateDailyPuzzle(): Promise<DailyStartResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/regenerate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to regenerate daily puzzle');
+    }
+    return data as DailyStartResponse;
+  }
+
   async fetchDailyHistory(): Promise<DailyHistoryResponse> {
     const headers: Record<string, string> = {};
     if (this.state.token) {

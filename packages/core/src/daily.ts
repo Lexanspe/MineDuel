@@ -1,8 +1,15 @@
-import { cellIndex, generateClassicBoard, getMineIndices } from './board';
-import { calculate3BV } from './metrics';
+import { cellIndex, createInitialPlayerState, generateClassicBoard, getMineIndices } from './board';
+import { applyReveal } from './floodFill';
+import { calculate3BV, calculatePuzzle3BV } from './metrics';
 import { deriveSubSeed, hashSeed } from './prng';
-import { solveNoGuess } from './solver';
-import type { CoreBoardConfig, CorePoint, MineBoard } from './types';
+import { analyzePuzzleState, collectPuzzleCandidatesFromBoard, solveNoGuess } from './solver';
+import type {
+  CoreBoardConfig,
+  CorePoint,
+  DailyPuzzleFocusRegion,
+  DailyPuzzleTechnique,
+  MineBoard,
+} from './types';
 
 export const DAILY_BOARD_CONFIG: CoreBoardConfig = Object.freeze({
   width: 16,
@@ -10,6 +17,7 @@ export const DAILY_BOARD_CONFIG: CoreBoardConfig = Object.freeze({
   mines: 40,
 });
 
+export const DAILY_PUZZLE_GENERATOR_VERSION = 2;
 export const DEFAULT_DAILY_SALT = 'mineduel-daily-v1';
 
 const UTC_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -176,7 +184,271 @@ export function resolveEffectiveDailyStreak(
   return 0;
 }
 
-export const DAILY_ARCHIVE_MIN_DATE = '2024-01-01';
+export interface DailyPuzzleSnapshot {
+  readonly date: string;
+  readonly version: number;
+  readonly boardConfig: CoreBoardConfig;
+  readonly seed: string;
+  readonly mines: readonly number[];
+  readonly startCell: CorePoint;
+  readonly initialRevealed: readonly number[];
+  readonly initialFlagged: readonly number[];
+  readonly remainingMines: number;
+  readonly remainingCells: number;
+  readonly remainingSafeCells: number;
+  readonly threeBv: number;
+  readonly focusRegion: DailyPuzzleFocusRegion;
+  readonly technique: DailyPuzzleTechnique;
+  readonly generatedAtMs: number;
+}
+
+export interface GenerateDailyPuzzleOptions {
+  readonly seed?: string;
+  readonly maxAttempts?: number;
+  readonly nowMs?: number;
+}
+
+export function computePuzzleFocusRegion(
+  width: number,
+  height: number,
+  initialRevealed: readonly number[],
+  initialFlagged: readonly number[],
+): DailyPuzzleFocusRegion {
+  const known = new Uint8Array(width * height);
+  for (const idx of initialRevealed) {
+    if (idx >= 0 && idx < known.length) known[idx] = 1;
+  }
+  for (const idx of initialFlagged) {
+    if (idx >= 0 && idx < known.length) known[idx] = 1;
+  }
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (known[y * width + x] === 1) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    return { minX: 0, minY: 0, maxX: Math.max(0, width - 1), maxY: Math.max(0, height - 1) };
+  }
+  return {
+    minX: Math.max(0, minX - 1),
+    minY: Math.max(0, minY - 1),
+    maxX: Math.min(width - 1, maxX + 1),
+    maxY: Math.min(height - 1, maxY + 1),
+  };
+}
+
+function scorePuzzleCandidate(
+  openingTechnique: DailyPuzzleTechnique,
+  usedMinecount: boolean,
+  remainingMines: number,
+  remainingSafeCells: number,
+  deductionSteps: number,
+  focusRegion: DailyPuzzleFocusRegion,
+): number {
+  let score = 0;
+  if (openingTechnique === 'minecount') score += 100;
+  else if (openingTechnique === 'tank') score += 65;
+  else score += 35;
+
+  if (usedMinecount) score += 40;
+  if (remainingMines >= 3 && remainingMines <= 5) score += 25;
+  else if (remainingMines === 2 || remainingMines === 6) score += 12;
+
+  if (remainingSafeCells >= 3 && remainingSafeCells <= 16) score += 20;
+  if (deductionSteps >= 3) score += 25;
+  else if (deductionSteps >= 2) score += 15;
+
+  const rw = focusRegion.maxX - focusRegion.minX + 1;
+  const rh = focusRegion.maxY - focusRegion.minY + 1;
+  if (rw <= 8 && rh <= 8) score += 15;
+  else if (rw <= 10 && rh <= 10) score += 8;
+
+  return score;
+}
+
+/**
+ * Generates a solver-verified midgame/endgame Minesweeper puzzle snapshot to be stored
+ * in the database keyed by UTC date (`YYYY-MM-DD`). `dateStr` is stored as metadata only
+ * and is never used as a generation seed when `options.seed` is supplied.
+ */
+export function generateDailyPuzzle(
+  dateStr: string,
+  options: GenerateDailyPuzzleOptions = {},
+): DailyPuzzleSnapshot {
+  const nowMs = options.nowMs ?? Date.now();
+  const baseSeed =
+    options.seed ??
+    `${nowMs.toString(16)}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+  const maxAttempts = options.maxAttempts ?? 160;
+  const cfg = DAILY_BOARD_CONFIG;
+
+  let best: { snapshot: DailyPuzzleSnapshot; score: number } | null = null;
+  let fallbackBoard: MineBoard | null = null;
+
+  const runSearchPass = (
+    attempts: number,
+    seedTag: string,
+    bounds: {
+      minRemainingMines: number;
+      maxRemainingMines: number;
+      minRemainingSafe: number;
+      minRemainingUnknown: number;
+      maxRemainingUnknown: number;
+    },
+    earlyExitScore: number,
+  ): void => {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const candidate = generateClassicBoard(cfg, deriveSubSeed(baseSeed, `${seedTag}:${attempt}`));
+      if (has3x3MineCluster(candidate)) continue;
+      if (!fallbackBoard) fallbackBoard = candidate;
+
+      const checkpoints = collectPuzzleCandidatesFromBoard(candidate, {
+        maxTankVars: 20,
+        maxNodesPerComponent: 4096,
+        ...bounds,
+      });
+      if (checkpoints.length === 0) continue;
+
+      for (const cp of checkpoints) {
+        const analysis = analyzePuzzleState(candidate, cp.initialRevealed, cp.initialFlagged, {
+          maxTankVars: 20,
+          maxNodesPerComponent: 4096,
+        });
+        if (
+          !analysis.solvable ||
+          analysis.openingHasTier1 ||
+          analysis.openingTechnique === 'none' ||
+          analysis.openingTechnique === 'tier1'
+        ) {
+          continue;
+        }
+        const focusRegion = computePuzzleFocusRegion(
+          cfg.width,
+          cfg.height,
+          cp.initialRevealed,
+          cp.initialFlagged,
+        );
+        const score = scorePuzzleCandidate(
+          analysis.openingTechnique,
+          analysis.usedMinecount,
+          analysis.remainingMines,
+          analysis.remainingSafeCells,
+          analysis.deductionSteps,
+          focusRegion,
+        );
+        if (!best || score > best.score) {
+          best = {
+            score,
+            snapshot: {
+              date: dateStr,
+              version: DAILY_PUZZLE_GENERATOR_VERSION,
+              boardConfig: { ...cfg },
+              seed: candidate.seed,
+              mines: getMineIndices(candidate),
+              startCell: { ...candidate.startCell },
+              initialRevealed: [...cp.initialRevealed],
+              initialFlagged: [...cp.initialFlagged],
+              remainingMines: analysis.remainingMines,
+              remainingCells: analysis.remainingUnknown,
+              remainingSafeCells: analysis.remainingSafeCells,
+              threeBv: calculatePuzzle3BV(candidate, cp.initialRevealed),
+              focusRegion,
+              technique: analysis.openingTechnique,
+              generatedAtMs: nowMs,
+            },
+          };
+        }
+      }
+
+      if (best && attempt >= 12 && best.score >= earlyExitScore) {
+        return;
+      }
+    }
+  };
+
+  runSearchPass(
+    maxAttempts,
+    'p1',
+    {
+      minRemainingMines: 2,
+      maxRemainingMines: 6,
+      minRemainingSafe: 2,
+      minRemainingUnknown: 5,
+      maxRemainingUnknown: 28,
+    },
+    165,
+  );
+
+  if (!best) {
+    runSearchPass(
+      40,
+      'p2',
+      {
+        minRemainingMines: 2,
+        maxRemainingMines: 9,
+        minRemainingSafe: 2,
+        minRemainingUnknown: 5,
+        maxRemainingUnknown: 45,
+      },
+      120,
+    );
+  }
+
+  if (best !== null) {
+    return (best as { snapshot: DailyPuzzleSnapshot; score: number }).snapshot;
+  }
+
+  // Last-resort safe fallback: verified No-Guess opening board so callers never crash.
+  let chosen = fallbackBoard ?? generateClassicBoard(cfg, deriveSubSeed(baseSeed, 'fb'));
+  for (let i = 0; i < 60; i++) {
+    const candidate = generateClassicBoard(cfg, deriveSubSeed(baseSeed, `fb:${i}`));
+    if (has3x3MineCluster(candidate)) continue;
+    const solved = solveNoGuess(candidate, candidate.startCell.x, candidate.startCell.y, {
+      maxTankVars: 20,
+      maxNodesPerComponent: 4096,
+    });
+    if (solved.solvable) {
+      chosen = candidate;
+      break;
+    }
+  }
+  const initState = createInitialPlayerState(chosen);
+  applyReveal(chosen, initState, chosen.startCell.x, chosen.startCell.y, 'no_guess', 0, {
+    isAutoStart: true,
+  });
+  const initialRevealed: number[] = [];
+  for (let i = 0; i < chosen.totalCells; i++) {
+    if (initState.revealed[i] === 1) initialRevealed.push(i);
+  }
+  const focusRegion = computePuzzleFocusRegion(cfg.width, cfg.height, initialRevealed, []);
+  return {
+    date: dateStr,
+    version: DAILY_PUZZLE_GENERATOR_VERSION,
+    boardConfig: { ...cfg },
+    seed: chosen.seed,
+    mines: getMineIndices(chosen),
+    startCell: { ...chosen.startCell },
+    initialRevealed,
+    initialFlagged: [],
+    remainingMines: chosen.mineCount,
+    remainingCells: chosen.totalCells - initialRevealed.length,
+    remainingSafeCells: chosen.totalSafeCells - initialRevealed.length,
+    threeBv: calculatePuzzle3BV(chosen, initialRevealed),
+    focusRegion,
+    technique: 'subset',
+    generatedAtMs: nowMs,
+  };
+}
+
+export const DAILY_ARCHIVE_MIN_DATE = '2026-12-30';
 
 const MONTH_NAMES = [
   'January',

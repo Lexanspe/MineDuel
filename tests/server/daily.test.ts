@@ -24,18 +24,19 @@ import { InMemoryStorage } from '../../apps/server/src/storage/memoryStorage';
 function buildWinningMoves(started: DailyStartResponse, durationMs = 20_000): ReplayMove[] {
   const { width, height } = started.boardConfig;
   const mineSet = new Set(started.mines);
+  const revealedSet = new Set(started.initialRevealed ?? []);
   const moves: ReplayMove[] = [];
-  const totalSafe = width * height - started.mines.length;
+  const totalSafe = width * height - started.mines.length - revealedSet.size;
   let step = 0;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
-      if (mineSet.has(idx)) continue;
-      if (x === started.startCell.x && y === started.startCell.y) continue;
+      if (mineSet.has(idx) || revealedSet.has(idx)) continue;
+      if (revealedSet.size === 0 && x === started.startCell.x && y === started.startCell.y) continue;
       step++;
       moves.push({
         userId: 'client',
-        offsetMs: Math.max(1, Math.round((step / totalSafe) * durationMs)),
+        offsetMs: Math.max(1, Math.round((step / Math.max(1, totalSafe)) * durationMs)),
         type: 'reveal',
         x,
         y,
@@ -47,14 +48,15 @@ function buildWinningMoves(started: DailyStartResponse, durationMs = 20_000): Re
 
 function buildMineHitMove(started: DailyStartResponse, offsetMs = 3000): ReplayMove[] {
   const { width } = started.boardConfig;
-  const firstMine = started.mines[0]!;
+  const flaggedSet = new Set(started.initialFlagged ?? []);
+  const targetMine = started.mines.find((m) => !flaggedSet.has(m)) ?? started.mines[0]!;
   return [
     {
       userId: 'client',
       offsetMs,
       type: 'reveal',
-      x: firstMine % width,
-      y: Math.floor(firstMine / width),
+      x: targetMine % width,
+      y: Math.floor(targetMine / width),
     },
   ];
 }
@@ -71,7 +73,7 @@ async function registerUser(baseUrl: string, username: string, password = 'passw
 
 describe('Daily server API, single attempt, privacy & streaks', () => {
   it('enforces single ranked attempt, public by default, leaderboard hiding when private, unlimited retries, and independent retry visibility', async () => {
-    let nowMs = Date.UTC(2026, 11, 28, 10, 0, 0);
+    let nowMs = Date.UTC(2026, 11, 30, 10, 0, 0);
     const server = await createGameServer({
       port: 0,
       host: '127.0.0.1',
@@ -85,14 +87,18 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       const bob = await registerUser(server.url, 'BobDaily');
       const carol = await registerUser(server.url, 'CarolDaily');
 
-      // Overview never leaks mines or seed
+      // Overview never leaks mines, seed, or initial puzzle cell coordinates
       const rawOverviewRes = await fetch(`${server.url}/api/daily`);
       expect(rawOverviewRes.status).toBe(200);
       const rawOverview = (await rawOverviewRes.json()) as Record<string, unknown>;
-      expect(rawOverview.date).toBe('2026-12-28');
-      expect(rawOverview.todayUtc).toBe('2026-12-28');
+      expect(rawOverview.date).toBe('2026-12-30');
+      expect(rawOverview.todayUtc).toBe('2026-12-30');
+      expect(typeof rawOverview.remainingMines).toBe('number');
+      expect(typeof rawOverview.remainingCells).toBe('number');
       expect(rawOverview.mines).toBeUndefined();
       expect(rawOverview.seed).toBeUndefined();
+      expect(rawOverview.initialRevealed).toBeUndefined();
+      expect(rawOverview.initialFlagged).toBeUndefined();
 
       // Alice solves in 25s (public by default)
       const aliceStart = (await (
@@ -135,6 +141,8 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(ownerReplay.isDaily).toBe(true);
       expect(ownerReplay.isDailyRetry).toBeUndefined();
       expect(ownerReplay.isPublic).toBe(true);
+      expect(ownerReplay.initialRevealed).toEqual(aliceStart.initialRevealed);
+      expect(ownerReplay.initialFlagged).toEqual(aliceStart.initialFlagged);
       expect((await fetch(`${server.url}/api/replays/${aliceSubmit.replayId}`)).status).toBe(200);
       expect(
         (
@@ -358,7 +366,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
   });
 
   it('tracks Daily Board Streak and Daily Login Streak independently across UTC days and exposes them on profile', async () => {
-    let nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+    let nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
     const server = await createGameServer({
       port: 0,
       host: '127.0.0.1',
@@ -385,7 +393,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(ov1.streaks?.boardStreak).toBe(0);
 
       // Day 2: Solve Daily -> loginStreak 2, boardStreak 1
-      nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
+      nowMs = Date.UTC(2026, 11, 31, 12, 0, 0);
       const s2 = (await (
         await fetch(`${server.url}/api/daily/start`, {
           method: 'POST',
@@ -410,7 +418,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(sub2.streaks.boardStreak).toBe(1);
 
       // Day 3: Solve Daily -> loginStreak 3, boardStreak 2
-      nowMs = Date.UTC(2026, 11, 22, 12, 0, 0);
+      nowMs = Date.UTC(2027, 0, 1, 12, 0, 0);
       const s3 = (await (
         await fetch(`${server.url}/api/daily/start`, {
           method: 'POST',
@@ -437,7 +445,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(sub3.streaks.totalDailySolved).toBe(2);
 
       // Day 5 (missed Day 4): effective streaks decay to 0 while max streaks remain
-      nowMs = Date.UTC(2026, 11, 24, 12, 0, 0);
+      nowMs = Date.UTC(2027, 0, 3, 12, 0, 0);
       const profileRes = (await (
         await fetch(`${server.url}/api/profile/StreakHero`)
       ).json()) as ProfileResponse;
@@ -447,7 +455,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(profileRes.dailyStreaks?.maxLoginStreak).toBe(3);
       expect(profileRes.dailyStreaks?.bestDailyTimeMs).toBe(21_000);
       expect(profileRes.dailyStreaks?.totalDailySolved).toBe(2);
-      expect(getUtcDateString(nowMs)).toBe('2026-12-24');
+      expect(getUtcDateString(nowMs)).toBe('2027-01-03');
     } finally {
       await server.close();
     }
@@ -508,7 +516,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
   });
 
   it('supports past archive dates, rejects future/pre-min dates, isolates active board streak, and returns history', async () => {
-    const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0);
+    const nowMs = Date.UTC(2027, 0, 5, 12, 0, 0);
     const server = await createGameServer({
       port: 0,
       host: '127.0.0.1',
@@ -522,12 +530,13 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
 
       // Anonymous history returns empty entries
       const anonHist = (await (await fetch(`${server.url}/api/daily/history`)).json()) as DailyHistoryResponse;
-      expect(anonHist.todayUtc).toBe('2026-12-28');
+      expect(anonHist.todayUtc).toBe('2027-01-05');
+      expect(anonHist.minDate).toBe('2026-12-30');
       expect(anonHist.entries).toEqual([]);
       expect(anonHist.streaks).toBeNull();
 
-      // Reject future & pre-min dates
-      for (const badDate of ['2026-12-29', '2023-12-31', 'invalid']) {
+      // Reject future & pre-reset dates (before 2026-12-30)
+      for (const badDate of ['2027-01-06', '2026-12-29', '2026-12-28', '2024-01-01', 'invalid']) {
         const ovRes = await fetch(`${server.url}/api/daily?date=${badDate}`);
         expect(ovRes.status).toBe(400);
         expect(((await ovRes.json()) as { code: string }).code).toBe('INVALID_PAYLOAD');
@@ -543,10 +552,10 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
         expect(startRes.status).toBe(400);
       }
 
-      // Past archive date 2026-12-20 can be fetched, started, and solved without affecting today's boardStreak
-      const archOv = (await (await fetch(`${server.url}/api/daily?date=2026-12-20`)).json()) as DailyOverviewResponse;
-      expect(archOv.date).toBe('2026-12-20');
-      expect(archOv.todayUtc).toBe('2026-12-28');
+      // Past archive date 2026-12-30 can be fetched, started, and solved without affecting today's boardStreak
+      const archOv = (await (await fetch(`${server.url}/api/daily?date=2026-12-30`)).json()) as DailyOverviewResponse;
+      expect(archOv.date).toBe('2026-12-30');
+      expect(archOv.todayUtc).toBe('2027-01-05');
 
       const archStart = (await (
         await fetch(`${server.url}/api/daily/start`, {
@@ -555,10 +564,10 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${user.token}`,
           },
-          body: JSON.stringify({ date: '2026-12-20' }),
+          body: JSON.stringify({ date: '2026-12-30' }),
         })
       ).json()) as DailyStartResponse;
-      expect(archStart.date).toBe('2026-12-20');
+      expect(archStart.date).toBe('2026-12-30');
       expect(archStart.isPractice).toBe(false);
 
       const archSub = (await (
@@ -569,7 +578,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             Authorization: `Bearer ${user.token}`,
           },
           body: JSON.stringify({
-            date: '2026-12-20',
+            date: '2026-12-30',
             moves: buildWinningMoves(archStart, 19_000),
             elapsedMs: 19_000,
           }),
@@ -580,7 +589,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       expect(archSub.streaks.totalDailySolved).toBe(1);
       expect(archSub.streaks.bestDailyTimeMs).toBe(19_000);
 
-      // DNF + retry win on another archive date 2026-12-21
+      // DNF + retry win on another archive date 2026-12-31
       const arch2Start = (await (
         await fetch(`${server.url}/api/daily/start`, {
           method: 'POST',
@@ -588,7 +597,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${user.token}`,
           },
-          body: JSON.stringify({ date: '2026-12-21' }),
+          body: JSON.stringify({ date: '2026-12-31' }),
         })
       ).json()) as DailyStartResponse;
       await fetch(`${server.url}/api/daily/submit`, {
@@ -598,7 +607,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
           Authorization: `Bearer ${user.token}`,
         },
         body: JSON.stringify({
-          date: '2026-12-21',
+          date: '2026-12-31',
           moves: buildMineHitMove(arch2Start),
           elapsedMs: 2000,
         }),
@@ -610,7 +619,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
           Authorization: `Bearer ${user.token}`,
         },
         body: JSON.stringify({
-          date: '2026-12-21',
+          date: '2026-12-31',
           moves: buildWinningMoves(arch2Start, 15_000),
           elapsedMs: 15_000,
         }),
@@ -651,9 +660,9 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
         })
       ).json()) as DailyHistoryResponse;
       expect(hist.entries.map((e) => [e.date, e.status, Boolean(e.retrySolved)])).toEqual([
-        ['2026-12-28', 'SOLVED', false],
-        ['2026-12-21', 'DNF', true],
-        ['2026-12-20', 'SOLVED', false],
+        ['2027-01-05', 'SOLVED', false],
+        ['2026-12-31', 'DNF', true],
+        ['2026-12-30', 'SOLVED', false],
       ]);
       expect(hist.streaks?.boardStreak).toBe(1);
     } finally {
@@ -663,7 +672,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
 
   it('supports default visibility for registered and guest users and bulk visibility updates across FileStorage reloads', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mineduel-daily-bulk-'));
-    const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0);
+    const nowMs = Date.UTC(2026, 11, 31, 12, 0, 0);
     let server = await createGameServer({
       port: 0,
       host: '127.0.0.1',
@@ -706,7 +715,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${guest.token}`,
           },
-          body: JSON.stringify({ date: '2026-12-28' }),
+          body: JSON.stringify({ date: '2026-12-31' }),
         })
       ).json()) as DailyStartResponse;
       const guestSub = (await (
@@ -717,7 +726,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             Authorization: `Bearer ${guest.token}`,
           },
           body: JSON.stringify({
-            date: '2026-12-28',
+            date: '2026-12-31',
             moves: buildWinningMoves(guestStart, 20_000),
             elapsedMs: 20_000,
           }),
@@ -725,7 +734,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
       ).json()) as DailySubmitResponse;
       expect(guestSub.isReplayPublic).toBe(false);
       expect((await fetch(`${server.url}/api/replays/${guestSub.replayId}`)).status).toBe(403);
-      const lbHiddenGuest = (await (await fetch(`${server.url}/api/daily?date=2026-12-28`)).json()) as DailyOverviewResponse;
+      const lbHiddenGuest = (await (await fetch(`${server.url}/api/daily?date=2026-12-31`)).json()) as DailyOverviewResponse;
       expect(lbHiddenGuest.leaderboard).toEqual([]);
 
       // Registered user sets default back to Public and plays two dates + a retry
@@ -744,7 +753,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${reg.token}`,
           },
-          body: JSON.stringify({ date: '2026-12-27' }),
+          body: JSON.stringify({ date: '2026-12-30' }),
         })
       ).json()) as DailyStartResponse;
       const rDay1Sub = (await (
@@ -755,7 +764,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             Authorization: `Bearer ${reg.token}`,
           },
           body: JSON.stringify({
-            date: '2026-12-27',
+            date: '2026-12-30',
             moves: buildWinningMoves(rDay1Start, 18_000),
             elapsedMs: 18_000,
           }),
@@ -769,7 +778,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             Authorization: `Bearer ${reg.token}`,
           },
           body: JSON.stringify({
-            date: '2026-12-27',
+            date: '2026-12-30',
             moves: buildWinningMoves(rDay1Start, 14_000),
             elapsedMs: 14_000,
           }),
@@ -782,7 +791,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${reg.token}`,
           },
-          body: JSON.stringify({ date: '2026-12-28' }),
+          body: JSON.stringify({ date: '2026-12-31' }),
         })
       ).json()) as DailyStartResponse;
       const rDay2Sub = (await (
@@ -793,7 +802,7 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
             Authorization: `Bearer ${reg.token}`,
           },
           body: JSON.stringify({
-            date: '2026-12-28',
+            date: '2026-12-31',
             moves: buildWinningMoves(rDay2Start, 16_000),
             elapsedMs: 16_000,
           }),
@@ -827,11 +836,11 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
         expect((await fetch(`${server.url}/api/replays/${rid}`)).status).toBe(403);
       }
       expect(
-        ((await (await fetch(`${server.url}/api/daily?date=2026-12-27`)).json()) as DailyOverviewResponse)
+        ((await (await fetch(`${server.url}/api/daily?date=2026-12-30`)).json()) as DailyOverviewResponse)
           .leaderboard,
       ).toEqual([]);
       expect(
-        ((await (await fetch(`${server.url}/api/daily?date=2026-12-28`)).json()) as DailyOverviewResponse)
+        ((await (await fetch(`${server.url}/api/daily?date=2026-12-31`)).json()) as DailyOverviewResponse)
           .leaderboard,
       ).toEqual([]);
 
@@ -852,13 +861,196 @@ describe('Daily server API, single attempt, privacy & streaks', () => {
         expect((await fetch(`${server.url}/api/replays/${rid}`)).status).toBe(200);
       }
       expect(
-        ((await (await fetch(`${server.url}/api/daily?date=2026-12-27`)).json()) as DailyOverviewResponse)
+        ((await (await fetch(`${server.url}/api/daily?date=2026-12-30`)).json()) as DailyOverviewResponse)
           .leaderboard.map((e) => e.username),
       ).toEqual(['BulkReg']);
       expect(
-        ((await (await fetch(`${server.url}/api/daily?date=2026-12-28`)).json()) as DailyOverviewResponse)
+        ((await (await fetch(`${server.url}/api/daily?date=2026-12-31`)).json()) as DailyOverviewResponse)
           .leaderboard.map((e) => e.username),
       ).toEqual(['BulkReg']);
+    } finally {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists frozen DB puzzles across restarts, resets legacy daily data once while keeping login streaks, and overwrites today via /api/daily/regenerate', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mineduel-daily-db-'));
+    const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
+    const seedStorage = new FileStorage(tmpDir);
+
+    // Seed legacy pre-reset daily attempt, legacy daily replay, non-daily replay, and user streaks.
+    await seedStorage.saveUser({
+      userId: 'u_legacy',
+      username: 'LegacyUser',
+      isGuest: false,
+      createdAtMs: 1000,
+      noGuessElo: 1200,
+      classicElo: 1200,
+      noGuessWins: 0,
+      noGuessLosses: 0,
+      noGuessDraws: 0,
+      classicWins: 0,
+      classicLosses: 0,
+      classicDraws: 0,
+      passwordHash: null,
+      passwordSalt: null,
+      dailyStreaks: {
+        boardCurrent: 5,
+        boardMax: 7,
+        lastBoardSolvedDate: '2026-12-29',
+        loginCurrent: 4,
+        loginMax: 6,
+        lastLoginDate: '2026-12-29',
+        bestDailyTimeMs: 14_000,
+        totalDailySolved: 9,
+      },
+    });
+    await seedStorage.saveDailyAttempt({
+      date: '2026-12-29',
+      userId: 'u_legacy',
+      username: 'LegacyUser',
+      status: 'SOLVED',
+      timeMs: 14_000,
+      clicks: 30,
+      threeBv: 20,
+      threeBvPerSec: 1.4,
+      finishedAt: 1000,
+      replayId: 'daily_20261229_old',
+      isReplayPublic: true,
+    });
+    await seedStorage.saveReplay({
+      replayId: 'daily_20261229_old',
+      matchId: 'daily_20261229_old',
+      roundNumber: 1,
+      mode: 'no_guess',
+      isRanked: false,
+      boardConfig: { width: 16, height: 16, mines: 40 },
+      seed: 'old',
+      mines: [0],
+      startCell: { x: 4, y: 4 },
+      threeBv: 20,
+      noGuessFallback: false,
+      createdAtMs: 1000,
+      players: [{ userId: 'u_legacy', username: 'LegacyUser', isGuest: false, connected: true }],
+      winnerUserId: 'u_legacy',
+      reason: 'SOLVED_FIRST',
+      stats: [],
+      moves: [],
+      isDaily: true,
+      dailyDate: '2026-12-29',
+      isPublic: true,
+    });
+    await seedStorage.saveReplay({
+      replayId: 'pvp_keep_me',
+      matchId: 'pvp_keep_me',
+      roundNumber: 1,
+      mode: 'no_guess',
+      isRanked: true,
+      boardConfig: { width: 16, height: 16, mines: 40 },
+      seed: 'pvp',
+      mines: [0],
+      startCell: { x: 4, y: 4 },
+      threeBv: 20,
+      noGuessFallback: false,
+      createdAtMs: 1000,
+      players: [{ userId: 'u_legacy', username: 'LegacyUser', isGuest: false, connected: true }],
+      winnerUserId: 'u_legacy',
+      reason: 'SOLVED_FIRST',
+      stats: [],
+      moves: [],
+    });
+
+    let server = await createGameServer({
+      port: 0,
+      host: '127.0.0.1',
+      storage: new FileStorage(tmpDir),
+      clockNowMs: () => nowMs,
+    });
+
+    try {
+      const player = await registerUser(server.url, 'DbPlayer');
+      const start1 = (await (
+        await fetch(`${server.url}/api/daily/start`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${player.token}` },
+        })
+      ).json()) as DailyStartResponse;
+
+      // Legacy daily data wiped, login streak preserved, non-daily replay preserved.
+      const verifyStorage = new FileStorage(tmpDir);
+      expect(await verifyStorage.getDailyAttempts('2026-12-29')).toEqual([]);
+      expect(await verifyStorage.getReplay('daily_20261229_old')).toBeNull();
+      expect(await verifyStorage.getReplay('pvp_keep_me')).not.toBeNull();
+      const legacyUser = await verifyStorage.getUserById('u_legacy');
+      expect(legacyUser?.dailyStreaks?.boardCurrent).toBe(0);
+      expect(legacyUser?.dailyStreaks?.boardMax).toBe(0);
+      expect(legacyUser?.dailyStreaks?.lastBoardSolvedDate).toBeNull();
+      expect(legacyUser?.dailyStreaks?.bestDailyTimeMs).toBeNull();
+      expect(legacyUser?.dailyStreaks?.totalDailySolved).toBe(0);
+      expect(legacyUser?.dailyStreaks?.loginCurrent).toBe(4);
+      expect(legacyUser?.dailyStreaks?.loginMax).toBe(6);
+      expect(legacyUser?.dailyStreaks?.lastLoginDate).toBe('2026-12-29');
+
+      // Player solves today's puzzle.
+      const sub1 = (await (
+        await fetch(`${server.url}/api/daily/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${player.token}`,
+          },
+          body: JSON.stringify({
+            date: start1.date,
+            moves: buildWinningMoves(start1, 15_000),
+            elapsedMs: 15_000,
+          }),
+        })
+      ).json()) as DailySubmitResponse;
+      expect(sub1.status).toBe('SOLVED');
+
+      // Restart server against same FileStorage -> frozen puzzle AND attempt persist unchanged.
+      await server.close();
+      server = await createGameServer({
+        port: 0,
+        host: '127.0.0.1',
+        storage: new FileStorage(tmpDir),
+        clockNowMs: () => nowMs,
+      });
+
+      const startAfterReload = (await (
+        await fetch(`${server.url}/api/daily/start`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${player.token}` },
+        })
+      ).json()) as DailyStartResponse;
+      expect(startAfterReload.isPractice).toBe(true);
+      expect(startAfterReload.seed).toBe(start1.seed);
+      expect(startAfterReload.mines).toEqual(start1.mines);
+      expect(startAfterReload.initialRevealed).toEqual(start1.initialRevealed);
+      expect(startAfterReload.initialFlagged).toEqual(start1.initialFlagged);
+
+      // Regenerate overwrites today's DB record and clears today's attempts.
+      const regenRes = await fetch(`${server.url}/api/daily/regenerate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${player.token}` },
+      });
+      expect(regenRes.status).toBe(200);
+      const regenStart = (await regenRes.json()) as DailyStartResponse;
+      expect(regenStart.date).toBe('2026-12-30');
+      expect(regenStart.isPractice).toBe(false);
+      expect(regenStart.seed).not.toBe(start1.seed);
+
+      const startAfterRegen = (await (
+        await fetch(`${server.url}/api/daily/start`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${player.token}` },
+        })
+      ).json()) as DailyStartResponse;
+      expect(startAfterRegen.isPractice).toBe(false);
+      expect(startAfterRegen.seed).toBe(regenStart.seed);
+      expect(startAfterRegen.mines).toEqual(regenStart.mines);
+      expect(startAfterRegen.initialRevealed).toEqual(regenStart.initialRevealed);
     } finally {
       await server.close();
       await fs.rm(tmpDir, { recursive: true, force: true });

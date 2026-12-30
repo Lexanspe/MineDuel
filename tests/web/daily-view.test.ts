@@ -764,4 +764,98 @@ describe('DailyViewController', () => {
 
     ctrl.destroy();
   });
+
+  it('starts partial puzzles via startFromPayload, preserves initial flags/reveals, and frames focusRegion on first bind', () => {
+    const startRes: DailyStartResponse = {
+      date: '2026-12-30',
+      nextResetAtMs: Date.UTC(2026, 11, 31, 0, 0, 0),
+      mode: 'no_guess',
+      boardConfig: { width: 4, height: 4, mines: 2 },
+      seed: 'puzzle-start-seed',
+      mines: [14, 15],
+      startCell: { x: 0, y: 0 },
+      initialRevealed: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+      initialFlagged: [14],
+      remainingMines: 1,
+      remainingCells: 3,
+      focusRegion: { minX: 0, minY: 2, maxX: 3, maxY: 3 },
+      technique: 'minecount',
+      puzzleVersion: 2,
+      threeBv: 1,
+      streaks: {
+        boardStreak: 0,
+        maxBoardStreak: 0,
+        lastBoardSolvedDate: null,
+        loginStreak: 1,
+        maxLoginStreak: 1,
+        lastLoginDate: '2026-12-30',
+        bestDailyTimeMs: null,
+        totalDailySolved: 0,
+      },
+      isPractice: false,
+    };
+
+    const client = {
+      getSnapshot: () => makeSnapshot(),
+      getServerNowMs: () => Date.UTC(2026, 11, 30, 12, 0, 0),
+    } as unknown as GameClient;
+
+    const onEnterPlay = vi.fn();
+    const ctrl = new DailyViewController(
+      client,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      () => false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      onEnterPlay,
+    );
+
+    ctrl.startFromPayload(startRes);
+    expect(onEnterPlay).toHaveBeenCalledTimes(1);
+    expect(ctrl.isPlaying()).toBe(true);
+
+    const fakeRenderer = {
+      focusCellRegion: vi.fn(),
+      render: vi.fn(),
+      hasActiveAnimations: vi.fn(() => false),
+      destroy: vi.fn(),
+    };
+    const canvasEl = {};
+    const minesEl = { textContent: '' };
+    const fakeRoot = {
+      closest: () => null,
+      querySelector: (sel: string) =>
+        sel === '#daily-board-canvas'
+          ? canvasEl
+          : sel === '#daily-clean-mines'
+            ? minesEl
+            : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    const internals = ctrl as unknown as {
+      renderer: typeof fakeRenderer | null;
+      boundCanvas: HTMLCanvasElement | null;
+    };
+    internals.renderer = fakeRenderer;
+    internals.boundCanvas = canvasEl as HTMLCanvasElement;
+
+    ctrl.bind(fakeRoot);
+    expect(minesEl.textContent).toBe('1');
+    expect(fakeRenderer.focusCellRegion).toHaveBeenCalledWith(startRes.focusRegion);
+
+    // Second bind should NOT re-force initial focus.
+    ctrl.bind(fakeRoot);
+    expect(fakeRenderer.focusCellRegion).toHaveBeenCalledTimes(1);
+    ctrl.destroy();
+  });
 });

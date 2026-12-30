@@ -1,6 +1,6 @@
 import { buildBoardFromMines, createInitialPlayerState } from './board';
 import { applyChord } from './chord';
-import { applyFlag, applyReveal, convertExplodedMinesToLockedFlags } from './floodFill';
+import { applyFlag, applyInitialPuzzleState, applyReveal, convertExplodedMinesToLockedFlags } from './floodFill';
 import { lockoutDurationForMistakeMs } from './penalty';
 import type { CoreReplayData, MineBoard, PlayerBoardState } from './types';
 
@@ -26,6 +26,10 @@ export function replayPlayerAtOffset(
   targetOffsetMs: number,
 ): ReplayPlayerSnapshot {
   const state = createInitialPlayerState(board);
+  const hasPuzzleInit = Array.isArray(replay.initialRevealed) && replay.initialRevealed.length > 0;
+  if (hasPuzzleInit) {
+    applyInitialPuzzleState(board, state, replay.initialRevealed!, replay.initialFlagged ?? []);
+  }
   let appliedMoveCount = 0;
   let lockoutEndsAtOffsetMs: number | null = null;
 
@@ -43,7 +47,9 @@ export function replayPlayerAtOffset(
     appliedMoveCount++;
     switch (move.type) {
       case 'auto_start':
-        applyReveal(board, state, move.x, move.y, replay.mode, move.offsetMs, { isAutoStart: true });
+        if (!hasPuzzleInit) {
+          applyReveal(board, state, move.x, move.y, replay.mode, move.offsetMs, { isAutoStart: true });
+        }
         break;
       case 'reveal': {
         const res = applyReveal(board, state, move.x, move.y, replay.mode, move.offsetMs);

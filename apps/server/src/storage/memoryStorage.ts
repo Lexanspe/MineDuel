@@ -2,6 +2,7 @@ import type {
   DailyAttemptRecord,
   MatchSummaryRecord,
   SoloRunRecord,
+  StoredDailyPuzzle,
   StoredReplay,
 } from '@minesweeper/protocol';
 import type { AnomalyLogEntry, FeedbackEntry, StorageRepository, StoredSession, StoredUser } from './repository';
@@ -13,6 +14,9 @@ export class InMemoryStorage implements StorageRepository {
   private readonly matches: MatchSummaryRecord[] = [];
   private readonly replays = new Map<string, StoredReplay>();
   private readonly dailyAttempts = new Map<string, DailyAttemptRecord[]>();
+  private readonly dailyPuzzles = new Map<string, StoredDailyPuzzle>();
+  private dailyEpochVersion = 0;
+  private dailyMinDate: string | null = null;
   private readonly anomalies: AnomalyLogEntry[] = [];
   private readonly feedback: FeedbackEntry[] = [];
   private readonly soloRuns = new Map<string, SoloRunRecord[]>();
@@ -99,6 +103,57 @@ export class InMemoryStorage implements StorageRepository {
     const existing = this.dailyAttempts.get(record.date) ?? [];
     const next = [...existing.filter((a) => a.userId !== record.userId), structuredClone(record)];
     this.dailyAttempts.set(record.date, next);
+  }
+
+  async deleteDailyAttemptsForDate(date: string): Promise<void> {
+    this.dailyAttempts.delete(date);
+  }
+
+  async getDailyPuzzle(date: string): Promise<StoredDailyPuzzle | null> {
+    const puzzle = this.dailyPuzzles.get(date);
+    return puzzle ? structuredClone(puzzle) : null;
+  }
+
+  async saveDailyPuzzle(puzzle: StoredDailyPuzzle): Promise<void> {
+    this.dailyPuzzles.set(puzzle.date, structuredClone(puzzle));
+  }
+
+  async resetLegacyDailyData(minDate: string, epochVersion: number): Promise<void> {
+    if (this.dailyEpochVersion >= epochVersion && this.dailyMinDate === minDate) {
+      return;
+    }
+    this.dailyAttempts.clear();
+    this.dailyPuzzles.clear();
+    for (const [replayId, replay] of this.replays.entries()) {
+      if (replay.isDaily === true || replayId.startsWith('daily_')) {
+        this.replays.delete(replayId);
+      }
+    }
+    for (const [id, user] of this.users.entries()) {
+      const ds = user.dailyStreaks;
+      if (!ds) continue;
+      if (
+        ds.boardCurrent !== 0 ||
+        ds.boardMax !== 0 ||
+        ds.lastBoardSolvedDate !== null ||
+        ds.bestDailyTimeMs !== null ||
+        ds.totalDailySolved !== 0
+      ) {
+        this.users.set(id, {
+          ...user,
+          dailyStreaks: {
+            ...ds,
+            boardCurrent: 0,
+            boardMax: 0,
+            lastBoardSolvedDate: null,
+            bestDailyTimeMs: null,
+            totalDailySolved: 0,
+          },
+        });
+      }
+    }
+    this.dailyEpochVersion = epochVersion;
+    this.dailyMinDate = minDate;
   }
 
   async updateDailyAttemptReplayPublic(

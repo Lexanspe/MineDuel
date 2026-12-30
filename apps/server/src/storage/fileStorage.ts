@@ -4,6 +4,7 @@ import type {
   DailyAttemptRecord,
   MatchSummaryRecord,
   SoloRunRecord,
+  StoredDailyPuzzle,
   StoredReplay,
 } from '@minesweeper/protocol';
 import type { AnomalyLogEntry, FeedbackEntry, StorageRepository, StoredSession, StoredUser } from './repository';
@@ -21,6 +22,8 @@ export class FileStorage implements StorageRepository {
   private readonly replaysDir: string;
   private readonly soloDir: string;
   private readonly dailyDir: string;
+  private readonly dailyPuzzlesDir: string;
+  private readonly dailyMetaPath: string;
 
   private users = new Map<string, StoredUser>();
   private usernameIndex = new Map<string, string>();
@@ -28,6 +31,7 @@ export class FileStorage implements StorageRepository {
   private matches: MatchSummaryRecord[] = [];
   private loaded = false;
   private dailyCache = new Map<string, DailyAttemptRecord[]>();
+  private dailyPuzzleCache = new Map<string, StoredDailyPuzzle>();
   private dailyLoadPromise: Promise<void> | null = null;
   private writeChains = new Map<string, Promise<void>>();
 
@@ -40,6 +44,8 @@ export class FileStorage implements StorageRepository {
     this.replaysDir = path.join(dataDir, 'replays');
     this.soloDir = path.join(dataDir, 'solo-runs');
     this.dailyDir = path.join(dataDir, 'daily');
+    this.dailyPuzzlesDir = path.join(dataDir, 'daily-puzzles');
+    this.dailyMetaPath = path.join(this.dailyPuzzlesDir, '_meta.json');
   }
 
   private async ensureLoaded(): Promise<void> {
@@ -47,6 +53,7 @@ export class FileStorage implements StorageRepository {
     await fs.mkdir(this.replaysDir, { recursive: true });
     await fs.mkdir(this.soloDir, { recursive: true });
     await fs.mkdir(this.dailyDir, { recursive: true });
+    await fs.mkdir(this.dailyPuzzlesDir, { recursive: true });
 
     const loadJson = async <T>(filePath: string, fallback: T): Promise<T> => {
       try {
@@ -259,6 +266,170 @@ export class FileStorage implements StorageRepository {
       const next = [...existing.filter((a) => a.userId !== record.userId), structuredClone(record)];
       this.dailyCache.set(record.date, next);
       await this.atomicWriteJson(filePath, next);
+    });
+  }
+
+  async deleteDailyAttemptsForDate(date: string): Promise<void> {
+    await this.ensureDailyLoaded();
+    const filePath = this.dailyFilePath(date);
+    await this.enqueueWrite(`daily:${date}`, async () => {
+      this.dailyCache.delete(date);
+      try {
+        await fs.unlink(filePath);
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+    });
+  }
+
+  private dailyPuzzleFilePath(date: string): string {
+    const safe = date.replace(/[^0-9-]/g, '');
+    return path.join(this.dailyPuzzlesDir, `${safe}.json`);
+  }
+
+  async getDailyPuzzle(date: string): Promise<StoredDailyPuzzle | null> {
+    await this.ensureLoaded();
+    const cached = this.dailyPuzzleCache.get(date);
+    if (cached) return structuredClone(cached);
+    try {
+      const raw = await fs.readFile(this.dailyPuzzleFilePath(date), 'utf8');
+      const parsed = JSON.parse(raw) as StoredDailyPuzzle;
+      this.dailyPuzzleCache.set(date, structuredClone(parsed));
+      return structuredClone(parsed);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async saveDailyPuzzle(puzzle: StoredDailyPuzzle): Promise<void> {
+    await this.ensureLoaded();
+    const filePath = this.dailyPuzzleFilePath(puzzle.date);
+    const cloned = structuredClone(puzzle);
+    await this.enqueueWrite(`daily-puzzle:${puzzle.date}`, async () => {
+      this.dailyPuzzleCache.set(puzzle.date, cloned);
+      await this.atomicWriteJson(filePath, cloned);
+    });
+  }
+
+  async resetLegacyDailyData(minDate: string, epochVersion: number): Promise<void> {
+    await this.ensureLoaded();
+    await this.enqueueWrite('daily-meta', async () => {
+      try {
+        const raw = await fs.readFile(this.dailyMetaPath, 'utf8');
+        const parsed = JSON.parse(raw) as { epochVersion?: number; minDate?: string };
+        if (
+          typeof parsed.epochVersion === 'number' &&
+          parsed.epochVersion >= epochVersion &&
+          parsed.minDate === minDate
+        ) {
+          return;
+        }
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+
+      const dateFileRe = /^(\d{4}-\d{2}-\d{2})\.json$/;
+
+      // 1. Delete all legacy daily attempt files.
+      try {
+        const dailyFiles = await fs.readdir(this.dailyDir);
+        for (const name of dailyFiles) {
+          if (!dateFileRe.test(name)) continue;
+          try {
+            await fs.unlink(path.join(this.dailyDir, name));
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+          }
+        }
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+      this.dailyCache.clear();
+      this.dailyLoadPromise = null;
+
+      // 2. Delete all legacy stored daily puzzles.
+      try {
+        const puzzleFiles = await fs.readdir(this.dailyPuzzlesDir);
+        for (const name of puzzleFiles) {
+          if (!dateFileRe.test(name)) continue;
+          try {
+            await fs.unlink(path.join(this.dailyPuzzlesDir, name));
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+          }
+        }
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+      this.dailyPuzzleCache.clear();
+
+      // 3. Delete legacy daily replay files (leave non-daily replays intact).
+      try {
+        const replayFiles = await fs.readdir(this.replaysDir);
+        for (const name of replayFiles) {
+          if (!name.endsWith('.json')) continue;
+          const filePath = path.join(this.replaysDir, name);
+          let shouldDelete = name.startsWith('daily_');
+          if (!shouldDelete) {
+            try {
+              const raw = await fs.readFile(filePath, 'utf8');
+              const parsed = JSON.parse(raw) as { isDaily?: boolean };
+              shouldDelete = parsed.isDaily === true;
+            } catch {
+              shouldDelete = false;
+            }
+          }
+          if (shouldDelete) {
+            try {
+              await fs.unlink(filePath);
+            } catch (err: unknown) {
+              if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+            }
+          }
+        }
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+
+      // 4. Reset only daily board stats/streaks on users; preserve login streaks and all other data.
+      let usersChanged = false;
+      for (const [id, user] of this.users.entries()) {
+        const ds = user.dailyStreaks;
+        if (!ds) continue;
+        if (
+          ds.boardCurrent !== 0 ||
+          ds.boardMax !== 0 ||
+          ds.lastBoardSolvedDate !== null ||
+          ds.bestDailyTimeMs !== null ||
+          ds.totalDailySolved !== 0
+        ) {
+          this.users.set(id, {
+            ...user,
+            dailyStreaks: {
+              ...ds,
+              boardCurrent: 0,
+              boardMax: 0,
+              lastBoardSolvedDate: null,
+              bestDailyTimeMs: null,
+              totalDailySolved: 0,
+            },
+          });
+          usersChanged = true;
+        }
+      }
+      if (usersChanged) {
+        await this.enqueueWrite('users', () =>
+          this.atomicWriteJson(this.usersPath, Array.from(this.users.values())),
+        );
+      }
+
+      // 5. Mark epoch reset complete so future restarts never wipe post-reset puzzles.
+      await this.atomicWriteJson(this.dailyMetaPath, {
+        epochVersion,
+        minDate,
+        resetAtMs: Date.now(),
+      });
     });
   }
 

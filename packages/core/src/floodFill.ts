@@ -88,6 +88,33 @@ export function floodFillSafeCell(
   }
 }
 
+/**
+ * Applies a frozen starting puzzle state (pre-revealed safe cells and pre-flagged mines)
+ * directly onto a PlayerBoardState without counting setup tiles as user clicks.
+ */
+export function applyInitialPuzzleState(
+  board: MineBoard,
+  state: PlayerBoardState,
+  initialRevealed: readonly number[],
+  initialFlagged: readonly number[],
+): void {
+  const { totalCells } = board;
+  for (const idx of initialRevealed) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= totalCells) continue;
+    if (board.mines[idx] === 0 && state.revealed[idx] === 0) {
+      state.revealed[idx] = 1;
+      state.revealedSafeCount++;
+    }
+  }
+  for (const idx of initialFlagged) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= totalCells) continue;
+    if (state.revealed[idx] === 0 && state.flagged[idx] === 0) {
+      state.flagged[idx] = 1;
+      state.flagCount++;
+    }
+  }
+}
+
 export interface RevealOptions {
   readonly isAutoStart?: boolean;
 }

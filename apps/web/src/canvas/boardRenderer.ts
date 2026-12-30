@@ -1073,6 +1073,52 @@ export class BoardRenderer {
     this.cameraAnimRafId = requestAnimationFrame(step);
   }
 
+  /**
+   * Immediately frames a rectangular cell region (used by Daily puzzles) so the active
+   * cluster fills the viewport cleanly while still letting the player zoom/pan freely.
+   */
+  focusCellRegion(
+    region: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number },
+    options?: { readonly paddingCells?: number; readonly minZoom?: number; readonly maxZoom?: number },
+  ): void {
+    if (!this.interactive || !this.lastData) return;
+    this.cancelCameraAnimation();
+    const bounds = this.getBounds();
+    const cellPx = this.cellSize * this.fitScale;
+    if (cellPx <= 0 || bounds.viewportWidth <= 0 || bounds.viewportHeight <= 0) return;
+
+    const padding = options?.paddingCells ?? 1.25;
+    const minZ = options?.minZoom ?? 1;
+    const maxZ = options?.maxZoom ?? 3.2;
+    const regionCols = Math.max(1, region.maxX - region.minX + 1 + padding * 2);
+    const regionRows = Math.max(1, region.maxY - region.minY + 1 + padding * 2);
+    const regionW = regionCols * cellPx;
+    const regionH = regionRows * cellPx;
+    const desiredZoom = Math.min(bounds.viewportWidth / regionW, bounds.viewportHeight / regionH);
+
+    const prevZoom = this.camera.zoom;
+    if (!Number.isFinite(desiredZoom) || desiredZoom <= 1.08) {
+      this.camera = centerCamera(1, bounds);
+    } else {
+      const targetZoom = clampZoom(Math.max(minZ, Math.min(maxZ, desiredZoom)));
+      const centerX = ((region.minX + region.maxX + 1) / 2) * cellPx;
+      const centerY = ((region.minY + region.maxY + 1) / 2) * cellPx;
+      this.camera = clampCamera(
+        {
+          zoom: targetZoom,
+          panX: bounds.viewportWidth / 2 - centerX * targetZoom,
+          panY: bounds.viewportHeight / 2 - centerY * targetZoom,
+        },
+        bounds,
+      );
+    }
+    this.applyCameraTransform();
+    if (Math.abs(this.camera.zoom - prevZoom) > 0.0001) {
+      this.callbacks.onZoomChange?.(this.camera.zoom);
+    }
+    this.rerenderLast();
+  }
+
   private onSafariGesture: EventListener = (ev) => {
     ev.preventDefault();
   };

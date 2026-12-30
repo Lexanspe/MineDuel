@@ -1,18 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyzePuzzleState,
   applyDailyStreakIncrement,
   buildBoardFromMines,
   buildUtcCalendarMonths,
+  computePuzzleFocusRegion,
   DAILY_ARCHIVE_MIN_DATE,
   DAILY_BOARD_CONFIG,
+  DAILY_PUZZLE_GENERATOR_VERSION,
   deriveDailySeed,
   formatUtcDateReadable,
   generateDailyBoard,
+  generateDailyPuzzle,
   getNextUtcResetMs,
   getPreviousUtcDateString,
   getUtcDateString,
   has3x3MineCluster,
   isValidUtcDateString,
+  reconstructReplayBoard,
+  replayPlayerAtOffset,
   resolveEffectiveDailyStreak,
   solveNoGuess,
 } from '@minesweeper/core';
@@ -125,8 +131,101 @@ describe('daily core generator & UTC helpers', () => {
     const bounded = buildUtcCalendarMonths('2024-03-10', 12, '2024-02-01');
     expect(bounded.map((m) => m.key)).toEqual(['2024-03', '2024-02']);
 
-    expect(DAILY_ARCHIVE_MIN_DATE).toBe('2024-01-01');
+    expect(DAILY_ARCHIVE_MIN_DATE).toBe('2026-12-30');
+    expect(DAILY_PUZZLE_GENERATOR_VERSION).toBe(2);
     expect(formatUtcDateReadable('2026-12-30')).toBe('Dec 30, 2026');
     expect(formatUtcDateReadable('not-a-date')).toBe('not-a-date');
+  });
+
+  it('generates solver-verified non-trivial Daily puzzles with zero guessing and accurate replay reconstruction', () => {
+    const startMs = Date.now();
+    const p1 = generateDailyPuzzle('2026-12-30', { seed: 'seed-alpha', maxAttempts: 160, nowMs: 1000 });
+    const p1Repeat = generateDailyPuzzle('2026-12-30', { seed: 'seed-alpha', maxAttempts: 160, nowMs: 1000 });
+    const p2 = generateDailyPuzzle('2026-12-30', { seed: 'seed-beta', maxAttempts: 160, nowMs: 1000 });
+    const elapsedMs = Date.now() - startMs;
+
+    // Sanity check bounded latency across 3 full puzzle generations.
+    expect(elapsedMs).toBeLessThan(15_000);
+    expect(p1).toEqual(p1Repeat);
+    expect(p1.mines).not.toEqual(p2.mines);
+
+    for (const puzzle of [p1, p2]) {
+      expect(puzzle.date).toBe('2026-12-30');
+      expect(puzzle.version).toBe(DAILY_PUZZLE_GENERATOR_VERSION);
+      expect(puzzle.initialRevealed.length).toBeGreaterThan(0);
+      expect(puzzle.remainingMines).toBeGreaterThanOrEqual(2);
+      expect(puzzle.remainingMines).toBeLessThanOrEqual(9);
+      expect(puzzle.remainingSafeCells).toBeGreaterThanOrEqual(2);
+      expect(puzzle.threeBv).toBeGreaterThanOrEqual(1);
+      expect(puzzle.focusRegion).toEqual(
+        computePuzzleFocusRegion(
+          puzzle.boardConfig.width,
+          puzzle.boardConfig.height,
+          puzzle.initialRevealed,
+          puzzle.initialFlagged,
+        ),
+      );
+      expect(['minecount', 'tank', 'subset']).toContain(puzzle.technique);
+
+      const board = buildBoardFromMines(
+        puzzle.boardConfig,
+        puzzle.seed,
+        puzzle.mines,
+        puzzle.startCell,
+      );
+      expect(has3x3MineCluster(board)).toBe(false);
+
+      const analysis = analyzePuzzleState(board, puzzle.initialRevealed, puzzle.initialFlagged, {
+        maxTankVars: 20,
+        maxNodesPerComponent: 4096,
+      });
+      expect(analysis.solvable).toBe(true);
+      expect(analysis.openingHasTier1).toBe(false);
+      expect(analysis.openingTechnique).toBe(puzzle.technique);
+
+      // Verify replay reconstruction starts at exact puzzle snapshot (0 clicks, pre-revealed/flagged intact).
+      const replayData = {
+        mode: 'no_guess' as const,
+        boardConfig: puzzle.boardConfig,
+        seed: puzzle.seed,
+        mines: puzzle.mines,
+        startCell: puzzle.startCell,
+        initialRevealed: puzzle.initialRevealed,
+        initialFlagged: puzzle.initialFlagged,
+        moves: [],
+      };
+      const rebuilt = reconstructReplayBoard(replayData);
+      const t0 = replayPlayerAtOffset(rebuilt, replayData, 'u1', 0);
+      expect(t0.state.revealedSafeCount).toBe(puzzle.initialRevealed.length);
+      expect(t0.state.flagCount).toBe(puzzle.initialFlagged.length);
+      expect(t0.state.clicks.left + t0.state.clicks.right + t0.state.clicks.chord).toBe(0);
+
+      // Replaying a safe reveal completes cleanly from the partial snapshot.
+      const mineSet = new Set(puzzle.mines);
+      const revSet = new Set(puzzle.initialRevealed);
+      let firstSafe = -1;
+      for (let i = 0; i < board.totalCells; i++) {
+        if (!mineSet.has(i) && !revSet.has(i)) {
+          firstSafe = i;
+          break;
+        }
+      }
+      expect(firstSafe).toBeGreaterThanOrEqual(0);
+      const withMove = {
+        ...replayData,
+        moves: [
+          {
+            userId: 'u1',
+            offsetMs: 500,
+            type: 'reveal' as const,
+            x: firstSafe % board.width,
+            y: Math.floor(firstSafe / board.width),
+          },
+        ],
+      };
+      const afterMove = replayPlayerAtOffset(rebuilt, withMove, 'u1', 500);
+      expect(afterMove.state.revealed[firstSafe]).toBe(1);
+      expect(afterMove.state.clicks.left).toBe(1);
+    }
   });
 });

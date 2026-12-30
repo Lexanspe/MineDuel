@@ -1,10 +1,12 @@
 import {
   applyChord,
   applyFlag,
+  applyInitialPuzzleState,
   applyReveal,
   buildBoardFromMines,
   calculate3BV,
   calculatePlayerMetrics,
+  calculatePuzzle3BV,
   calculateSolved3BV,
   convertExplodedMinesToLockedFlags,
   createInitialPlayerState,
@@ -128,6 +130,9 @@ export interface SoloStartOptions {
     readonly seed: string;
     readonly mines: readonly number[];
     readonly startCell: Point;
+    readonly initialRevealed?: readonly number[];
+    readonly initialFlagged?: readonly number[];
+    readonly threeBv?: number;
   };
   readonly startTimerImmediately?: boolean;
 }
@@ -360,14 +365,20 @@ export class SoloGameSession {
   }
 
   private initializePregeneratedBoard(
-    pre: { readonly seed: string; readonly mines: readonly number[]; readonly startCell: Point },
+    pre: {
+      readonly seed: string;
+      readonly mines: readonly number[];
+      readonly startCell: Point;
+      readonly initialRevealed?: readonly number[];
+      readonly initialFlagged?: readonly number[];
+      readonly threeBv?: number;
+    },
     startTimerAtMs: number | null,
   ): number {
     this._seed = pre.seed;
     this._board = buildBoardFromMines(this.boardConfig, pre.seed, pre.mines, pre.startCell);
     this._noGuessFallback = false;
     this._mines = getMineIndices(this._board);
-    this._threeBv = calculate3BV(this._board);
     this.state = createInitialPlayerState(this._board);
 
     if (startTimerAtMs !== null) {
@@ -376,6 +387,24 @@ export class SoloGameSession {
       this.totalPausedMs = 0;
     }
 
+    const hasPuzzleInit = Array.isArray(pre.initialRevealed) && pre.initialRevealed.length > 0;
+    if (hasPuzzleInit) {
+      applyInitialPuzzleState(
+        this._board,
+        this.state,
+        pre.initialRevealed!,
+        pre.initialFlagged ?? [],
+      );
+      this._threeBv = pre.threeBv ?? calculatePuzzle3BV(this._board, pre.initialRevealed!);
+      if (this.state.status !== 'PLAYING') {
+        this.state.finishedAtMs = 1;
+        this.state.finalTimeMs = 1;
+        this.finalized = true;
+      }
+      return pre.initialRevealed!.length;
+    }
+
+    this._threeBv = calculate3BV(this._board);
     const res = applyReveal(
       this._board,
       this.state,

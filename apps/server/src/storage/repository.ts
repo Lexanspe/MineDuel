@@ -7,6 +7,7 @@ import {
   type MatchSummaryRecord,
   type SoloPresetId,
   type SoloRunRecord,
+  type StoredDailyPuzzle,
   type StoredReplay,
   type UserProfile,
   type UserSettings,
@@ -223,6 +224,7 @@ export interface StorageRepository {
   getDailyAttempts(date: string): Promise<DailyAttemptRecord[]>;
   getDailyAttempt(date: string, userId: string): Promise<DailyAttemptRecord | null>;
   saveDailyAttempt(record: DailyAttemptRecord): Promise<void>;
+  deleteDailyAttemptsForDate(date: string): Promise<void>;
   updateDailyAttemptReplayPublic(
     date: string,
     userId: string,
@@ -233,6 +235,10 @@ export interface StorageRepository {
     userId: string,
     isPublic: boolean,
   ): Promise<{ updatedDays: number; updatedReplays: number }>;
+
+  getDailyPuzzle(date: string): Promise<StoredDailyPuzzle | null>;
+  saveDailyPuzzle(puzzle: StoredDailyPuzzle): Promise<void>;
+  resetLegacyDailyData(minDate: string, epochVersion: number): Promise<void>;
 
   appendAnomaly(entry: AnomalyLogEntry): Promise<void>;
   listAnomalies(limit: number): Promise<AnomalyLogEntry[]>;

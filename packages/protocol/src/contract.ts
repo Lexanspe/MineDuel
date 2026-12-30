@@ -347,6 +347,9 @@ export interface StoredReplay {
   readonly dailyDate?: string;
   readonly isDailyRetry?: boolean;
   readonly isPublic?: boolean;
+  readonly initialRevealed?: readonly number[];
+  readonly initialFlagged?: readonly number[];
+  readonly focusRegion?: DailyPuzzleFocusRegion;
 }
 
 export interface MatchSummaryPlayer {
@@ -943,6 +946,32 @@ export interface UserSettingsResponse {
 // ============================================================================
 
 export type DailyAttemptStatus = 'SOLVED' | 'DNF';
+export type DailyPuzzleTechnique = 'minecount' | 'tank' | 'subset';
+
+export interface DailyPuzzleFocusRegion {
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+}
+
+export interface StoredDailyPuzzle {
+  readonly date: string;
+  readonly version: number;
+  readonly boardConfig: BoardConfig;
+  readonly seed: string;
+  readonly mines: readonly number[];
+  readonly startCell: Point;
+  readonly initialRevealed: readonly number[];
+  readonly initialFlagged: readonly number[];
+  readonly remainingMines: number;
+  readonly remainingCells: number;
+  readonly remainingSafeCells: number;
+  readonly threeBv: number;
+  readonly focusRegion: DailyPuzzleFocusRegion;
+  readonly technique: DailyPuzzleTechnique;
+  readonly generatedAtMs: number;
+}
 
 export interface DailyAttemptRecord {
   readonly date: string;
@@ -990,6 +1019,10 @@ export interface DailyOverviewResponse {
   readonly nextResetAtMs: number;
   readonly mode: 'no_guess';
   readonly boardConfig: BoardConfig;
+  readonly remainingMines?: number;
+  readonly remainingCells?: number;
+  readonly technique?: DailyPuzzleTechnique;
+  readonly puzzleVersion?: number;
   readonly myAttempt: DailyAttemptRecord | null;
   readonly myRank: number | null;
   readonly streaks: DailyStreakSummary | null;
@@ -1005,6 +1038,13 @@ export interface DailyStartResponse {
   readonly seed: string;
   readonly mines: readonly number[];
   readonly startCell: Point;
+  readonly initialRevealed?: readonly number[];
+  readonly initialFlagged?: readonly number[];
+  readonly remainingMines?: number;
+  readonly remainingCells?: number;
+  readonly focusRegion?: DailyPuzzleFocusRegion;
+  readonly technique?: DailyPuzzleTechnique;
+  readonly puzzleVersion?: number;
   readonly threeBv: number;
   readonly streaks: DailyStreakSummary;
 }

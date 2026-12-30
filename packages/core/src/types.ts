@@ -75,6 +75,15 @@ export interface CoreReplayMove {
   readonly flagged?: boolean;
 }
 
+export type DailyPuzzleTechnique = 'minecount' | 'tank' | 'subset';
+
+export interface DailyPuzzleFocusRegion {
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+}
+
 export interface CoreReplayData {
   readonly mode: CoreGameMode;
   readonly boardConfig: CoreBoardConfig;
@@ -82,6 +91,8 @@ export interface CoreReplayData {
   readonly mines: readonly number[];
   readonly startCell: CorePoint;
   readonly moves: readonly CoreReplayMove[];
+  readonly initialRevealed?: readonly number[];
+  readonly initialFlagged?: readonly number[];
 }
 
 export interface CorePlayerRoundStats {

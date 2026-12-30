@@ -281,7 +281,7 @@ export class LobbyViewController {
         const dailyBoardStreak = streaks?.boardStreak ?? 0;
         boardStreakEl.textContent = streaks
           ? `Board Streak: ${dailyBoardStreak} ${dailyBoardStreak === 1 ? 'day' : 'days'}`
-          : '16×16 · 40 mines · No-Guess · One ranked attempt daily.';
+          : 'Solver-verified logic puzzle · Zero guessing · One ranked attempt daily.';
       }
       const openDailyBtn = root.querySelector('#btn-open-daily');
       if (openDailyBtn) {
@@ -582,7 +582,7 @@ export class LobbyViewController {
     const dailyBoardStreak = streaks?.boardStreak ?? 0;
     const dailyBodyText = streaks
       ? `Board Streak: ${dailyBoardStreak} ${dailyBoardStreak === 1 ? 'day' : 'days'}`
-      : '16×16 · 40 mines · No-Guess · One ranked attempt daily.';
+      : 'Solver-verified logic puzzle · Zero guessing · One ranked attempt daily.';
     const dailyCtaText = attempt ? 'View Daily' : 'Play Daily';
 
     const dailyCardHtml = `

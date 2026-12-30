@@ -104,6 +104,7 @@ export class DailyViewController {
   private leftClickChord = loadLeftClickChord();
   private inputMode: BoardInputMode = loadInputMode();
   private boardZoom = 1;
+  private pendingInitialFocus = false;
   private boundRoot: HTMLElement | null = null;
 
   private selectedDate: string | null = null;
@@ -370,6 +371,40 @@ export class DailyViewController {
     }
   }
 
+  startFromPayload(started: DailyStartResponse): void {
+    this.clearTimers();
+    this.clearResultShellClasses();
+    this.selectedDate = started.date;
+    this.activeStart = started;
+    this.submitResult = null;
+    this.finishHandled = false;
+    this.resultCardReady = false;
+    this.endgameMinesReady = false;
+    this.lastResultKey = '';
+    this.confirmingForfeit = false;
+    this.shareStatus = '';
+    this.error = '';
+    this.boardAnim.reset();
+    this.boardZoom = 1;
+    this.pendingInitialFocus = Boolean(started.focusRegion);
+    this.session = new SoloGameSession({
+      mode: 'no_guess',
+      boardConfig: started.boardConfig,
+      pregeneratedBoard: {
+        seed: started.seed,
+        mines: started.mines,
+        startCell: started.startCell,
+        ...(started.initialRevealed ? { initialRevealed: started.initialRevealed } : {}),
+        ...(started.initialFlagged ? { initialFlagged: started.initialFlagged } : {}),
+        threeBv: started.threeBv,
+      },
+      startTimerImmediately: false,
+    });
+    this.subView = 'play';
+    this.onEnterPlay?.();
+    this.onRerender();
+  }
+
   async startPlay(dateOverride?: string): Promise<void> {
     if (this.starting) return;
     if (!this.client.getSnapshot().user) {
@@ -390,29 +425,9 @@ export class DailyViewController {
     try {
       const started = await this.client.startDaily(targetDate);
       this.onNetworkSuccess?.();
-      this.clearTimers();
-      this.clearResultShellClasses();
-      this.selectedDate = started.date;
-      this.activeStart = started;
-      this.submitResult = null;
-      this.finishHandled = false;
-      this.resultCardReady = false;
-      this.endgameMinesReady = false;
-      this.lastResultKey = '';
-      this.boardAnim.reset();
-      this.boardZoom = 1;
-      this.session = new SoloGameSession({
-        mode: 'no_guess',
-        boardConfig: started.boardConfig,
-        pregeneratedBoard: {
-          seed: started.seed,
-          mines: started.mines,
-          startCell: started.startCell,
-        },
-        startTimerImmediately: false,
-      });
-      this.subView = 'play';
-      this.onEnterPlay?.();
+      this.starting = false;
+      this.startFromPayload(started);
+      return;
     } catch (err) {
       const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
       if (offlineErr) this.onNetworkError?.(err);
@@ -423,8 +438,10 @@ export class DailyViewController {
         offlineErr,
       );
     } finally {
-      this.starting = false;
-      this.onRerender();
+      if (this.starting) {
+        this.starting = false;
+        this.onRerender();
+      }
     }
   }
 
@@ -1013,17 +1030,21 @@ export class DailyViewController {
     const selectedDate = this.getResolvedSelectedDate();
     const isToday = selectedDate === this.todayUtc;
     const readableDate = formatUtcDateReadable(selectedDate);
-    const boardHeading = isToday ? "Today's Board" : `Archive · ${readableDate}`;
+    const boardHeading = isToday ? "Today's Puzzle" : `Archive · ${readableDate}`;
     const resultHeading = isToday ? "Today's Result" : `Result · ${readableDate}`;
+    const puzzleMeta =
+      ov && typeof ov.remainingMines === 'number'
+        ? `${ov.remainingMines} mines left · No-Guess`
+        : '16×16 · No-Guess Puzzle';
 
     if (!snap.user) {
       return `
         <div class="play-card daily-status-card stack">
           <div class="play-card-head">
             <h2 class="play-card-title">${escapeHtml(boardHeading)}</h2>
-            <span class="play-card-meta mono">16×16 · 40 mines · No-Guess</span>
+            <span class="play-card-meta mono">${escapeHtml(puzzleMeta)}</span>
           </div>
-          <p class="muted" style="margin:0;font-size:13px">Sign in or play as a guest to compete on the Daily leaderboard and track your streaks.</p>
+          <p class="muted" style="margin:0;font-size:13px">Sign in or play as a guest to solve today's logic puzzle and track your streaks.</p>
           <div class="row" style="gap:8px">
             <button type="button" class="btn btn-primary btn-sm" id="btn-daily-signin">Sign In</button>
             <button type="button" class="btn btn-sm" id="btn-daily-guest">Play as Guest</button>
@@ -1036,16 +1057,16 @@ export class DailyViewController {
         <div class="play-card daily-status-card stack">
           <div class="play-card-head">
             <h2 class="play-card-title">${escapeHtml(boardHeading)}</h2>
-            <span class="play-card-meta mono">16×16 · 40 mines · No-Guess</span>
+            <span class="play-card-meta mono">${escapeHtml(puzzleMeta)}</span>
           </div>
           <p class="muted" style="margin:0;font-size:13px">${
             isToday
-              ? 'Your first attempt counts for the leaderboard. Unlimited unranked retries afterwards.'
-              : 'Past UTC Daily board. Your first attempt ranks on this day’s archive leaderboard.'
+              ? 'Pure logic & minecount — zero guessing. First attempt counts for the leaderboard.'
+              : 'Past UTC Daily puzzle. Your first attempt ranks on this day’s archive leaderboard.'
           }</p>
           <div class="row">
             <button type="button" class="btn btn-primary" id="btn-daily-play"${this.starting ? ' disabled' : ''}>${
-              this.starting ? 'Loading board...' : isToday ? 'Play Daily' : 'Play Archive Board'
+              this.starting ? 'Loading puzzle...' : isToday ? 'Play Daily' : 'Play Archive Board'
             }</button>
           </div>
         </div>
@@ -1632,6 +1653,11 @@ export class DailyViewController {
     });
 
     this.paintFrame(root);
+    if (this.pendingInitialFocus && this.activeStart?.focusRegion && !this.session?.isFinished()) {
+      this.pendingInitialFocus = false;
+      this.renderer?.focusCellRegion(this.activeStart.focusRegion);
+      this.syncZoomControls(root);
+    }
     this.syncBoardControlsVisibility(root);
     if (this.session?.isFinished()) {
       this.handleRunFinished(root);
