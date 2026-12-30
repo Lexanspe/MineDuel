@@ -181,7 +181,7 @@ describe('DailyViewController', () => {
     expect(statusSlot.innerHTML).toContain('Replay Public');
     expect(streaksSlot.innerHTML).toContain('Daily Board Streak');
     expect(lbTbody.innerHTML).toContain('Alice');
-    expect(lbCount.textContent).toBe('2 solved');
+    expect(lbCount.textContent).toBe('2 public');
     expect(datePill.textContent).toBe('2026-12-28 UTC');
 
     ctrl.destroy();
@@ -400,5 +400,232 @@ describe('DailyViewController', () => {
       (globalThis as { document?: unknown }).document = prevDocument;
       vi.useRealTimers();
     }
+  });
+
+  it('renders archive calendar states, selects past dates, ignores future dates, and toggles play visibility', async () => {
+    const todayUtc = '2026-12-28';
+    const baseOverview = (date: string, myAttempt: DailyOverviewResponse['myAttempt']): DailyOverviewResponse => ({
+      date,
+      todayUtc,
+      nextResetAtMs: Date.UTC(2026, 11, 29, 0, 0, 0),
+      mode: 'no_guess',
+      boardConfig: { width: 16, height: 16, mines: 40 },
+      myAttempt,
+      myRank: myAttempt && myAttempt.status === 'SOLVED' && myAttempt.isReplayPublic ? 1 : null,
+      streaks: {
+        boardStreak: 4,
+        maxBoardStreak: 6,
+        lastBoardSolvedDate: todayUtc,
+        loginStreak: 5,
+        maxLoginStreak: 7,
+        lastLoginDate: todayUtc,
+        bestDailyTimeMs: 21_000,
+        totalDailySolved: 9,
+      },
+      leaderboard:
+        myAttempt && myAttempt.status === 'SOLVED' && myAttempt.isReplayPublic
+          ? [
+              {
+                rank: 1,
+                userId: myAttempt.userId,
+                username: myAttempt.username,
+                timeMs: myAttempt.timeMs!,
+                clicks: myAttempt.clicks,
+                threeBv: myAttempt.threeBv,
+                threeBvPerSec: myAttempt.threeBvPerSec,
+                finishedAt: myAttempt.finishedAt,
+                replayId: myAttempt.replayId,
+                isReplayPublic: true,
+              },
+            ]
+          : [],
+    });
+
+    const todayAttempt: NonNullable<DailyOverviewResponse['myAttempt']> = {
+      date: todayUtc,
+      userId: 'u_alice',
+      username: 'Alice',
+      status: 'SOLVED',
+      timeMs: 21_000,
+      clicks: 44,
+      threeBv: 38,
+      threeBvPerSec: 1.81,
+      finishedAt: 1000,
+      replayId: 'daily_20261228_pub',
+      isReplayPublic: true,
+    };
+
+    const fetchDaily = vi.fn(async (date?: string) =>
+      baseOverview(date ?? todayUtc, !date || date === todayUtc ? todayAttempt : null),
+    );
+    const fetchDailyHistory = vi.fn(async () => ({
+      todayUtc,
+      minDate: '2024-01-01',
+      entries: [
+        { date: '2026-12-28', status: 'SOLVED' as const, timeMs: 21_000, isReplayPublic: true },
+        { date: '2026-12-27', status: 'DNF' as const, retrySolved: true, timeMs: null, isReplayPublic: true },
+        { date: '2026-12-26', status: 'DNF' as const, timeMs: null, isReplayPublic: true },
+      ],
+      streaks: null,
+    }));
+    const setDailyVisibility = vi.fn(async (opts: { date?: string; replayId?: string; isPublic: boolean }) => ({
+      date: opts.date ?? todayUtc,
+      replayId: opts.replayId ?? todayAttempt.replayId,
+      isReplayPublic: opts.isPublic,
+      sharePath: `/replay/${opts.replayId ?? todayAttempt.replayId}`,
+    }));
+
+    const client = {
+      getSnapshot: () => makeSnapshot(),
+      getServerNowMs: () => Date.UTC(2026, 11, 28, 12, 0, 0),
+      fetchDaily,
+      fetchDailyHistory,
+      setDailyVisibility,
+    } as unknown as GameClient;
+
+    const ctrl = new DailyViewController(
+      client,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      () => false,
+    );
+
+    await ctrl.loadOverview();
+    const html = ctrl.render(makeSnapshot());
+    expect(html).toContain('class="daily-cal-weekdays"');
+    expect(html).toContain('id="daily-calendar-scroll"');
+    expect(html).toContain('id="daily-cal-streak"');
+    expect(html).toContain('Daily Board Streak: 4 days');
+    expect(html).toMatch(/class="daily-cal-day mono is-solved is-today is-selected" data-daily-date="2026-12-28"/);
+    expect(html).toMatch(/class="daily-cal-day mono is-solved-retry" data-daily-date="2026-12-27"/);
+    expect(html).toMatch(/class="daily-cal-day mono is-dnf" data-daily-date="2026-12-26"/);
+    expect(html).toMatch(/class="daily-cal-day mono is-unplayed" data-daily-date="2026-12-25"/);
+    expect(html).toMatch(/class="daily-cal-day mono is-future" data-daily-date="2026-12-29"[^>]*disabled/);
+    expect(html).toContain('Make Private');
+    expect(html).toContain('Retry (Unranked)');
+
+    // Toggling visibility to Private hides from leaderboard and updates button label
+    const ok = await ctrl.setPlayVisibility(todayUtc, todayAttempt.replayId, false);
+    expect(ok).toBe(true);
+    expect(setDailyVisibility).toHaveBeenCalledWith({
+      date: todayUtc,
+      replayId: todayAttempt.replayId,
+      isPublic: false,
+    });
+    const privHtml = ctrl.render(makeSnapshot());
+    expect(privHtml).toContain('Private · Hidden from leaderboard');
+    expect(privHtml).toContain('Make Public');
+
+    // Future date selection is ignored; past date fetches archive overview
+    ctrl.selectDate('2026-12-29');
+    expect(fetchDaily).not.toHaveBeenCalledWith('2026-12-29');
+
+    ctrl.selectDate('2026-12-25');
+    await new Promise((resolveTick) => setTimeout(resolveTick, 0));
+    expect(fetchDaily).toHaveBeenCalledWith('2026-12-25');
+    const archiveHtml = ctrl.render(makeSnapshot());
+    expect(archiveHtml).toContain('Archive · Dec 25, 2026');
+    expect(archiveHtml).toContain('Play Archive Board');
+
+    ctrl.destroy();
+  });
+
+  it('shows RETRY SOLVED, Unranked retry, and replay visibility actions on retry result cards', async () => {
+    const startRes: DailyStartResponse = {
+      date: '2026-12-28',
+      nextResetAtMs: Date.UTC(2026, 11, 29, 0, 0, 0),
+      mode: 'no_guess',
+      boardConfig: { width: 3, height: 3, mines: 2 },
+      seed: 'retry-seed',
+      mines: [7, 8],
+      startCell: { x: 0, y: 0 },
+      threeBv: 2,
+      streaks: {
+        boardStreak: 0,
+        maxBoardStreak: 0,
+        lastBoardSolvedDate: null,
+        loginStreak: 1,
+        maxLoginStreak: 1,
+        lastLoginDate: '2026-12-28',
+        bestDailyTimeMs: null,
+        totalDailySolved: 0,
+      },
+      isPractice: true,
+    };
+    const submitRes: DailySubmitResponse = {
+      date: '2026-12-28',
+      isPractice: true,
+      status: 'SOLVED',
+      timeMs: 900,
+      clicks: 1,
+      threeBv: 2,
+      threeBvPerSec: 2.22,
+      replayId: 'daily_20261228_r_retry1',
+      isReplayPublic: true,
+      myRank: null,
+      attempt: {
+        date: '2026-12-28',
+        userId: 'u_alice',
+        username: 'Alice',
+        status: 'DNF',
+        retrySolved: true,
+        retryReplayIds: ['daily_20261228_r_retry1'],
+        timeMs: null,
+        clicks: 2,
+        threeBv: 2,
+        threeBvPerSec: 0,
+        finishedAt: 1000,
+        replayId: 'daily_20261228_first',
+        isReplayPublic: true,
+      },
+      streaks: startRes.streaks,
+    };
+
+    const client = {
+      getSnapshot: () => makeSnapshot(),
+      getServerNowMs: () => Date.UTC(2026, 11, 28, 12, 0, 0),
+      startDaily: vi.fn(async () => startRes),
+      submitDaily: vi.fn(async () => submitRes),
+    } as unknown as GameClient;
+
+    const ctrl = new DailyViewController(
+      client,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      () => false,
+    );
+
+    await ctrl.startPlay('2026-12-28');
+    const resultSlot = { innerHTML: '', querySelector: () => null };
+    const fakeRoot = {
+      closest: () => null,
+      querySelector: (sel: string) => (sel === '#daily-result-slot' ? resultSlot : null),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    const internals = ctrl as unknown as {
+      boundRoot: HTMLElement | null;
+      session: { reveal: (x: number, y: number) => { changed: boolean; won: boolean } } | null;
+      afterAction: (root: HTMLElement) => void;
+    };
+    internals.boundRoot = fakeRoot;
+    expect(internals.session!.reveal(0, 2).won).toBe(true);
+    internals.afterAction(fakeRoot);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(resultSlot.innerHTML).toContain('RETRY SOLVED');
+    expect(resultSlot.innerHTML).toContain('Unranked retry');
+    expect(resultSlot.innerHTML).toContain('id="btn-daily-result-share"');
+    expect(resultSlot.innerHTML).toContain('id="btn-daily-result-toggle-vis"');
+    expect(resultSlot.innerHTML).toContain('Make Private');
+    expect(resultSlot.innerHTML).toContain('Watch Replay');
+    ctrl.destroy();
   });
 });

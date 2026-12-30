@@ -1738,6 +1738,8 @@ const openSettings = (pushUrl = true): void => {
   closeAllOverlaysSilently();
   viewingSettings = true;
   settingsView.setVisibilityBusy(false, '');
+  settingsView.setDailyDefaultBusy(false, '');
+  settingsView.setDailyBulkState(null, '');
   if (pushUrl) {
     router.push({ view: 'settings' });
   }
@@ -1971,6 +1973,7 @@ const handleLogout = (): void => {
   clearPendingSettingsSync();
   settingsHydrateReqId++;
   hydratedSettingsUserId = null;
+  dailyView.invalidateCache(true);
   closeAllOverlaysSilently();
   viewingReplay = false;
   viewingProfile = false;
@@ -2244,6 +2247,78 @@ const settingsView = new SettingsViewController({
             'Failed to update visibility',
             networkStatus.isOffline(),
           ),
+        );
+      })
+      .finally(() => {
+        if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+          settingsView.patch(mainSlot, client.getSnapshot());
+        }
+      });
+  },
+  onChangeDailyDefaultPublic: (isPublic) => {
+    const curUser = client.getSnapshot().user;
+    if (!curUser) return;
+    if ((curUser.dailyDefaultPublic !== false) === isPublic) return;
+    settingsView.setDailyDefaultBusy(true, '');
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+    void client
+      .setDailyDefaultVisibility(isPublic)
+      .then(() => {
+        settingsView.setDailyDefaultBusy(
+          false,
+          '',
+          `Future Daily plays will default to ${isPublic ? 'Public' : 'Private'}.`,
+        );
+      })
+      .catch((err) => {
+        settingsView.setDailyDefaultBusy(
+          false,
+          formatOfflineAwareError(
+            err,
+            "You're offline. Connect to update Daily visibility.",
+            'Failed to update default Daily visibility',
+            networkStatus.isOffline(),
+          ),
+        );
+      })
+      .finally(() => {
+        if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+          settingsView.patch(mainSlot, client.getSnapshot());
+        }
+      });
+  },
+  onBulkUpdateDailyVisibility: (isPublic) => {
+    const curUser = client.getSnapshot().user;
+    if (!curUser) return;
+    settingsView.setDailyBulkState(isPublic ? 'public' : 'private', '');
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+    void client
+      .setAllDailyVisibility(isPublic)
+      .then((res) => {
+        const msg =
+          res.updatedReplays > 0
+            ? isPublic
+              ? `All existing Daily plays set to Public (${res.updatedReplays} updated).`
+              : `All existing Daily plays set to Private and removed from leaderboards (${res.updatedReplays} updated).`
+            : 'No existing Daily plays found to update.';
+        settingsView.setDailyBulkState(null, msg, 'ok');
+        dailyView.invalidateCache();
+        void lobbyView.refreshData();
+      })
+      .catch((err) => {
+        settingsView.setDailyBulkState(
+          null,
+          formatOfflineAwareError(
+            err,
+            "You're offline. Connect to update Daily plays.",
+            'Failed to update existing Daily plays',
+            networkStatus.isOffline(),
+          ),
+          'error',
         );
       })
       .finally(() => {
@@ -2841,6 +2916,9 @@ client.subscribe((snap) => {
     }
   } else if (!snap.user || snap.user.isGuest) {
     hydratedSettingsUserId = null;
+  }
+  if ((prev?.user?.userId ?? null) !== (snap.user?.userId ?? null)) {
+    dailyView.invalidateCache(snap.user === null);
   }
   if (snap.connectionStatus === 'CONNECTED' && prevConnectionStatus !== 'CONNECTED') {
     networkStatus.reportNetworkSuccess();

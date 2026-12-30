@@ -1,5 +1,14 @@
 import type { ClientSnapshot, GameClient } from '@minesweeper/client-sdk';
+import {
+  buildUtcCalendarMonths,
+  DAILY_ARCHIVE_MIN_DATE,
+  formatUtcDateReadable,
+  getUtcDateString,
+} from '@minesweeper/core';
 import type {
+  DailyAttemptRecord,
+  DailyCalendarEntry,
+  DailyHistoryResponse,
   DailyOverviewResponse,
   DailyStartResponse,
   DailySubmitResponse,
@@ -23,6 +32,7 @@ import {
   type UiTheme,
 } from '../settings/preferences';
 import { SoloGameSession } from '../solo/soloEngine';
+import { ICON_STREAK_FLAME } from './authBar';
 import { escapeHtml, formatTimeMs } from './format';
 import {
   captureResultTransitionBefore,
@@ -46,6 +56,12 @@ const MODE_ICON_MINE =
   '<svg class="mode-icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
 const MODE_ICON_FLAG =
   '<svg class="mode-icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21V4"/><path d="M6 4h11l-2.5 4.5L17 13H6" fill="currentColor"/></svg>';
+const CAL_ICON_CHECK =
+  '<svg class="daily-cal-badge-icon" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>';
+const CAL_ICON_FAIL =
+  '<svg class="daily-cal-badge-icon" width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 export function formatUtcCountdown(nextResetAtMs: number, nowMs = Date.now()): string {
   const diffSec = Math.max(0, Math.floor((nextResetAtMs - nowMs) / 1000));
@@ -81,11 +97,20 @@ export class DailyViewController {
   private error = '';
   private shareStatus = '';
   private sharing = false;
+  private togglingVisibility = false;
+  private lastSubmittedPublic = true;
   private confirmingForfeit = false;
   private leftClickChord = loadLeftClickChord();
   private inputMode: BoardInputMode = loadInputMode();
   private boardZoom = 1;
   private boundRoot: HTMLElement | null = null;
+
+  private selectedDate: string | null = null;
+  private todayUtc: string = getUtcDateString(Date.now());
+  private archiveMinDate: string = DAILY_ARCHIVE_MIN_DATE;
+  private historyByDate = new Map<string, DailyCalendarEntry>();
+  private calendarMonthsShown = 6;
+  private lastCalendarSig = '';
 
   constructor(
     private readonly client: GameClient,
@@ -121,6 +146,18 @@ export class DailyViewController {
 
   getOverview(): DailyOverviewResponse | null {
     return this.overview;
+  }
+
+  invalidateCache(resetSelectedDate = false): void {
+    this.overview = null;
+    this.historyByDate.clear();
+    this.lastCalendarSig = '';
+    if (resetSelectedDate) {
+      this.selectedDate = null;
+    }
+    if (this.subView === 'overview' && this.boundRoot) {
+      void this.loadOverview(this.selectedDate ?? undefined);
+    }
   }
 
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
@@ -164,6 +201,30 @@ export class DailyViewController {
     );
   }
 
+  private upsertCalendarEntryFromAttempt(attempt: DailyAttemptRecord): void {
+    this.historyByDate.set(attempt.date, {
+      date: attempt.date,
+      status: attempt.status,
+      ...(attempt.retrySolved ? { retrySolved: true } : {}),
+      timeMs: attempt.timeMs,
+      isReplayPublic: attempt.isReplayPublic === true,
+    });
+  }
+
+  private getCalendarSignature(): string {
+    const entriesKey = Array.from(this.historyByDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([d, e]) => `${d}:${e.status}:${e.retrySolved ? '1' : '0'}:${e.isReplayPublic ? '1' : '0'}`,
+      )
+      .join(',');
+    return `${this.todayUtc}|${this.archiveMinDate}|${this.calendarMonthsShown}|${entriesKey}`;
+  }
+
+  private getResolvedSelectedDate(): string {
+    return this.selectedDate ?? this.overview?.date ?? this.todayUtc;
+  }
+
   openOverview(notify = false): void {
     this.stopLoop();
     this.clearTimers();
@@ -186,28 +247,89 @@ export class DailyViewController {
       this.onExitToOverview?.();
     }
     this.onRerender();
-    void this.loadOverview();
+    void this.loadOverview(this.selectedDate ?? undefined);
   }
 
-  async loadOverview(): Promise<void> {
+  selectDate(dateStr: string): void {
+    const trimmed = dateStr.trim();
+    if (!trimmed) return;
+    if (trimmed > this.todayUtc || trimmed < this.archiveMinDate) return;
+    if (trimmed === this.getResolvedSelectedDate()) return;
+    this.selectedDate = trimmed;
+    this.shareStatus = '';
+    this.error = '';
+    if (this.boundRoot) {
+      this.syncCalendarSelectionDom(this.boundRoot);
+    }
+    void this.loadOverview(trimmed);
+  }
+
+  private syncCalendarSelectionDom(root: HTMLElement): void {
+    const selected = this.getResolvedSelectedDate();
+    root.querySelectorAll?.<HTMLElement>('[data-daily-date]')?.forEach((btn) => {
+      const d = btn.dataset?.dailyDate;
+      const isSel = d === selected;
+      btn.classList?.toggle('is-selected', isSel);
+      btn.setAttribute?.('aria-pressed', isSel ? 'true' : 'false');
+    });
+    const jumpBtn = root.querySelector('#btn-daily-jump-today') as HTMLButtonElement | null;
+    if (jumpBtn) {
+      const onToday = selected === this.todayUtc;
+      jumpBtn.hidden = onToday;
+      jumpBtn.disabled = onToday;
+    }
+  }
+
+  async loadOverview(dateOverride?: string): Promise<void> {
     if (this.isOffline?.()) {
       this.error = "You're offline. Connect to load today's Daily Challenge.";
       this.loading = false;
       this.onRerender();
       return;
     }
+    const targetDate = dateOverride ?? this.selectedDate ?? undefined;
     const seq = ++this.loadSeq;
     const prevSerialized = this.overview ? JSON.stringify(this.overview) : null;
+    const prevHistSig = this.getCalendarSignature();
     this.loading = !this.overview;
     this.error = '';
     let changed = this.loading;
     if (this.loading) this.onRerender();
     try {
-      const data = await this.client.fetchDaily();
+      const fetchHistory =
+        typeof this.client.fetchDailyHistory === 'function'
+          ? this.client.fetchDailyHistory().catch(() => null)
+          : Promise.resolve<DailyHistoryResponse | null>(null);
+      const [data, history] = await Promise.all([
+        this.client.fetchDaily(targetDate),
+        fetchHistory,
+      ]);
       if (seq !== this.loadSeq) return;
+      if (data.todayUtc) {
+        this.todayUtc = data.todayUtc;
+      } else if (!this.selectedDate && data.date > this.todayUtc) {
+        this.todayUtc = data.date;
+      }
+      if (history) {
+        this.todayUtc = history.todayUtc;
+        this.archiveMinDate = history.minDate || DAILY_ARCHIVE_MIN_DATE;
+        this.historyByDate = new Map(history.entries.map((e) => [e.date, e]));
+      }
+      if (data.myAttempt) {
+        this.upsertCalendarEntryFromAttempt(data.myAttempt);
+      }
+      if (!targetDate) {
+        this.selectedDate = data.todayUtc ?? data.date;
+      } else {
+        this.selectedDate = data.date;
+      }
       const nextSerialized = JSON.stringify(data);
+      const nextHistSig = this.getCalendarSignature();
       this.overview = data;
-      changed = prevSerialized === null || nextSerialized !== prevSerialized;
+      changed =
+        prevSerialized === null ||
+        nextSerialized !== prevSerialized ||
+        nextHistSig !== prevHistSig;
       this.onNetworkSuccess?.();
     } catch (err) {
       if (seq !== this.loadSeq) return;
@@ -230,7 +352,7 @@ export class DailyViewController {
     }
   }
 
-  async startPlay(): Promise<void> {
+  async startPlay(dateOverride?: string): Promise<void> {
     if (this.starting) return;
     if (!this.client.getSnapshot().user) {
       this.onOpenAuth('login');
@@ -241,16 +363,18 @@ export class DailyViewController {
       this.onRerender();
       return;
     }
+    const targetDate = dateOverride ?? this.selectedDate ?? undefined;
     this.starting = true;
     this.error = '';
     this.shareStatus = '';
     this.confirmingForfeit = false;
     this.onRerender();
     try {
-      const started = await this.client.startDaily();
+      const started = await this.client.startDaily(targetDate);
       this.onNetworkSuccess?.();
       this.clearTimers();
       this.clearResultShellClasses();
+      this.selectedDate = started.date;
       this.activeStart = started;
       this.submitResult = null;
       this.finishHandled = false;
@@ -305,6 +429,8 @@ export class DailyViewController {
       const res = await this.client.submitDaily(payload);
       this.onNetworkSuccess?.();
       this.submitResult = res;
+      this.lastSubmittedPublic = res.isReplayPublic ?? res.attempt.isReplayPublic;
+      this.upsertCalendarEntryFromAttempt(res.attempt);
       if (this.overview && this.overview.date === res.date) {
         this.overview = {
           ...this.overview,
@@ -336,6 +462,84 @@ export class DailyViewController {
     }
   }
 
+  async setPlayVisibility(date: string, replayId: string, isPublic: boolean): Promise<boolean> {
+    if (this.togglingVisibility) return false;
+    this.togglingVisibility = true;
+    this.error = '';
+    this.shareStatus = '';
+    if (this.subView === 'overview') {
+      this.onRerender();
+    } else if (this.boundRoot) {
+      this.patchResultSlot(this.boundRoot);
+    }
+    try {
+      const res = await this.client.setDailyVisibility({ date, replayId, isPublic });
+      this.onNetworkSuccess?.();
+      if (this.overview && this.overview.myAttempt && this.overview.myAttempt.replayId === res.replayId) {
+        const updatedAttempt: DailyAttemptRecord = {
+          ...this.overview.myAttempt,
+          isReplayPublic: res.isReplayPublic,
+        };
+        this.overview = {
+          ...this.overview,
+          myAttempt: updatedAttempt,
+          myRank: res.isReplayPublic ? this.overview.myRank : null,
+          leaderboard: res.isReplayPublic
+            ? this.overview.leaderboard
+            : this.overview.leaderboard.filter((entry) => entry.replayId !== res.replayId),
+        };
+        this.upsertCalendarEntryFromAttempt(updatedAttempt);
+      }
+      if (this.submitResult && this.submitResult.replayId === res.replayId) {
+        this.lastSubmittedPublic = res.isReplayPublic;
+        const nextAttempt =
+          this.submitResult.attempt.replayId === res.replayId
+            ? { ...this.submitResult.attempt, isReplayPublic: res.isReplayPublic }
+            : this.submitResult.attempt;
+        this.submitResult = {
+          ...this.submitResult,
+          isReplayPublic: res.isReplayPublic,
+          attempt: nextAttempt,
+        };
+        if (this.submitResult.attempt.replayId === res.replayId) {
+          this.upsertCalendarEntryFromAttempt(nextAttempt);
+        }
+      }
+      this.shareStatus = res.isReplayPublic ? 'Now Public' : 'Now Private';
+      if (this.shareFeedbackTimer !== null) clearTimeout(this.shareFeedbackTimer);
+      this.shareFeedbackTimer = setTimeout(() => {
+        this.shareFeedbackTimer = null;
+        this.shareStatus = '';
+        if (this.subView === 'overview') {
+          this.onRerender();
+        } else if (this.boundRoot) {
+          this.patchResultSlot(this.boundRoot);
+        }
+      }, 2400);
+      if (this.subView === 'overview') {
+        void this.loadOverview(this.selectedDate ?? undefined);
+      }
+      return true;
+    } catch (err) {
+      const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
+      if (offlineErr) this.onNetworkError?.(err);
+      this.error = formatOfflineAwareError(
+        err,
+        "You're offline. Connect to update daily play visibility.",
+        'Failed to update visibility',
+        offlineErr,
+      );
+      return false;
+    } finally {
+      this.togglingVisibility = false;
+      if (this.subView === 'overview') {
+        this.onRerender();
+      } else if (this.boundRoot) {
+        this.patchResultSlot(this.boundRoot);
+      }
+    }
+  }
+
   async shareDailyReplay(date?: string, replayId?: string): Promise<boolean> {
     if (this.sharing) return false;
     this.sharing = true;
@@ -350,20 +554,31 @@ export class DailyViewController {
       const copied = await copyTextToClipboard(url);
       this.shareStatus = copied ? 'Copied · Replay Public' : 'Replay Public';
       if (this.overview && this.overview.myAttempt && this.overview.myAttempt.replayId === res.replayId) {
+        const updatedAttempt: DailyAttemptRecord = {
+          ...this.overview.myAttempt,
+          isReplayPublic: true,
+        };
         this.overview = {
           ...this.overview,
-          myAttempt: { ...this.overview.myAttempt, isReplayPublic: true },
+          myAttempt: updatedAttempt,
           leaderboard: this.overview.leaderboard.map((entry) =>
-            entry.userId === this.overview!.myAttempt!.userId
+            entry.userId === updatedAttempt.userId
               ? { ...entry, replayId: res.replayId, isReplayPublic: true }
               : entry,
           ),
         };
+        this.upsertCalendarEntryFromAttempt(updatedAttempt);
       }
-      if (this.submitResult && this.submitResult.attempt.replayId === res.replayId) {
+      if (this.submitResult && this.submitResult.replayId === res.replayId) {
+        this.lastSubmittedPublic = true;
+        const nextAttempt =
+          this.submitResult.attempt.replayId === res.replayId
+            ? { ...this.submitResult.attempt, isReplayPublic: true }
+            : this.submitResult.attempt;
         this.submitResult = {
           ...this.submitResult,
-          attempt: { ...this.submitResult.attempt, isReplayPublic: true },
+          isReplayPublic: true,
+          attempt: nextAttempt,
         };
       }
       if (this.shareFeedbackTimer !== null) clearTimeout(this.shareFeedbackTimer);
@@ -376,6 +591,9 @@ export class DailyViewController {
           this.patchResultSlot(this.boundRoot);
         }
       }, 2800);
+      if (this.subView === 'overview' && typeof this.client.fetchDaily === 'function') {
+        void this.loadOverview(this.selectedDate ?? undefined);
+      }
       return true;
     } catch (err) {
       const offlineErr = Boolean(this.isOffline?.()) || isLikelyNetworkError(err);
@@ -654,8 +872,9 @@ export class DailyViewController {
     }
 
     const res = this.submitResult;
+    const isResPublic = res ? (res.isReplayPublic ?? this.lastSubmittedPublic) : false;
     const nextKey = res
-      ? `res:${res.date}:${res.status}:${res.replayId}:${res.attempt.isReplayPublic ? '1' : '0'}:${this.sharing ? '1' : '0'}:${this.shareStatus}:${this.error}`
+      ? `res:${res.date}:${res.status}:${res.replayId}:${isResPublic ? '1' : '0'}:${this.sharing ? '1' : '0'}:${this.togglingVisibility ? '1' : '0'}:${this.shareStatus}:${this.error}`
       : this.submitting
         ? 'submitting'
         : `err:${this.error}`;
@@ -690,19 +909,27 @@ export class DailyViewController {
       const won = res.status === 'SOLVED';
       const tagText = res.isPractice
         ? won
-          ? 'PRACTICE CLEAR'
-          : 'PRACTICE DNF'
+          ? 'RETRY SOLVED'
+          : 'RETRY DNF'
         : won
           ? 'DAILY SOLVED'
           : 'DAILY DNF';
       const headline = won && res.timeMs !== null ? formatTimeMs(res.timeMs, 2) : 'DNF';
-      const rankNote = !res.isPractice && res.myRank !== null ? `Rank #${res.myRank}` : res.isPractice ? 'Not ranked' : '';
-      const canShare = !res.isPractice && won;
+      const rankNote = !res.isPractice
+        ? won
+          ? isResPublic && res.myRank !== null
+            ? `Rank #${res.myRank}`
+            : !isResPublic
+              ? 'Private · Hidden from leaderboard'
+              : ''
+          : ''
+        : 'Unranked retry';
       const shareLabel = this.shareStatus
         ? this.shareStatus
-        : res.attempt.isReplayPublic
+        : isResPublic
           ? 'Copy Share Link'
           : 'Share';
+      const visBusy = this.sharing || this.togglingVisibility;
 
       slot.innerHTML = `
         <div class="card result-panel solo-result-card${animateCard ? ' result-animate' : ''}">
@@ -721,9 +948,10 @@ export class DailyViewController {
           </div>
           ${this.error ? `<div class="toast-error" style="margin:6px 0 0">${escapeHtml(this.error)}</div>` : ''}
           <div class="row result-actions solo-result-actions">
-            ${canShare ? `<button type="button" class="btn btn-primary btn-sm" id="btn-daily-result-share"${this.sharing ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>` : ''}
+            <button type="button" class="btn btn-primary btn-sm" id="btn-daily-result-share"${visBusy ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>
+            <button type="button" class="btn btn-sm" id="btn-daily-result-toggle-vis"${visBusy ? ' disabled' : ''}>${isResPublic ? 'Make Private' : 'Make Public'}</button>
             <button type="button" class="btn btn-sm" id="btn-daily-result-replay">Watch Replay</button>
-            <button type="button" class="btn btn-sm" id="btn-daily-result-practice">Play Practice</button>
+            <button type="button" class="btn btn-sm" id="btn-daily-result-practice">Retry</button>
             <button type="button" class="btn btn-sm" id="btn-daily-result-overview">Daily Overview</button>
           </div>
         </div>
@@ -732,12 +960,15 @@ export class DailyViewController {
       slot.querySelector('#btn-daily-result-share')?.addEventListener('click', () => {
         void this.shareDailyReplay(res.date, res.replayId);
       });
+      slot.querySelector('#btn-daily-result-toggle-vis')?.addEventListener('click', () => {
+        void this.setPlayVisibility(res.date, res.replayId, !isResPublic);
+      });
       slot.querySelector('#btn-daily-result-replay')?.addEventListener('click', () => {
         const uid = this.client.getSnapshot().user?.userId;
         this.onOpenReplay(res.replayId, uid);
       });
       slot.querySelector('#btn-daily-result-practice')?.addEventListener('click', () => {
-        void this.startPlay();
+        void this.startPlay(this.activeStart?.date ?? res.date);
       });
       slot.querySelector('#btn-daily-result-overview')?.addEventListener('click', () => {
         this.openOverview(true);
@@ -761,15 +992,20 @@ export class DailyViewController {
   private buildOverviewActionCardHtml(snap: ClientSnapshot): string {
     const ov = this.overview;
     const attempt = ov?.myAttempt ?? null;
+    const selectedDate = this.getResolvedSelectedDate();
+    const isToday = selectedDate === this.todayUtc;
+    const readableDate = formatUtcDateReadable(selectedDate);
+    const boardHeading = isToday ? "Today's Board" : `Archive · ${readableDate}`;
+    const resultHeading = isToday ? "Today's Result" : `Result · ${readableDate}`;
 
     if (!snap.user) {
       return `
         <div class="play-card daily-status-card stack">
           <div class="play-card-head">
-            <h2 class="play-card-title">Today's Board</h2>
+            <h2 class="play-card-title">${escapeHtml(boardHeading)}</h2>
             <span class="play-card-meta mono">16×16 · 40 mines · No-Guess</span>
           </div>
-          <p class="muted" style="margin:0;font-size:13px">Sign in or play as a guest to compete on today's Daily leaderboard and track your streaks.</p>
+          <p class="muted" style="margin:0;font-size:13px">Sign in or play as a guest to compete on the Daily leaderboard and track your streaks.</p>
           <div class="row" style="gap:8px">
             <button type="button" class="btn btn-primary btn-sm" id="btn-daily-signin">Sign In</button>
             <button type="button" class="btn btn-sm" id="btn-daily-guest">Play as Guest</button>
@@ -781,41 +1017,59 @@ export class DailyViewController {
       return `
         <div class="play-card daily-status-card stack">
           <div class="play-card-head">
-            <h2 class="play-card-title">Today's Board</h2>
+            <h2 class="play-card-title">${escapeHtml(boardHeading)}</h2>
             <span class="play-card-meta mono">16×16 · 40 mines · No-Guess</span>
           </div>
-          <p class="muted" style="margin:0;font-size:13px">One ranked attempt per UTC day. Same solvable board for every player.</p>
+          <p class="muted" style="margin:0;font-size:13px">${
+            isToday
+              ? 'Your first attempt counts for the leaderboard. Unlimited unranked retries afterwards.'
+              : 'Past UTC Daily board. Your first attempt ranks on this day’s archive leaderboard.'
+          }</p>
           <div class="row">
-            <button type="button" class="btn btn-primary" id="btn-daily-play"${this.starting ? ' disabled' : ''}>${this.starting ? 'Loading board...' : 'Play Daily'}</button>
+            <button type="button" class="btn btn-primary" id="btn-daily-play"${this.starting ? ' disabled' : ''}>${
+              this.starting ? 'Loading board...' : isToday ? 'Play Daily' : 'Play Archive Board'
+            }</button>
           </div>
         </div>
       `;
     }
     const solved = attempt.status === 'SOLVED' && attempt.timeMs !== null;
+    const isPublic = attempt.isReplayPublic === true;
     const shareLabel = this.shareStatus
       ? this.shareStatus
-      : attempt.isReplayPublic
+      : isPublic
         ? 'Copy Share Link'
-        : 'Share';
+        : 'Share (Make Public)';
+    const visBusy = this.sharing || this.togglingVisibility;
     return `
       <div class="play-card daily-status-card stack">
         <div class="play-card-head">
-          <h2 class="play-card-title">Today's Result</h2>
-          <span class="result-outcome-tag mono ${solved ? 'is-win' : 'is-loss'}">${solved ? 'SOLVED' : 'DNF'}</span>
+          <h2 class="play-card-title">${escapeHtml(resultHeading)}</h2>
+          <div class="row" style="gap:6px">
+            ${!solved && attempt.retrySolved ? `<span class="result-outcome-tag mono is-win">RETRY SOLVED</span>` : ''}
+            <span class="result-outcome-tag mono ${solved ? 'is-win' : 'is-loss'}">${solved ? 'SOLVED' : 'DNF'}</span>
+          </div>
         </div>
         <div class="daily-result-summary mono">
           <span class="daily-result-time">${solved ? formatTimeMs(attempt.timeMs!, 2) : 'DNF'}</span>
-          ${ov?.myRank ? `<span class="muted">Rank #${ov.myRank}</span>` : ''}
+          ${
+            solved && isPublic && ov?.myRank
+              ? `<span class="muted">Rank #${ov.myRank}</span>`
+              : solved && !isPublic
+                ? `<span class="muted">Private · Hidden from leaderboard</span>`
+                : ''
+          }
           <span class="muted">${attempt.clicks} clicks</span>
           <span class="muted">${attempt.threeBvPerSec.toFixed(2)} 3BV/s</span>
-          <span class="muted">Replay ${attempt.isReplayPublic ? 'Public' : 'Private'}</span>
+          <span class="muted">Replay ${isPublic ? 'Public' : 'Private'}</span>
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
-          ${solved ? `<button type="button" class="btn btn-primary btn-sm" id="btn-daily-share"${this.sharing ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>` : ''}
+          <button type="button" class="btn btn-primary btn-sm" id="btn-daily-share"${visBusy ? ' disabled' : ''}>${escapeHtml(shareLabel)}</button>
+          <button type="button" class="btn btn-sm" id="btn-daily-toggle-vis"${visBusy ? ' disabled' : ''}>${isPublic ? 'Make Private' : 'Make Public'}</button>
           <button type="button" class="btn btn-sm" id="btn-daily-watch-replay">Watch Replay</button>
-          <button type="button" class="btn btn-sm" id="btn-daily-practice"${this.starting ? ' disabled' : ''}>Play Practice</button>
+          <button type="button" class="btn btn-sm" id="btn-daily-practice"${this.starting ? ' disabled' : ''}>Retry (Unranked)</button>
         </div>
-        <div class="muted" style="font-size:11.5px">Ranked attempt already recorded. Practice runs will not change your leaderboard score.</div>
+        <div class="muted" style="font-size:11.5px">First attempt recorded for the leaderboard. Retries are unranked and save shareable replays.</div>
       </div>
     `;
   }
@@ -849,10 +1103,174 @@ export class DailyViewController {
     `;
   }
 
+  private buildCalendarScrollHtml(): string {
+    const months = buildUtcCalendarMonths(
+      this.todayUtc,
+      this.calendarMonthsShown,
+      this.archiveMinDate,
+    );
+    const selected = this.getResolvedSelectedDate();
+    const monthsHtml = months
+      .map((m) => {
+        let solvedInMonth = 0;
+        let availableInMonth = 0;
+        const blanks = Array.from({ length: m.firstWeekday }, () => '<span class="daily-cal-spacer" aria-hidden="true"></span>').join('');
+        const daysHtml = m.dates
+          .map((dateStr) => {
+            const dayNum = Number(dateStr.slice(8, 10));
+            const isFuture = dateStr > this.todayUtc;
+            const isBeforeMin = dateStr < this.archiveMinDate;
+            const isDisabled = isFuture || isBeforeMin;
+            const isToday = dateStr === this.todayUtc;
+            const isSelected = dateStr === selected;
+            const entry = this.historyByDate.get(dateStr) ?? null;
+
+            if (!isDisabled) availableInMonth += 1;
+            const isSolved = entry?.status === 'SOLVED';
+            const isSolvedRetry = entry?.status === 'DNF' && entry.retrySolved === true;
+            const isDnf = entry?.status === 'DNF' && !entry.retrySolved;
+            if (isSolved || isSolvedRetry) solvedInMonth += 1;
+
+            const classes = ['daily-cal-day', 'mono'];
+            if (isFuture) classes.push('is-future');
+            else if (isBeforeMin) classes.push('is-disabled');
+            else if (isSolved) classes.push('is-solved');
+            else if (isSolvedRetry) classes.push('is-solved-retry');
+            else if (isDnf) classes.push('is-dnf');
+            else classes.push('is-unplayed');
+            if (isToday) classes.push('is-today');
+            if (isSelected) classes.push('is-selected');
+
+            const badgeHtml =
+              isSolved || isSolvedRetry
+                ? `<span class="daily-cal-badge is-check" aria-hidden="true">${CAL_ICON_CHECK}</span>`
+                : isDnf
+                  ? `<span class="daily-cal-badge is-fail" aria-hidden="true">${CAL_ICON_FAIL}</span>`
+                  : '';
+
+            const stateLabel = isFuture
+              ? 'Unavailable'
+              : isSolved
+                ? `Solved${entry?.timeMs ? ` in ${formatTimeMs(entry.timeMs, 2)}` : ''}`
+                : isSolvedRetry
+                  ? 'DNF (solved on retry)'
+                  : isDnf
+                    ? 'DNF'
+                    : 'Unplayed';
+            const aria = `${formatUtcDateReadable(dateStr)}${isToday ? ' (Today)' : ''} — ${stateLabel}`;
+
+            return `<button type="button" class="${classes.join(' ')}" data-daily-date="${dateStr}" aria-label="${escapeHtml(aria)}" aria-pressed="${isSelected ? 'true' : 'false'}"${isDisabled ? ' disabled' : ''}><span class="daily-cal-num">${dayNum}</span>${badgeHtml}</button>`;
+          })
+          .join('');
+
+        return `
+          <div class="daily-cal-month" data-daily-month="${m.key}">
+            <div class="daily-cal-month-head">
+              <span class="daily-cal-month-title">${escapeHtml(m.label)}</span>
+              <span class="daily-cal-month-count mono muted">${solvedInMonth}/${availableInMonth}</span>
+            </div>
+            <div class="daily-cal-grid">${blanks}${daysHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const earliestShown = months[months.length - 1]?.dates[0] ?? this.archiveMinDate;
+    const hasMore = earliestShown > this.archiveMinDate;
+    const loadMoreHtml = hasMore
+      ? `<button type="button" class="btn btn-sm daily-cal-load-more" id="btn-daily-load-more-months">Load Earlier Months</button>`
+      : '';
+
+    return `${monthsHtml}${loadMoreHtml}`;
+  }
+
+  private buildCalendarStreakText(): string {
+    const days = this.overview?.streaks?.boardStreak ?? 0;
+    return `Daily Board Streak: ${days} ${days === 1 ? 'day' : 'days'}`;
+  }
+
+  private buildCalendarCardHtml(): string {
+    const selected = this.getResolvedSelectedDate();
+    const onToday = selected === this.todayUtc;
+    const weekdaysHtml = WEEKDAY_LABELS.map(
+      (label) => `<span class="daily-cal-weekday mono muted">${label}</span>`,
+    ).join('');
+    this.lastCalendarSig = this.getCalendarSignature();
+
+    return `
+      <section class="play-card daily-calendar-card" aria-label="Daily archive calendar">
+        <div class="daily-calendar-head">
+          <div class="daily-calendar-head-left">
+            <h2 class="play-card-title">Archive Calendar</h2>
+            <span class="play-card-meta mono">UTC</span>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-daily-jump-today"${onToday ? ' hidden disabled' : ''}>Today</button>
+        </div>
+        <div class="daily-cal-weekdays" aria-hidden="true">${weekdaysHtml}</div>
+        <div class="daily-calendar-scroll" id="daily-calendar-scroll">${this.buildCalendarScrollHtml()}</div>
+        <div class="daily-calendar-footer">
+          <span class="daily-cal-streak mono" id="daily-cal-streak">${ICON_STREAK_FLAME}<span>${escapeHtml(this.buildCalendarStreakText())}</span></span>
+          <div class="daily-cal-legend muted mono" aria-hidden="true">
+            <span class="daily-cal-legend-item"><span class="daily-cal-legend-swatch is-solved"></span>Solved</span>
+            <span class="daily-cal-legend-item"><span class="daily-cal-legend-swatch is-dnf"></span>DNF</span>
+            <span class="daily-cal-legend-item"><span class="daily-cal-legend-swatch is-today"></span>Today</span>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  private bindCalendarSlot(container: Element): void {
+    container.querySelector('#btn-daily-jump-today')?.addEventListener('click', () => {
+      this.selectDate(this.todayUtc);
+    });
+    container.querySelectorAll?.<HTMLElement>('[data-daily-date]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const d = btn.dataset?.dailyDate;
+        if (d) this.selectDate(d);
+      });
+    });
+    container.querySelector('#btn-daily-load-more-months')?.addEventListener('click', () => {
+      this.calendarMonthsShown += 6;
+      const scrollEl = container.querySelector('#daily-calendar-scroll') as HTMLElement | null;
+      if (scrollEl) {
+        const prevScrollTop = scrollEl.scrollTop;
+        scrollEl.innerHTML = this.buildCalendarScrollHtml();
+        this.lastCalendarSig = this.getCalendarSignature();
+        scrollEl.scrollTop = prevScrollTop;
+        this.bindCalendarScrollButtons(scrollEl);
+      } else {
+        this.onRerender();
+      }
+    });
+  }
+
+  private bindCalendarScrollButtons(scrollEl: Element): void {
+    scrollEl.querySelectorAll?.<HTMLElement>('[data-daily-date]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const d = btn.dataset?.dailyDate;
+        if (d) this.selectDate(d);
+      });
+    });
+    scrollEl.querySelector('#btn-daily-load-more-months')?.addEventListener('click', () => {
+      this.calendarMonthsShown += 6;
+      const el = scrollEl as HTMLElement;
+      const prevScrollTop = el.scrollTop;
+      el.innerHTML = this.buildCalendarScrollHtml();
+      this.lastCalendarSig = this.getCalendarSignature();
+      el.scrollTop = prevScrollTop;
+      this.bindCalendarScrollButtons(el);
+    });
+  }
+
   private buildOverviewLbRowsHtml(): string {
     const ov = this.overview;
     if (!ov || ov.leaderboard.length === 0) {
-      return `<tr><td colspan="5" class="muted tab-empty-cell">${this.loading ? 'Loading leaderboard...' : 'No solves yet today. Be the first!'}</td></tr>`;
+      const emptyMsg =
+        ov && ov.date !== this.todayUtc
+          ? 'No public solves yet for this day. Be the first!'
+          : 'No public solves yet today. Be the first!';
+      return `<tr><td colspan="5" class="muted tab-empty-cell">${this.loading ? 'Loading leaderboard...' : emptyMsg}</td></tr>`;
     }
     return ov.leaderboard
       .map(
@@ -880,18 +1298,22 @@ export class DailyViewController {
     container.querySelector('#btn-daily-guest')?.addEventListener('click', () => {
       void this.client
         .loginAsGuest()
-        .then(() => this.loadOverview())
+        .then(() => this.loadOverview(this.selectedDate ?? undefined))
         .catch((err) => this.onNetworkError?.(err));
     });
     container.querySelector('#btn-daily-play')?.addEventListener('click', () => {
-      void this.startPlay();
+      void this.startPlay(this.selectedDate ?? undefined);
     });
     container.querySelector('#btn-daily-practice')?.addEventListener('click', () => {
-      void this.startPlay();
+      void this.startPlay(this.selectedDate ?? undefined);
     });
     container.querySelector('#btn-daily-share')?.addEventListener('click', () => {
       const attempt = this.overview?.myAttempt;
       if (attempt) void this.shareDailyReplay(attempt.date, attempt.replayId);
+    });
+    container.querySelector('#btn-daily-toggle-vis')?.addEventListener('click', () => {
+      const attempt = this.overview?.myAttempt;
+      if (attempt) void this.setPlayVisibility(attempt.date, attempt.replayId, !attempt.isReplayPublic);
     });
     container.querySelector('#btn-daily-watch-replay')?.addEventListener('click', () => {
       const attempt = this.overview?.myAttempt;
@@ -942,9 +1364,26 @@ export class DailyViewController {
     if (streaksSlot) {
       streaksSlot.innerHTML = this.buildOverviewStreaksHtml();
     }
+    const calScroll = root.querySelector('#daily-calendar-scroll') as HTMLElement | null;
+    if (calScroll) {
+      const nextSig = this.getCalendarSignature();
+      if (nextSig !== this.lastCalendarSig) {
+        const prevScrollTop = calScroll.scrollTop;
+        calScroll.innerHTML = this.buildCalendarScrollHtml();
+        this.lastCalendarSig = nextSig;
+        calScroll.scrollTop = prevScrollTop;
+        this.bindCalendarScrollButtons(calScroll);
+      }
+      this.syncCalendarSelectionDom(root);
+    }
+    const calStreakEl = root.querySelector('#daily-cal-streak');
+    if (calStreakEl) {
+      const textSpan = calStreakEl.querySelector?.('span');
+      if (textSpan) textSpan.textContent = this.buildCalendarStreakText();
+    }
     const lbCount = root.querySelector('#daily-lb-count');
     if (lbCount) {
-      lbCount.textContent = ov ? `${ov.leaderboard.length} solved` : '—';
+      lbCount.textContent = ov ? `${ov.leaderboard.length} public` : '—';
     }
     const tbody = root.querySelector('#daily-leaderboard-tbody');
     if (tbody) {
@@ -963,6 +1402,7 @@ export class DailyViewController {
     const countdown = ov ? formatUtcCountdown(ov.nextResetAtMs, this.client.getServerNowMs()) : '--:--:--';
     const actionCardHtml = this.buildOverviewActionCardHtml(snap);
     const streaksHtml = this.buildOverviewStreaksHtml();
+    const calendarHtml = this.buildCalendarCardHtml();
     const lbRows = this.buildOverviewLbRowsHtml();
 
     return `
@@ -977,13 +1417,19 @@ export class DailyViewController {
         </div>
 
         <div id="daily-error-slot">${this.error ? `<div class="toast-error" style="margin:0">${escapeHtml(this.error)}</div>` : ''}</div>
-        <div id="daily-status-slot">${actionCardHtml}</div>
-        <div id="daily-streaks-slot">${streaksHtml}</div>
+
+        <div class="daily-main-grid">
+          <div class="daily-main-left stack">
+            <div id="daily-status-slot">${actionCardHtml}</div>
+            <div id="daily-streaks-slot">${streaksHtml}</div>
+          </div>
+          <div id="daily-calendar-slot">${calendarHtml}</div>
+        </div>
 
         <section class="play-card tab-table-card" aria-label="Daily leaderboard">
           <div class="play-card-head" style="padding:14px 16px 0">
             <h2 class="play-card-title">Daily Leaderboard</h2>
-            <span class="play-card-meta mono" id="daily-lb-count">${ov ? `${ov.leaderboard.length} solved` : '—'}</span>
+            <span class="play-card-meta mono" id="daily-lb-count">${ov ? `${ov.leaderboard.length} public` : '—'}</span>
           </div>
           <div class="table-scroll">
             <table class="table calm-table">
@@ -1004,6 +1450,8 @@ export class DailyViewController {
     const isFinished = this.session.isFinished();
     const isCleanTheme = (this.getUiTheme?.() ?? 'classic') === 'clean';
     const isPractice = this.activeStart.isPractice;
+    const isArchive = this.activeStart.date !== this.todayUtc;
+    const pillLabel = `${isPractice ? 'Retry' : 'Daily'}${isArchive ? ` · ${this.activeStart.date}` : ''}`;
 
     return `
       <div class="clean-play-header" id="daily-clean-header">
@@ -1011,12 +1459,12 @@ export class DailyViewController {
           <button type="button" class="clean-icon-btn" id="btn-daily-clean-back" aria-label="Back to Daily" title="Back to Daily">${CLEAN_ICON_BACK}</button>
           ${
             isPractice
-              ? `<button type="button" class="clean-icon-btn" id="btn-daily-clean-restart" aria-label="Restart practice board" title="Restart">${CLEAN_ICON_RESTART}</button>`
+              ? `<button type="button" class="clean-icon-btn" id="btn-daily-clean-restart" aria-label="Restart retry board" title="Restart">${CLEAN_ICON_RESTART}</button>`
               : ''
           }
         </div>
         <div class="clean-header-center">
-          <span class="pill mono daily-mode-pill">${isPractice ? 'Practice' : 'Daily'}</span>
+          <span class="pill mono daily-mode-pill">${escapeHtml(pillLabel)}</span>
           <span class="clean-stat mono" aria-label="Mines remaining">${CLEAN_ICON_MINE_SM}<span id="daily-clean-mines">${s.remainingMinesEstimate}</span></span>
           <span class="clean-stat mono clean-timer${s.status === 'LOST_MINE' ? ' is-danger' : ''}" id="daily-clean-elapsed">${formatTimeMs(s.elapsedMs, 2)}</span>
         </div>
@@ -1031,10 +1479,10 @@ export class DailyViewController {
           this.confirmingForfeit
             ? `
               <div class="card daily-forfeit-banner">
-                <span>Leaving now forfeits today's ranked Daily attempt as DNF.</span>
+                <span>Leaving now forfeits this ranked Daily attempt as DNF. You can still retry unranked afterwards.</span>
                 <div class="row" style="gap:6px">
                   <button type="button" class="btn btn-sm" id="btn-daily-cancel-forfeit">Keep Playing</button>
-                  <button type="button" class="btn btn-danger btn-sm" id="btn-daily-confirm-forfeit">Forfeit Daily</button>
+                  <button type="button" class="btn btn-danger btn-sm" id="btn-daily-confirm-forfeit">Forfeit Attempt</button>
                 </div>
               </div>
             `
@@ -1075,9 +1523,10 @@ export class DailyViewController {
       this.ensureCountdownTicker(root);
       root.querySelector('#btn-daily-back')?.addEventListener('click', () => this.onBackToLobby());
       root.querySelector('#btn-daily-refresh')?.addEventListener('click', () => {
-        void this.loadOverview();
+        void this.loadOverview(this.selectedDate ?? undefined);
       });
       this.bindOverviewActionSlot(root.querySelector('#daily-status-slot') ?? root);
+      this.bindCalendarSlot(root.querySelector('#daily-calendar-slot') ?? root);
       this.bindOverviewLeaderboardSlot(root.querySelector('#daily-leaderboard-tbody') ?? root);
       return;
     }
@@ -1107,7 +1556,7 @@ export class DailyViewController {
     });
     root.querySelector('#btn-daily-clean-restart')?.addEventListener('click', () => {
       if (this.activeStart?.isPractice) {
-        void this.startPlay();
+        void this.startPlay(this.activeStart.date);
       }
     });
     root.querySelector('#btn-daily-clean-theme')?.addEventListener('click', () => {

@@ -25,6 +25,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = Object.freeze({
   matchProgressDisplay: 'both',
   dangerAlertEnabled: true,
   isProfilePublic: true,
+  dailyDefaultPublic: true,
 });
 
 export function resolveUserSettings(user: StoredUser): UserSettings {
@@ -53,6 +54,10 @@ export function resolveUserSettings(user: StoredUser): UserSettings {
         ? s.dangerAlertEnabled
         : DEFAULT_USER_SETTINGS.dangerAlertEnabled,
     isProfilePublic: user.isProfilePublic !== false,
+    dailyDefaultPublic:
+      typeof s?.dailyDefaultPublic === 'boolean'
+        ? s.dailyDefaultPublic
+        : DEFAULT_USER_SETTINGS.dailyDefaultPublic,
     ...(typeof s?.lastLobbyMode === 'string' && VALID_GAME_MODES.has(s.lastLobbyMode)
       ? { lastLobbyMode: s.lastLobbyMode }
       : {}),
@@ -223,6 +228,11 @@ export interface StorageRepository {
     userId: string,
     isPublic: boolean,
   ): Promise<DailyAttemptRecord | null>;
+  listUserDailyAttempts(userId: string): Promise<DailyAttemptRecord[]>;
+  setAllUserDailyVisibility(
+    userId: string,
+    isPublic: boolean,
+  ): Promise<{ updatedDays: number; updatedReplays: number }>;
 
   appendAnomaly(entry: AnomalyLogEntry): Promise<void>;
   listAnomalies(limit: number): Promise<AnomalyLogEntry[]>;
@@ -244,11 +254,13 @@ function resolveModeBestTimeMs(user: StoredUser, mode: GameMode): number | null 
 }
 
 export function toPublicUser(user: StoredUser): UserProfile {
+  const dailyDefaultPublic = user.settings?.dailyDefaultPublic !== false;
   if (user.isGuest) {
     return {
       userId: user.userId,
       username: user.username,
       isGuest: true,
+      dailyDefaultPublic,
       createdAtMs: user.createdAtMs,
     };
   }
@@ -265,6 +277,7 @@ export function toPublicUser(user: StoredUser): UserProfile {
     classicLosses: user.classicLosses,
     classicDraws: user.classicDraws,
     isProfilePublic: user.isProfilePublic !== false,
+    dailyDefaultPublic,
     noGuessBestTimeMs: resolveModeBestTimeMs(user, 'no_guess'),
     classicBestTimeMs: resolveModeBestTimeMs(user, 'classic'),
     createdAtMs: user.createdAtMs,

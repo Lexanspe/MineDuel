@@ -1177,6 +1177,9 @@ function normalizePendingSettingsPatch(raw: unknown): Partial<UserSettings> {
   if (typeof src.dangerAlertEnabled === 'boolean') {
     out.dangerAlertEnabled = src.dangerAlertEnabled;
   }
+  if (typeof src.dailyDefaultPublic === 'boolean') {
+    out.dailyDefaultPublic = src.dailyDefaultPublic;
+  }
   if (typeof src.lastLobbyMode === 'string' && VALID_GAME_MODES.has(src.lastLobbyMode as GameMode)) {
     out.lastLobbyMode = src.lastLobbyMode as GameMode;
   }

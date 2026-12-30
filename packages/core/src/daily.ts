@@ -175,3 +175,99 @@ export function resolveEffectiveDailyStreak(
   if (lastDate === getPreviousUtcDateString(todayUtc)) return current;
   return 0;
 }
+
+export const DAILY_ARCHIVE_MIN_DATE = '2024-01-01';
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export interface CalendarMonthDescriptor {
+  readonly year: number;
+  readonly month: number; // 1..12
+  readonly key: string; // 'YYYY-MM'
+  readonly label: string; // e.g. 'December 2026'
+  readonly firstWeekday: number; // 0 (Sun) .. 6 (Sat)
+  readonly daysInMonth: number;
+  readonly dates: readonly string[]; // ['YYYY-MM-01', ...]
+}
+
+export function buildUtcCalendarMonths(
+  todayUtc: string,
+  monthCount: number,
+  minDate = DAILY_ARCHIVE_MIN_DATE,
+): CalendarMonthDescriptor[] {
+  const todayMatch = UTC_DATE_RE.exec(todayUtc);
+  const minMatch = UTC_DATE_RE.exec(minDate);
+  if (!todayMatch || monthCount <= 0) return [];
+
+  let year = Number(todayMatch[1]);
+  let month = Number(todayMatch[2]);
+  const minYear = minMatch ? Number(minMatch[1]) : 1970;
+  const minMonth = minMatch ? Number(minMatch[2]) : 1;
+
+  const result: CalendarMonthDescriptor[] = [];
+  for (let i = 0; i < monthCount; i++) {
+    if (year < minYear || (year === minYear && month < minMonth)) {
+      break;
+    }
+    const mm = String(month).padStart(2, '0');
+    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const dates: string[] = [];
+    for (let day = 1; day <= daysInMonth; day++) {
+      dates.push(`${year}-${mm}-${String(day).padStart(2, '0')}`);
+    }
+    result.push({
+      year,
+      month,
+      key: `${year}-${mm}`,
+      label: `${MONTH_NAMES[month - 1]} ${year}`,
+      firstWeekday,
+      daysInMonth,
+      dates,
+    });
+    month -= 1;
+    if (month < 1) {
+      month = 12;
+      year -= 1;
+    }
+  }
+  return result;
+}
+
+export function formatUtcDateReadable(dateStr: string): string {
+  if (!isValidUtcDateString(dateStr)) return dateStr;
+  const match = UTC_DATE_RE.exec(dateStr);
+  if (!match) return dateStr;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  return `${SHORT_MONTH_NAMES[month - 1]} ${day}, ${year}`;
+}

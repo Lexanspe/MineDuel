@@ -117,6 +117,49 @@ export class InMemoryStorage implements StorageRepository {
     return structuredClone(nextRec);
   }
 
+  async listUserDailyAttempts(userId: string): Promise<DailyAttemptRecord[]> {
+    const out: DailyAttemptRecord[] = [];
+    for (const list of this.dailyAttempts.values()) {
+      const found = list.find((a) => a.userId === userId);
+      if (found) out.push(structuredClone(found));
+    }
+    return out.sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async setAllUserDailyVisibility(
+    userId: string,
+    isPublic: boolean,
+  ): Promise<{ updatedDays: number; updatedReplays: number }> {
+    let updatedDays = 0;
+    const replayIds = new Set<string>();
+    for (const [date, list] of this.dailyAttempts.entries()) {
+      const idx = list.findIndex((a) => a.userId === userId);
+      if (idx === -1) continue;
+      const cur = list[idx]!;
+      const nextRec: DailyAttemptRecord = { ...cur, isReplayPublic: isPublic };
+      const nextList = [...list];
+      nextList[idx] = nextRec;
+      this.dailyAttempts.set(date, nextList);
+      updatedDays += 1;
+      replayIds.add(cur.replayId);
+      for (const rid of cur.retryReplayIds ?? []) {
+        replayIds.add(rid);
+      }
+    }
+    for (const replay of this.replays.values()) {
+      if (replay.isDaily === true && replay.players[0]?.userId === userId) {
+        replayIds.add(replay.replayId);
+      }
+    }
+    let updatedReplays = 0;
+    for (const replayId of replayIds) {
+      if (await this.updateReplayPublic(replayId, isPublic)) {
+        updatedReplays += 1;
+      }
+    }
+    return { updatedDays, updatedReplays };
+  }
+
   async appendAnomaly(entry: AnomalyLogEntry): Promise<void> {
     this.anomalies.push({ ...entry });
   }

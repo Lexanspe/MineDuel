@@ -87,6 +87,7 @@ describe('User Settings API & persistence', () => {
         matchProgressDisplay: 'both',
         dangerAlertEnabled: true,
         isProfilePublic: true,
+        dailyDefaultPublic: true,
       });
 
       // Validation errors -> 400
@@ -100,6 +101,7 @@ describe('User Settings API & persistence', () => {
         { matchProgressDisplay: 'everyone' },
         { dangerAlertEnabled: 'yes' },
         { isProfilePublic: 'false' },
+        { dailyDefaultPublic: 'yes' },
       ];
       for (const body of badPayloads) {
         const res = await fetch(`${server.url}/api/settings`, {
@@ -158,6 +160,7 @@ describe('User Settings API & persistence', () => {
         matchProgressDisplay: 'opponent',
         dangerAlertEnabled: false,
         isProfilePublic: false,
+        dailyDefaultPublic: true,
       });
       expect(patched.user.isProfilePublic).toBe(false);
 
@@ -211,6 +214,7 @@ describe('User Settings API & persistence', () => {
         matchProgressDisplay: 'opponent',
         dangerAlertEnabled: false,
         isProfilePublic: true,
+        dailyDefaultPublic: true,
       });
     } finally {
       await bob.close();
@@ -241,6 +245,7 @@ describe('User Settings API & persistence', () => {
         leftClickChord: false,
         matchProgressDisplay: 'self',
         dangerAlertEnabled: false,
+        dailyDefaultPublic: false,
       }),
     });
     await server1.close();
@@ -260,6 +265,7 @@ describe('User Settings API & persistence', () => {
       matchProgressDisplay: 'self',
       dangerAlertEnabled: false,
       isProfilePublic: true,
+      dailyDefaultPublic: false,
     });
   });
 

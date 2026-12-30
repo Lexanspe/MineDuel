@@ -874,6 +874,102 @@ describe('SettingsViewController', () => {
     expect(dangerOn).toBe(false);
   });
 
+  it('renders Daily Play Visibility controls for registered and guest users, wires bulk buttons, and cleans up feedback timer', () => {
+    vi.useFakeTimers();
+    const onChangeDefault = vi.fn();
+    const onBulk = vi.fn();
+    const ctrl = new SettingsViewController({
+      sound: new SoundEngine(),
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onChangeDailyDefaultPublic: onChangeDefault,
+      onBulkUpdateDailyVisibility: onBulk,
+      onBackToLobby: () => {},
+    });
+
+    const regHtml = ctrl.render(makeSnapshot({ dailyDefaultPublic: true }));
+    expect(regHtml).toContain('Daily Play Visibility');
+    expect(regHtml).toContain('id="btn-settings-daily-default-public"');
+    expect(regHtml).toContain('id="btn-settings-daily-default-private"');
+    expect(regHtml).toContain('id="btn-settings-daily-all-public"');
+    expect(regHtml).toContain('id="btn-settings-daily-all-private"');
+    expect(regHtml).toContain('Set All to Public');
+    expect(regHtml).toContain('Set All to Private');
+    expect(regHtml).toMatch(/id="btn-settings-daily-default-public"[^>]*aria-pressed="true"/);
+
+    // Guest users can also manage Daily Play Visibility
+    const guestHtml = ctrl.render(makeSnapshot({ isGuest: true, dailyDefaultPublic: false }));
+    expect(guestHtml).toContain('id="btn-settings-daily-default-private"');
+    expect(guestHtml).toMatch(/id="btn-settings-daily-default-private"[^>]*aria-pressed="true"/);
+    expect(guestHtml).toContain('id="btn-settings-daily-all-public"');
+    expect(guestHtml).toContain('id="btn-settings-daily-all-private"');
+
+    // Signed-out users see sign-in guidance
+    const signedOutHtml = ctrl.render(makeSnapshot(null));
+    expect(signedOutHtml).toContain('Sign in or play as guest to manage');
+    expect(signedOutHtml).not.toContain('id="btn-settings-daily-all-public"');
+
+    // Bind wires default toggle & both bulk buttons
+    const listeners = new Map<string, () => void>();
+    const makeBtn = (key: string, dataset: Record<string, string> = {}) => ({
+      dataset,
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'click') listeners.set(key, fn);
+      },
+    });
+    const defPublicBtn = makeBtn('defPub', { settingsDailyDefault: 'public' });
+    const defPrivateBtn = makeBtn('defPriv', { settingsDailyDefault: 'private' });
+    const allPubBtn = makeBtn('allPub');
+    const allPrivBtn = makeBtn('allPriv');
+    const dailySlot = {
+      querySelector: (sel: string) =>
+        sel === '#btn-settings-daily-all-public'
+          ? allPubBtn
+          : sel === '#btn-settings-daily-all-private'
+            ? allPrivBtn
+            : null,
+      querySelectorAll: (sel: string) =>
+        sel === '[data-settings-daily-default]' ? [defPublicBtn, defPrivateBtn] : [],
+    };
+    const feedbackEl = { textContent: 'old', className: 'settings-daily-feedback' };
+    const fakeRoot = {
+      querySelector: (sel: string) =>
+        sel === '#settings-daily-visibility-slot'
+          ? dailySlot
+          : sel === '#settings-daily-visibility-feedback'
+            ? feedbackEl
+            : null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    ctrl.bind(fakeRoot);
+    listeners.get('defPriv')?.();
+    listeners.get('defPub')?.();
+    listeners.get('allPub')?.();
+    listeners.get('allPriv')?.();
+    expect(onChangeDefault).toHaveBeenNthCalledWith(1, false);
+    expect(onChangeDefault).toHaveBeenNthCalledWith(2, true);
+    expect(onBulk).toHaveBeenNthCalledWith(1, true);
+    expect(onBulk).toHaveBeenNthCalledWith(2, false);
+
+    // Confirmation feedback renders with is-ok and destroy() cleans up its timer
+    ctrl.setDailyBulkState(null, 'All existing Daily plays set to Private (2 updated).', 'ok');
+    const fbHtml = ctrl.render(makeSnapshot());
+    expect(fbHtml).toContain('class="settings-daily-feedback is-ok"');
+    expect(fbHtml).toContain('All existing Daily plays set to Private (2 updated).');
+
+    ctrl.destroy();
+    feedbackEl.textContent = 'should-stay';
+    vi.advanceTimersByTime(5000);
+    expect(feedbackEl.textContent).toBe('should-stay');
+    vi.useRealTimers();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });

@@ -1061,14 +1061,15 @@ export class ReplayViewController {
           <div class="row" style="gap:6px">
             <button class="btn btn-sm" id="btn-replay-back">← Back</button>
             <span class="pill is-active">${modeLabel(r.mode)}</span>
-            ${r.isDaily ? `<span class="pill mono">Daily${r.dailyDate ? ` · ${escapeHtml(r.dailyDate)}` : ''}</span>` : ''}
+            ${r.isDaily ? `<span class="pill mono">${r.isDailyRetry ? 'Daily Retry' : 'Daily'}${r.dailyDate ? ` · ${escapeHtml(r.dailyDate)}` : ''}</span>` : ''}
             ${hasSeriesNav ? `<span class="pill mono">Game ${this.activeSeriesIndex + 1} / ${this.seriesReplayIds.length}</span>` : ''}
             <span class="pill mono">${r.boardConfig.width}×${r.boardConfig.height} / ${r.boardConfig.mines}</span>
           </div>
           <div class="row" style="gap:6px">
             ${
               isDailyOwner
-                ? `<button type="button" class="btn btn-primary btn-sm" id="btn-replay-share-daily"${this.shareDailyBusy ? ' disabled' : ''}>${escapeHtml(dailyShareLabel)}</button>`
+                ? `<button type="button" class="btn btn-sm" id="btn-replay-toggle-daily-vis"${this.shareDailyBusy ? ' disabled' : ''}>${r.isPublic ? 'Make Private' : 'Make Public'}</button>
+                   <button type="button" class="btn btn-primary btn-sm" id="btn-replay-share-daily"${this.shareDailyBusy ? ' disabled' : ''}>${escapeHtml(dailyShareLabel)}</button>`
                 : ''
             }
             <button
@@ -1256,11 +1257,52 @@ export class ReplayViewController {
       });
     });
 
+    root.querySelector('#btn-replay-toggle-daily-vis')?.addEventListener('click', () => {
+      if (!this.replay || !this.replay.isDaily || this.shareDailyBusy) return;
+      const nextPublic = !this.replay.isPublic;
+      this.shareDailyBusy = true;
+      const visBtn = root.querySelector('#btn-replay-toggle-daily-vis') as HTMLButtonElement | null;
+      const shareBtn = root.querySelector('#btn-replay-share-daily') as HTMLButtonElement | null;
+      if (visBtn) visBtn.disabled = true;
+      if (shareBtn) shareBtn.disabled = true;
+      void this.client
+        .setDailyVisibility({
+          date: this.replay.dailyDate,
+          replayId: this.replay.replayId,
+          isPublic: nextPublic,
+        })
+        .then((res) => {
+          this.replay = this.replay ? { ...this.replay, isPublic: res.isReplayPublic } : null;
+          this.shareDailyStatus = '';
+          const curVisBtn = root.querySelector('#btn-replay-toggle-daily-vis') as HTMLButtonElement | null;
+          if (curVisBtn) {
+            curVisBtn.textContent = res.isReplayPublic ? 'Make Private' : 'Make Public';
+            curVisBtn.disabled = false;
+          }
+          const curShareBtn = root.querySelector('#btn-replay-share-daily') as HTMLButtonElement | null;
+          if (curShareBtn) {
+            curShareBtn.textContent = res.isReplayPublic ? 'Copy Share Link' : 'Share';
+            curShareBtn.disabled = false;
+          }
+        })
+        .catch(() => {
+          const curVisBtn = root.querySelector('#btn-replay-toggle-daily-vis') as HTMLButtonElement | null;
+          const curShareBtn = root.querySelector('#btn-replay-share-daily') as HTMLButtonElement | null;
+          if (curVisBtn) curVisBtn.disabled = false;
+          if (curShareBtn) curShareBtn.disabled = false;
+        })
+        .finally(() => {
+          this.shareDailyBusy = false;
+        });
+    });
+
     root.querySelector('#btn-replay-share-daily')?.addEventListener('click', () => {
       if (!this.replay || !this.replay.isDaily || this.shareDailyBusy) return;
       this.shareDailyBusy = true;
       const btn = root.querySelector('#btn-replay-share-daily') as HTMLButtonElement | null;
+      const visBtn = root.querySelector('#btn-replay-toggle-daily-vis') as HTMLButtonElement | null;
       if (btn) btn.disabled = true;
+      if (visBtn) visBtn.disabled = true;
       void this.client
         .shareDaily({ date: this.replay.dailyDate, replayId: this.replay.replayId })
         .then(async (res) => {
@@ -1274,6 +1316,11 @@ export class ReplayViewController {
             curBtn.textContent = this.shareDailyStatus;
             curBtn.disabled = false;
           }
+          const curVisBtn = root.querySelector('#btn-replay-toggle-daily-vis') as HTMLButtonElement | null;
+          if (curVisBtn) {
+            curVisBtn.textContent = 'Make Private';
+            curVisBtn.disabled = false;
+          }
           if (this.shareDailyTimer !== null) clearTimeout(this.shareDailyTimer);
           this.shareDailyTimer = setTimeout(() => {
             this.shareDailyTimer = null;
@@ -1284,7 +1331,9 @@ export class ReplayViewController {
         })
         .catch(() => {
           const curBtn = root.querySelector('#btn-replay-share-daily') as HTMLButtonElement | null;
+          const curVisBtn = root.querySelector('#btn-replay-toggle-daily-vis') as HTMLButtonElement | null;
           if (curBtn) curBtn.disabled = false;
+          if (curVisBtn) curVisBtn.disabled = false;
         })
         .finally(() => {
           this.shareDailyBusy = false;

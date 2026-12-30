@@ -10,11 +10,15 @@ import {
   type ClassicChaseInfo,
   type ClickCounts,
   type DailyActivityResponse,
+  type DailyBulkVisibilityResponse,
+  type DailyDefaultVisibilityResponse,
+  type DailyHistoryResponse,
   type DailyOverviewResponse,
   type DailyShareResponse,
   type DailyStartResponse,
   type DailySubmitRequest,
   type DailySubmitResponse,
+  type DailyVisibilityResponse,
   type GameMode,
   type LeaderboardResponse,
   type MatchEndedPayload,
@@ -489,7 +493,7 @@ export class GameClient {
     return (await res.json()) as DailyOverviewResponse;
   }
 
-  async startDaily(): Promise<DailyStartResponse> {
+  async startDaily(date?: string): Promise<DailyStartResponse> {
     if (!this.state.token) {
       throw new Error('Authentication required');
     }
@@ -499,13 +503,26 @@ export class GameClient {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.state.token}`,
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify(date ? { date } : {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error((data as { message?: string }).message ?? 'Failed to start daily challenge');
     }
     return data as DailyStartResponse;
+  }
+
+  async fetchDailyHistory(): Promise<DailyHistoryResponse> {
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/history`, { headers });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Failed to load daily archive history');
+    }
+    return (await res.json()) as DailyHistoryResponse;
   }
 
   async submitDaily(payload: DailySubmitRequest): Promise<DailySubmitResponse> {
@@ -544,6 +561,75 @@ export class GameClient {
       throw new Error((data as { message?: string }).message ?? 'Failed to share daily replay');
     }
     return data as DailyShareResponse;
+  }
+
+  async setDailyVisibility(opts: {
+    date?: string;
+    replayId?: string;
+    isPublic: boolean;
+  }): Promise<DailyVisibilityResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/visibility`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify(opts),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { message?: string }).message ?? 'Failed to update daily visibility');
+    }
+    return data as DailyVisibilityResponse;
+  }
+
+  async setDailyDefaultVisibility(isPublic: boolean): Promise<DailyDefaultVisibilityResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/visibility/default`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify({ isPublic }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        (data as { message?: string }).message ?? 'Failed to update default daily visibility',
+      );
+    }
+    const typed = data as DailyDefaultVisibilityResponse;
+    this.saveCachedUser(typed.user);
+    this.state = { ...this.state, user: typed.user };
+    this.emit();
+    return typed;
+  }
+
+  async setAllDailyVisibility(isPublic: boolean): Promise<DailyBulkVisibilityResponse> {
+    if (!this.state.token) {
+      throw new Error('Authentication required');
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/daily/visibility/bulk`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.state.token}`,
+      },
+      body: JSON.stringify({ isPublic }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        (data as { message?: string }).message ?? 'Failed to update all daily plays',
+      );
+    }
+    return data as DailyBulkVisibilityResponse;
   }
 
   async recordDailyActivity(): Promise<DailyActivityResponse | null> {

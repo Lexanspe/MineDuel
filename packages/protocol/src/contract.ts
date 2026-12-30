@@ -186,6 +186,8 @@ export interface UserProfile {
   readonly classicDraws?: number;
   /** Registered users only; defaults to true (public). Omitted for guests. */
   readonly isProfilePublic?: boolean;
+  /** Default visibility for future Daily plays; defaults to true (public). */
+  readonly dailyDefaultPublic?: boolean;
   readonly noGuessBestTimeMs?: number | null;
   readonly classicBestTimeMs?: number | null;
   readonly createdAtMs: number;
@@ -343,6 +345,7 @@ export interface StoredReplay {
   readonly moves: readonly ReplayMove[];
   readonly isDaily?: boolean;
   readonly dailyDate?: string;
+  readonly isDailyRetry?: boolean;
   readonly isPublic?: boolean;
 }
 
@@ -921,6 +924,7 @@ export interface UserSettings {
   readonly matchProgressDisplay: MatchProgressDisplay;
   readonly dangerAlertEnabled: boolean;
   readonly isProfilePublic: boolean;
+  readonly dailyDefaultPublic: boolean;
   readonly lastLobbyMode?: GameMode;
   readonly lastLobbyRanked?: boolean | null;
   readonly lastSoloMode?: GameMode;
@@ -945,6 +949,8 @@ export interface DailyAttemptRecord {
   readonly userId: string;
   readonly username: string;
   readonly status: DailyAttemptStatus;
+  readonly retrySolved?: boolean;
+  readonly retryReplayIds?: readonly string[];
   readonly timeMs: number | null;
   readonly clicks: number;
   readonly threeBv: number;
@@ -980,6 +986,7 @@ export interface DailyLeaderboardEntry {
 
 export interface DailyOverviewResponse {
   readonly date: string;
+  readonly todayUtc?: string;
   readonly nextResetAtMs: number;
   readonly mode: 'no_guess';
   readonly boardConfig: BoardConfig;
@@ -1021,6 +1028,7 @@ export interface DailySubmitResponse {
   readonly myRank: number | null;
   readonly streaks: DailyStreakSummary;
   readonly replayId: string;
+  readonly isReplayPublic?: boolean;
 }
 
 export interface DailyShareResponse {
@@ -1033,4 +1041,37 @@ export interface DailyShareResponse {
 export interface DailyActivityResponse {
   readonly date: string;
   readonly streaks: DailyStreakSummary;
+}
+
+export interface DailyCalendarEntry {
+  readonly date: string;
+  readonly status: DailyAttemptStatus;
+  readonly retrySolved?: boolean;
+  readonly timeMs: number | null;
+  readonly isReplayPublic: boolean;
+}
+
+export interface DailyHistoryResponse {
+  readonly todayUtc: string;
+  readonly minDate: string;
+  readonly entries: readonly DailyCalendarEntry[];
+  readonly streaks: DailyStreakSummary | null;
+}
+
+export interface DailyVisibilityResponse {
+  readonly date: string;
+  readonly replayId: string;
+  readonly isReplayPublic: boolean;
+  readonly sharePath: string;
+}
+
+export interface DailyDefaultVisibilityResponse {
+  readonly dailyDefaultPublic: boolean;
+  readonly user: UserProfile;
+}
+
+export interface DailyBulkVisibilityResponse {
+  readonly isPublic: boolean;
+  readonly updatedDays: number;
+  readonly updatedReplays: number;
 }

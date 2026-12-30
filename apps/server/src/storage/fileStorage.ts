@@ -27,6 +27,8 @@ export class FileStorage implements StorageRepository {
   private sessions = new Map<string, StoredSession>();
   private matches: MatchSummaryRecord[] = [];
   private loaded = false;
+  private dailyCache = new Map<string, DailyAttemptRecord[]>();
+  private dailyLoadPromise: Promise<void> | null = null;
   private writeChains = new Map<string, Promise<void>>();
 
   constructor(private readonly dataDir: string) {
@@ -203,15 +205,45 @@ export class FileStorage implements StorageRepository {
     return path.join(this.dailyDir, `${safe}.json`);
   }
 
-  async getDailyAttempts(date: string): Promise<DailyAttemptRecord[]> {
+  private async ensureDailyLoaded(): Promise<void> {
     await this.ensureLoaded();
-    try {
-      const raw = await fs.readFile(this.dailyFilePath(date), 'utf8');
-      return JSON.parse(raw) as DailyAttemptRecord[];
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
-      throw err;
+    if (!this.dailyLoadPromise) {
+      this.dailyLoadPromise = (async () => {
+        const nextCache = new Map<string, DailyAttemptRecord[]>();
+        let files: string[] = [];
+        try {
+          files = await fs.readdir(this.dailyDir);
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+        }
+        const dateFileRe = /^(\d{4}-\d{2}-\d{2})\.json$/;
+        for (const name of files) {
+          const match = dateFileRe.exec(name);
+          if (!match) continue;
+          const date = match[1]!;
+          try {
+            const raw = await fs.readFile(path.join(this.dailyDir, name), 'utf8');
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              nextCache.set(date, parsed as DailyAttemptRecord[]);
+            }
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+          }
+        }
+        this.dailyCache = nextCache;
+      })().catch((err) => {
+        this.dailyLoadPromise = null;
+        throw err;
+      });
     }
+    await this.dailyLoadPromise;
+  }
+
+  async getDailyAttempts(date: string): Promise<DailyAttemptRecord[]> {
+    await this.ensureDailyLoaded();
+    const list = this.dailyCache.get(date) ?? [];
+    return list.map((a) => structuredClone(a));
   }
 
   async getDailyAttempt(date: string, userId: string): Promise<DailyAttemptRecord | null> {
@@ -220,17 +252,12 @@ export class FileStorage implements StorageRepository {
   }
 
   async saveDailyAttempt(record: DailyAttemptRecord): Promise<void> {
-    await this.ensureLoaded();
+    await this.ensureDailyLoaded();
     const filePath = this.dailyFilePath(record.date);
     await this.enqueueWrite(`daily:${record.date}`, async () => {
-      let existing: DailyAttemptRecord[] = [];
-      try {
-        const raw = await fs.readFile(filePath, 'utf8');
-        existing = JSON.parse(raw) as DailyAttemptRecord[];
-      } catch (err: unknown) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-      }
+      const existing = this.dailyCache.get(record.date) ?? [];
       const next = [...existing.filter((a) => a.userId !== record.userId), structuredClone(record)];
+      this.dailyCache.set(record.date, next);
       await this.atomicWriteJson(filePath, next);
     });
   }
@@ -240,18 +267,12 @@ export class FileStorage implements StorageRepository {
     userId: string,
     isPublic: boolean,
   ): Promise<DailyAttemptRecord | null> {
-    await this.ensureLoaded();
+    await this.ensureDailyLoaded();
     const filePath = this.dailyFilePath(date);
     let result: DailyAttemptRecord | null = null;
     await this.enqueueWrite(`daily:${date}`, async () => {
-      let existing: DailyAttemptRecord[] = [];
-      try {
-        const raw = await fs.readFile(filePath, 'utf8');
-        existing = JSON.parse(raw) as DailyAttemptRecord[];
-      } catch (err: unknown) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
-        throw err;
-      }
+      const existing = this.dailyCache.get(date);
+      if (!existing) return;
       const idx = existing.findIndex((a) => a.userId === userId);
       if (idx === -1) return;
       const nextRec: DailyAttemptRecord = {
@@ -260,10 +281,63 @@ export class FileStorage implements StorageRepository {
       };
       const next = [...existing];
       next[idx] = nextRec;
+      this.dailyCache.set(date, next);
       await this.atomicWriteJson(filePath, next);
-      result = nextRec;
+      result = structuredClone(nextRec);
     });
     return result;
+  }
+
+  async listUserDailyAttempts(userId: string): Promise<DailyAttemptRecord[]> {
+    await this.ensureDailyLoaded();
+    const out: DailyAttemptRecord[] = [];
+    for (const list of this.dailyCache.values()) {
+      const found = list.find((a) => a.userId === userId);
+      if (found) out.push(structuredClone(found));
+    }
+    return out.sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async setAllUserDailyVisibility(
+    userId: string,
+    isPublic: boolean,
+  ): Promise<{ updatedDays: number; updatedReplays: number }> {
+    await this.ensureDailyLoaded();
+    const targetDates: string[] = [];
+    for (const [date, list] of this.dailyCache.entries()) {
+      if (list.some((a) => a.userId === userId)) {
+        targetDates.push(date);
+      }
+    }
+    let updatedDays = 0;
+    const replayIds = new Set<string>();
+    for (const date of targetDates) {
+      const filePath = this.dailyFilePath(date);
+      await this.enqueueWrite(`daily:${date}`, async () => {
+        const existing = this.dailyCache.get(date);
+        if (!existing) return;
+        const idx = existing.findIndex((a) => a.userId === userId);
+        if (idx === -1) return;
+        const cur = existing[idx]!;
+        const nextRec: DailyAttemptRecord = { ...cur, isReplayPublic: isPublic };
+        const next = [...existing];
+        next[idx] = nextRec;
+        this.dailyCache.set(date, next);
+        await this.atomicWriteJson(filePath, next);
+        updatedDays += 1;
+        replayIds.add(cur.replayId);
+        for (const rid of cur.retryReplayIds ?? []) {
+          replayIds.add(rid);
+        }
+      });
+    }
+    let updatedReplays = 0;
+    for (const replayId of replayIds) {
+      if (await this.updateReplayPublic(replayId, isPublic)) {
+        updatedReplays += 1;
+      }
+    }
+    return { updatedDays, updatedReplays };
   }
 
   async appendAnomaly(entry: AnomalyLogEntry): Promise<void> {

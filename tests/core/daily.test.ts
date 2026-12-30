@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   applyDailyStreakIncrement,
   buildBoardFromMines,
+  buildUtcCalendarMonths,
+  DAILY_ARCHIVE_MIN_DATE,
   DAILY_BOARD_CONFIG,
   deriveDailySeed,
+  formatUtcDateReadable,
   generateDailyBoard,
   getNextUtcResetMs,
   getPreviousUtcDateString,
@@ -107,5 +110,23 @@ describe('daily core generator & UTC helpers', () => {
 
     const afterMiss = applyDailyStreakIncrement(day2.current, day2.max, day2.lastDate, '2026-12-23');
     expect(afterMiss).toEqual({ current: 1, max: 2, lastDate: '2026-12-23', changed: true });
+  });
+
+  it('builds descending UTC calendar months honoring leap years and minDate bounds', () => {
+    const months = buildUtcCalendarMonths('2024-03-10', 3, '2024-01-01');
+    expect(months.map((m) => m.key)).toEqual(['2024-03', '2024-02', '2024-01']);
+    expect(months[0]?.label).toBe('March 2024');
+    expect(months[1]?.label).toBe('February 2024');
+    expect(months[1]?.daysInMonth).toBe(29);
+    expect(months[1]?.dates[28]).toBe('2024-02-29');
+    expect(months[1]?.firstWeekday).toBe(4); // 2024-02-01 is Thursday
+    expect(months[2]?.daysInMonth).toBe(31);
+
+    const bounded = buildUtcCalendarMonths('2024-03-10', 12, '2024-02-01');
+    expect(bounded.map((m) => m.key)).toEqual(['2024-03', '2024-02']);
+
+    expect(DAILY_ARCHIVE_MIN_DATE).toBe('2024-01-01');
+    expect(formatUtcDateReadable('2026-12-30')).toBe('Dec 30, 2026');
+    expect(formatUtcDateReadable('not-a-date')).toBe('not-a-date');
   });
 });

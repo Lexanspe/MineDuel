@@ -261,6 +261,8 @@ export interface SettingsViewOptions {
   readonly onToggleAnimations: () => void;
   readonly onToggleLeftClickChord: () => void;
   readonly onToggleProfileVisibility: () => void;
+  readonly onChangeDailyDefaultPublic?: (isPublic: boolean) => void;
+  readonly onBulkUpdateDailyVisibility?: (isPublic: boolean) => void;
   readonly onBackToLobby: () => void;
   readonly getBackLabel?: () => string;
   readonly onLogout?: () => void;
@@ -282,6 +284,12 @@ export class SettingsViewController {
   private activeTab: SettingsTab = 'board';
   private visibilityBusy = false;
   private visibilityError = '';
+  private dailyDefaultBusy = false;
+  private dailyBulkBusy: 'public' | 'private' | null = null;
+  private dailyVisibilityFeedback = '';
+  private dailyVisibilityFeedbackKind: 'ok' | 'error' | '' = '';
+  private dailyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private boundRoot: HTMLElement | null = null;
   private previewRenderer: BoardRenderer | null = null;
   private previewCanvas: HTMLCanvasElement | null = null;
   private winPreviewRafId: number | null = null;
@@ -297,6 +305,13 @@ export class SettingsViewController {
     return this.activeTab;
   }
 
+  private clearDailyFeedbackTimer(): void {
+    if (this.dailyFeedbackTimer !== null) {
+      clearTimeout(this.dailyFeedbackTimer);
+      this.dailyFeedbackTimer = null;
+    }
+  }
+
   private cancelDebugPreviews(): void {
     if (this.winPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.winPreviewRafId);
@@ -310,6 +325,8 @@ export class SettingsViewController {
 
   destroy(): void {
     this.cancelDebugPreviews();
+    this.clearDailyFeedbackTimer();
+    this.boundRoot = null;
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     this.previewCanvas = null;
@@ -366,6 +383,55 @@ export class SettingsViewController {
     this.visibilityError = error;
   }
 
+  private scheduleDailyFeedbackClear(): void {
+    this.clearDailyFeedbackTimer();
+    this.dailyFeedbackTimer = setTimeout(() => {
+      this.dailyFeedbackTimer = null;
+      this.dailyVisibilityFeedback = '';
+      this.dailyVisibilityFeedbackKind = '';
+      const el = this.boundRoot?.querySelector('#settings-daily-visibility-feedback') as HTMLElement | null;
+      if (el) {
+        el.textContent = '';
+        el.className = 'settings-daily-feedback';
+      }
+    }, 4000);
+  }
+
+  setDailyDefaultBusy(busy: boolean, error = '', feedback = ''): void {
+    this.dailyDefaultBusy = busy;
+    if (error) {
+      this.clearDailyFeedbackTimer();
+      this.dailyVisibilityFeedback = error;
+      this.dailyVisibilityFeedbackKind = 'error';
+    } else if (feedback) {
+      this.dailyVisibilityFeedback = feedback;
+      this.dailyVisibilityFeedbackKind = 'ok';
+      this.scheduleDailyFeedbackClear();
+    } else if (busy && this.dailyVisibilityFeedbackKind === 'error') {
+      this.clearDailyFeedbackTimer();
+      this.dailyVisibilityFeedback = '';
+      this.dailyVisibilityFeedbackKind = '';
+    } else if (!busy && !this.dailyBulkBusy && !feedback && !error) {
+      this.clearDailyFeedbackTimer();
+      this.dailyVisibilityFeedback = '';
+      this.dailyVisibilityFeedbackKind = '';
+    }
+  }
+
+  setDailyBulkState(
+    busy: 'public' | 'private' | null,
+    feedback = '',
+    kind: 'ok' | 'error' | '' = '',
+  ): void {
+    this.dailyBulkBusy = busy;
+    this.clearDailyFeedbackTimer();
+    this.dailyVisibilityFeedback = feedback;
+    this.dailyVisibilityFeedbackKind = feedback ? kind : '';
+    if (feedback && kind === 'ok') {
+      this.scheduleDailyFeedbackClear();
+    }
+  }
+
   private getPresetDescription(preset: SoundPresetId): string {
     if (preset === 'off') {
       return 'All in-game gameplay sounds are muted.';
@@ -412,6 +478,83 @@ export class SettingsViewController {
       `;
     }
     return `<span class="muted settings-note">Registered account required</span>`;
+  }
+
+  private renderDailyVisibilitySection(snap: ClientSnapshot): string {
+    const offline = Boolean(this.opts.isOffline?.());
+    const busy = this.dailyDefaultBusy || this.dailyBulkBusy !== null;
+    if (!snap.user) {
+      return `
+        <div class="settings-toggle-row">
+          <div class="settings-toggle-meta">
+            <div class="settings-toggle-title">Daily Play Visibility</div>
+            <div class="muted settings-toggle-desc">Choose default visibility for future Daily plays. Private plays are hidden from leaderboards and share links.</div>
+          </div>
+          <span class="muted settings-note">Sign in or play as guest to manage</span>
+        </div>
+      `;
+    }
+    const isDefaultPublic = snap.user.dailyDefaultPublic !== false;
+    const disabledAttr = busy || offline ? ' disabled' : '';
+    const offlineTitle = offline ? ' title="Offline — connect to update Daily visibility"' : '';
+    const feedbackClass = this.dailyVisibilityFeedbackKind
+      ? ` is-${this.dailyVisibilityFeedbackKind}`
+      : '';
+    return `
+      <div class="settings-daily-vis-block">
+        <div class="settings-daily-vis-head">
+          <div class="settings-toggle-meta">
+            <div class="settings-toggle-title">Daily Play Visibility</div>
+            <div class="muted settings-toggle-desc">Default visibility for future Daily plays. Private plays are hidden from the leaderboard and share links.</div>
+          </div>
+          <div class="seg-control seg-control-compact" role="group" aria-label="Default Daily play visibility">
+            <button
+              type="button"
+              class="seg-btn${isDefaultPublic ? ' is-active' : ''}"
+              id="btn-settings-daily-default-public"
+              data-settings-daily-default="public"
+              aria-pressed="${isDefaultPublic ? 'true' : 'false'}"${disabledAttr}${offlineTitle}
+            >Public</button>
+            <button
+              type="button"
+              class="seg-btn${!isDefaultPublic ? ' is-active' : ''}"
+              id="btn-settings-daily-default-private"
+              data-settings-daily-default="private"
+              aria-pressed="${!isDefaultPublic ? 'true' : 'false'}"${disabledAttr}${offlineTitle}
+            >Private</button>
+          </div>
+        </div>
+        <div class="settings-daily-bulk-row">
+          <button
+            type="button"
+            class="btn btn-sm"
+            id="btn-settings-daily-all-public"${disabledAttr}${offlineTitle}
+          >${this.dailyBulkBusy === 'public' ? 'Updating...' : 'Set All to Public'}</button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            id="btn-settings-daily-all-private"${disabledAttr}${offlineTitle}
+          >${this.dailyBulkBusy === 'private' ? 'Updating...' : 'Set All to Private'}</button>
+        </div>
+        <div class="settings-daily-feedback${feedbackClass}" id="settings-daily-visibility-feedback" role="status" aria-live="polite">${escapeHtml(this.dailyVisibilityFeedback)}</div>
+      </div>
+    `;
+  }
+
+  private bindDailyVisibilitySlot(container: Element): void {
+    container.querySelectorAll<HTMLButtonElement>('[data-settings-daily-default]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.settingsDailyDefault;
+        if (next !== 'public' && next !== 'private') return;
+        this.opts.onChangeDailyDefaultPublic?.(next === 'public');
+      });
+    });
+    container.querySelector('#btn-settings-daily-all-public')?.addEventListener('click', () => {
+      this.opts.onBulkUpdateDailyVisibility?.(true);
+    });
+    container.querySelector('#btn-settings-daily-all-private')?.addEventListener('click', () => {
+      this.opts.onBulkUpdateDailyVisibility?.(false);
+    });
   }
 
   private renderAccountSection(snap: ClientSnapshot): string {
@@ -1053,6 +1196,10 @@ export class SettingsViewController {
               </div>
             </div>
 
+            <div id="settings-daily-visibility-slot">
+              ${this.renderDailyVisibilitySection(snap)}
+            </div>
+
             <div class="settings-toggle-row">
               <div class="settings-toggle-meta">
                 <div class="settings-toggle-title">Feedback</div>
@@ -1068,6 +1215,7 @@ export class SettingsViewController {
   }
 
   patch(root: HTMLElement, snap: ClientSnapshot): void {
+    this.boundRoot = root;
     const preset = this.opts.sound.getPreset();
     const volume = this.opts.sound.getVolume();
     const volPct = Math.round(volume * 100);
@@ -1298,6 +1446,12 @@ export class SettingsViewController {
       });
     }
 
+    const dailyVisSlot = root.querySelector('#settings-daily-visibility-slot');
+    if (dailyVisSlot) {
+      dailyVisSlot.innerHTML = this.renderDailyVisibilitySection(snap);
+      this.bindDailyVisibilitySlot(dailyVisSlot);
+    }
+
     const feedbackBtn = root.querySelector('#btn-settings-feedback') as HTMLButtonElement | null;
     if (feedbackBtn) {
       const offline = Boolean(this.opts.isOffline?.());
@@ -1335,6 +1489,11 @@ export class SettingsViewController {
   }
 
   bind(root: HTMLElement): void {
+    this.boundRoot = root;
+    const dailyVisSlot = root.querySelector('#settings-daily-visibility-slot');
+    if (dailyVisSlot) {
+      this.bindDailyVisibilitySlot(dailyVisSlot);
+    }
     root.querySelector('#btn-settings-back-lobby')?.addEventListener('click', () => {
       this.opts.onBackToLobby();
     });

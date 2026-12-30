@@ -6,10 +6,10 @@ import {
   applyReveal,
   calculatePlayerMetrics,
   createInitialPlayerState,
+  DAILY_ARCHIVE_MIN_DATE,
   DAILY_BOARD_CONFIG,
   generateDailyBoard,
   getNextUtcResetMs,
-  getPreviousUtcDateString,
   getUtcDateString,
   isValidUtcDateString,
   resolveEffectiveDailyStreak,
@@ -19,6 +19,10 @@ import type {
   DailyActivityResponse,
   DailyAttemptRecord,
   DailyAttemptStatus,
+  DailyBulkVisibilityResponse,
+  DailyCalendarEntry,
+  DailyDefaultVisibilityResponse,
+  DailyHistoryResponse,
   DailyLeaderboardEntry,
   DailyOverviewResponse,
   DailyShareResponse,
@@ -26,15 +30,22 @@ import type {
   DailyStreakSummary,
   DailySubmitRequest,
   DailySubmitResponse,
+  DailyVisibilityResponse,
   ReplayMove,
   StoredReplay,
   UserProfile,
 } from '@minesweeper/protocol';
 import { AuthError } from '../auth/authService';
 import type { ServerConfig } from '../config';
-import type { StorageRepository, StoredDailyStreaks, StoredUser } from '../storage/repository';
+import {
+  resolveUserSettings,
+  toPublicUser,
+  type StorageRepository,
+  type StoredDailyStreaks,
+  type StoredUser,
+} from '../storage/repository';
 
-const MAX_CACHED_BOARDS = 14;
+const MAX_CACHED_BOARDS = 64;
 const MAX_DAILY_MOVES = 5000;
 
 export function emptyStoredDailyStreaks(): StoredDailyStreaks {
@@ -69,7 +80,7 @@ export function resolveDailyStreakSummary(
 
 function sortDailyAttempts(attempts: readonly DailyAttemptRecord[]): DailyAttemptRecord[] {
   return attempts
-    .filter((a) => a.status === 'SOLVED' && a.timeMs !== null)
+    .filter((a) => a.status === 'SOLVED' && a.timeMs !== null && a.isReplayPublic === true)
     .sort((a, b) => {
       const timeDiff = (a.timeMs ?? Number.POSITIVE_INFINITY) - (b.timeMs ?? Number.POSITIVE_INFINITY);
       if (timeDiff !== 0) return timeDiff;
@@ -91,6 +102,18 @@ export class DailyService {
 
   getTodayDate(): string {
     return getUtcDateString(this.config.clockNowMs());
+  }
+
+  private validatePlayableDate(date: string, todayUtc: string): void {
+    if (!isValidUtcDateString(date)) {
+      throw new AuthError('INVALID_PAYLOAD', 'Invalid UTC date format (expected YYYY-MM-DD)', 400);
+    }
+    if (date > todayUtc) {
+      throw new AuthError('INVALID_PAYLOAD', 'Future daily boards are not available yet', 400);
+    }
+    if (date < DAILY_ARCHIVE_MIN_DATE) {
+      throw new AuthError('INVALID_PAYLOAD', 'Daily date is before archive start', 400);
+    }
   }
 
   getDailyBoard(dateStr: string): DailyBoardResult {
@@ -135,21 +158,24 @@ export class DailyService {
     userId: string,
     solvedDate: string,
     timeMs: number,
+    todayUtc: string,
   ): Promise<DailyStreakSummary> {
-    const todayUtc = this.getTodayDate();
     const user = await this.storage.getUserById(userId);
     if (!user) {
       return resolveDailyStreakSummary(undefined, todayUtc);
     }
     const cur = user.dailyStreaks ?? emptyStoredDailyStreaks();
-    const boardInc = applyDailyStreakIncrement(cur.boardCurrent, cur.boardMax, cur.lastBoardSolvedDate, solvedDate);
-    const loginInc = applyDailyStreakIncrement(cur.loginCurrent, cur.loginMax, cur.lastLoginDate, solvedDate);
+    const boardInc =
+      solvedDate === todayUtc
+        ? applyDailyStreakIncrement(cur.boardCurrent, cur.boardMax, cur.lastBoardSolvedDate, todayUtc)
+        : null;
+    const loginInc = applyDailyStreakIncrement(cur.loginCurrent, cur.loginMax, cur.lastLoginDate, todayUtc);
     const nextBest =
       cur.bestDailyTimeMs === null ? timeMs : Math.min(cur.bestDailyTimeMs, timeMs);
     const next: StoredDailyStreaks = {
-      boardCurrent: boardInc.changed ? boardInc.current : cur.boardCurrent,
-      boardMax: boardInc.changed ? boardInc.max : cur.boardMax,
-      lastBoardSolvedDate: boardInc.changed ? boardInc.lastDate : cur.lastBoardSolvedDate,
+      boardCurrent: boardInc?.changed ? boardInc.current : cur.boardCurrent,
+      boardMax: boardInc?.changed ? boardInc.max : cur.boardMax,
+      lastBoardSolvedDate: boardInc?.changed ? boardInc.lastDate : cur.lastBoardSolvedDate,
       loginCurrent: loginInc.changed ? loginInc.current : cur.loginCurrent,
       loginMax: loginInc.changed ? loginInc.max : cur.loginMax,
       lastLoginDate: loginInc.changed ? loginInc.lastDate : cur.lastLoginDate,
@@ -167,9 +193,7 @@ export class DailyService {
     const nowMs = this.config.clockNowMs();
     const todayUtc = getUtcDateString(nowMs);
     const date = requestedDate ? requestedDate.trim() : todayUtc;
-    if (!isValidUtcDateString(date)) {
-      throw new AuthError('INVALID_PAYLOAD', 'Invalid UTC date format (expected YYYY-MM-DD)', 400);
-    }
+    this.validatePlayableDate(date, todayUtc);
 
     const attempts = await this.storage.getDailyAttempts(date);
     const sorted = sortDailyAttempts(attempts);
@@ -183,8 +207,8 @@ export class DailyService {
       threeBv: entry.threeBv,
       threeBvPerSec: entry.threeBvPerSec,
       finishedAt: entry.finishedAt,
-      replayId: entry.isReplayPublic || entry.userId === viewerId ? entry.replayId : null,
-      isReplayPublic: entry.isReplayPublic,
+      replayId: entry.replayId,
+      isReplayPublic: true,
     }));
 
     const myAttempt = viewerId ? attempts.find((a) => a.userId === viewerId) ?? null : null;
@@ -194,6 +218,7 @@ export class DailyService {
 
     return {
       date,
+      todayUtc,
       nextResetAtMs: getNextUtcResetMs(nowMs),
       mode: 'no_guess',
       boardConfig: { ...DAILY_BOARD_CONFIG },
@@ -204,6 +229,34 @@ export class DailyService {
     };
   }
 
+  async getHistory(viewer: UserProfile | null): Promise<DailyHistoryResponse> {
+    const nowMs = this.config.clockNowMs();
+    const todayUtc = getUtcDateString(nowMs);
+    if (!viewer) {
+      return {
+        todayUtc,
+        minDate: DAILY_ARCHIVE_MIN_DATE,
+        entries: [],
+        streaks: null,
+      };
+    }
+    const attempts = await this.storage.listUserDailyAttempts(viewer.userId);
+    const entries: DailyCalendarEntry[] = attempts.map((a) => ({
+      date: a.date,
+      status: a.status,
+      ...(a.retrySolved ? { retrySolved: true } : {}),
+      timeMs: a.timeMs,
+      isReplayPublic: a.isReplayPublic === true,
+    }));
+    const streaks = await this.getUserStreakSummary(viewer.userId, todayUtc);
+    return {
+      todayUtc,
+      minDate: DAILY_ARCHIVE_MIN_DATE,
+      entries,
+      streaks,
+    };
+  }
+
   async recordActivity(user: UserProfile): Promise<DailyActivityResponse> {
     const nowMs = this.config.clockNowMs();
     const date = getUtcDateString(nowMs);
@@ -211,10 +264,12 @@ export class DailyService {
     return { date, streaks };
   }
 
-  async startDaily(user: UserProfile): Promise<DailyStartResponse> {
+  async startDaily(user: UserProfile, requestedDate?: string): Promise<DailyStartResponse> {
     const nowMs = this.config.clockNowMs();
-    const date = getUtcDateString(nowMs);
-    const streaks = (await this.recordLoginActivity(user.userId, nowMs)) ?? resolveDailyStreakSummary(undefined, date);
+    const todayUtc = getUtcDateString(nowMs);
+    const date = requestedDate && requestedDate.trim() ? requestedDate.trim() : todayUtc;
+    this.validatePlayableDate(date, todayUtc);
+    const streaks = (await this.recordLoginActivity(user.userId, nowMs)) ?? resolveDailyStreakSummary(undefined, todayUtc);
     const existing = await this.storage.getDailyAttempt(date, user.userId);
     const daily = this.getDailyBoard(date);
 
@@ -235,14 +290,8 @@ export class DailyService {
   async submitAttempt(user: UserProfile, req: DailySubmitRequest): Promise<DailySubmitResponse> {
     const nowMs = this.config.clockNowMs();
     const todayUtc = getUtcDateString(nowMs);
-    const yesterdayUtc = getPreviousUtcDateString(todayUtc);
     const date = typeof req.date === 'string' ? req.date.trim() : '';
-    if (!isValidUtcDateString(date)) {
-      throw new AuthError('INVALID_PAYLOAD', 'Invalid UTC date format (expected YYYY-MM-DD)', 400);
-    }
-    if (date !== todayUtc && date !== yesterdayUtc) {
-      throw new AuthError('INVALID_PAYLOAD', 'Daily submission date is no longer active', 400);
-    }
+    this.validatePlayableDate(date, todayUtc);
     if (!Array.isArray(req.moves) || req.moves.length > MAX_DAILY_MOVES) {
       throw new AuthError('INVALID_PAYLOAD', 'Invalid daily moves payload', 400);
     }
@@ -329,30 +378,12 @@ export class DailyService {
     const metrics = calculatePlayerMetrics(daily.threeBv, elapsedMs, 0, state.clicks, true);
     const timeMs = won ? elapsedMs : null;
 
-    const existing = await this.storage.getDailyAttempt(date, user.userId);
-    if (existing) {
-      const streaks =
-        (await this.recordLoginActivity(user.userId, nowMs)) ??
-        resolveDailyStreakSummary(undefined, todayUtc);
-      const attempts = await this.storage.getDailyAttempts(date);
-      const sorted = sortDailyAttempts(attempts);
-      const rankIdx = sorted.findIndex((a) => a.userId === user.userId);
-      return {
-        date,
-        isPractice: true,
-        status,
-        timeMs,
-        clicks: totalClicks,
-        threeBv: daily.threeBv,
-        threeBvPerSec: won ? metrics.threeBvPerSec : 0,
-        attempt: existing,
-        myRank: rankIdx >= 0 ? rankIdx + 1 : null,
-        streaks,
-        replayId: existing.replayId,
-      };
-    }
+    const storedUser = await this.storage.getUserById(user.userId);
+    const defaultPublic = storedUser ? resolveUserSettings(storedUser).dailyDefaultPublic : true;
 
-    const replayId = `daily_${date.replace(/-/g, '')}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const existing = await this.storage.getDailyAttempt(date, user.userId);
+    const isRetry = existing !== null;
+    const replayId = `daily_${date.replace(/-/g, '')}_${isRetry ? 'r_' : ''}${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const replayStatus = won
       ? 'FINISHED'
       : userForfeited
@@ -403,8 +434,40 @@ export class DailyService {
       moves: normalizedMoves,
       isDaily: true,
       dailyDate: date,
-      isPublic: false,
+      ...(isRetry ? { isDailyRetry: true } : {}),
+      isPublic: defaultPublic,
     };
+
+    await this.storage.saveReplay(replay);
+
+    if (existing) {
+      const updatedExisting: DailyAttemptRecord = {
+        ...existing,
+        retryReplayIds: [...(existing.retryReplayIds ?? []), replayId],
+        ...(existing.status === 'DNF' && won ? { retrySolved: true } : {}),
+      };
+      await this.storage.saveDailyAttempt(updatedExisting);
+      const streaks =
+        (await this.recordLoginActivity(user.userId, nowMs)) ??
+        resolveDailyStreakSummary(undefined, todayUtc);
+      const attempts = await this.storage.getDailyAttempts(date);
+      const sorted = sortDailyAttempts(attempts);
+      const rankIdx = sorted.findIndex((a) => a.userId === user.userId);
+      return {
+        date,
+        isPractice: true,
+        status,
+        timeMs,
+        clicks: totalClicks,
+        threeBv: daily.threeBv,
+        threeBvPerSec: won ? metrics.threeBvPerSec : 0,
+        attempt: updatedExisting,
+        myRank: rankIdx >= 0 ? rankIdx + 1 : null,
+        streaks,
+        replayId,
+        isReplayPublic: defaultPublic,
+      };
+    }
 
     const record: DailyAttemptRecord = {
       date,
@@ -417,13 +480,12 @@ export class DailyService {
       threeBvPerSec: won ? metrics.threeBvPerSec : 0,
       finishedAt: nowMs,
       replayId,
-      isReplayPublic: false,
+      isReplayPublic: defaultPublic,
     };
 
-    await this.storage.saveReplay(replay);
     await this.storage.saveDailyAttempt(record);
     const streaks = won
-      ? await this.recordBoardSolved(user.userId, date, elapsedMs)
+      ? await this.recordBoardSolved(user.userId, date, elapsedMs, todayUtc)
       : (await this.recordLoginActivity(user.userId, nowMs)) ??
         resolveDailyStreakSummary(undefined, todayUtc);
 
@@ -443,13 +505,15 @@ export class DailyService {
       myRank: rankIdx >= 0 ? rankIdx + 1 : null,
       streaks,
       replayId,
+      isReplayPublic: defaultPublic,
     };
   }
 
-  async shareReplay(
+  async setPlayVisibility(
     user: UserProfile,
-    opts: { date?: string; replayId?: string },
-  ): Promise<DailyShareResponse> {
+    opts: { date?: string; replayId?: string; isPublic: boolean },
+  ): Promise<DailyVisibilityResponse> {
+    const todayUtc = this.getTodayDate();
     let targetDate: string | null = null;
     if (typeof opts.date === 'string' && opts.date.trim()) {
       const trimmed = opts.date.trim();
@@ -459,7 +523,6 @@ export class DailyService {
       targetDate = trimmed;
     }
 
-    let attempt: DailyAttemptRecord | null = null;
     if (typeof opts.replayId === 'string' && opts.replayId.trim()) {
       const replay = await this.storage.getReplay(opts.replayId.trim());
       if (!replay || !replay.isDaily) {
@@ -467,39 +530,84 @@ export class DailyService {
       }
       const ownerId = replay.players[0]?.userId;
       if (ownerId !== user.userId) {
-        throw new AuthError('FORBIDDEN', 'Only the owner can share this daily replay', 403);
+        throw new AuthError('FORBIDDEN', 'Only the owner can change this daily replay visibility', 403);
       }
-      const resolvedDate = replay.dailyDate ?? targetDate ?? this.getTodayDate();
-      attempt = await this.storage.getDailyAttempt(resolvedDate, user.userId);
-      if (!attempt) {
-        await this.storage.updateReplayPublic(replay.replayId, true);
-        return {
-          date: resolvedDate,
-          replayId: replay.replayId,
-          isReplayPublic: true,
-          sharePath: `/replay/${encodeURIComponent(replay.replayId)}`,
-        };
+      const resolvedDate = replay.dailyDate ?? targetDate ?? todayUtc;
+      await this.storage.updateReplayPublic(replay.replayId, opts.isPublic);
+      const attempt = await this.storage.getDailyAttempt(resolvedDate, user.userId);
+      if (attempt && attempt.replayId === replay.replayId) {
+        await this.storage.updateDailyAttemptReplayPublic(attempt.date, user.userId, opts.isPublic);
       }
-    } else {
-      const date = targetDate ?? this.getTodayDate();
-      attempt = await this.storage.getDailyAttempt(date, user.userId);
+      return {
+        date: resolvedDate,
+        replayId: replay.replayId,
+        isReplayPublic: opts.isPublic,
+        sharePath: `/replay/${encodeURIComponent(replay.replayId)}`,
+      };
     }
 
+    const date = targetDate ?? todayUtc;
+    const attempt = await this.storage.getDailyAttempt(date, user.userId);
     if (!attempt) {
-      throw new AuthError('NOT_FOUND', 'No daily attempt found to share', 404);
+      throw new AuthError('NOT_FOUND', 'No daily attempt found', 404);
     }
     if (attempt.userId !== user.userId) {
-      throw new AuthError('FORBIDDEN', 'Only the owner can share this daily replay', 403);
+      throw new AuthError('FORBIDDEN', 'Only the owner can change this daily replay visibility', 403);
     }
 
-    await this.storage.updateDailyAttemptReplayPublic(attempt.date, user.userId, true);
-    await this.storage.updateReplayPublic(attempt.replayId, true);
+    await this.storage.updateDailyAttemptReplayPublic(attempt.date, user.userId, opts.isPublic);
+    await this.storage.updateReplayPublic(attempt.replayId, opts.isPublic);
 
     return {
       date: attempt.date,
       replayId: attempt.replayId,
-      isReplayPublic: true,
+      isReplayPublic: opts.isPublic,
       sharePath: `/replay/${encodeURIComponent(attempt.replayId)}`,
+    };
+  }
+
+  async shareReplay(
+    user: UserProfile,
+    opts: { date?: string; replayId?: string },
+  ): Promise<DailyShareResponse> {
+    return this.setPlayVisibility(user, { ...opts, isPublic: true });
+  }
+
+  async setDefaultVisibility(
+    user: UserProfile,
+    isPublic: boolean,
+  ): Promise<DailyDefaultVisibilityResponse> {
+    const stored = await this.storage.getUserById(user.userId);
+    if (!stored) {
+      throw new AuthError('NOT_FOUND', 'User not found', 404);
+    }
+    const nextSettings = {
+      ...resolveUserSettings(stored),
+      dailyDefaultPublic: isPublic,
+    };
+    const updated: StoredUser = {
+      ...stored,
+      settings: nextSettings,
+    };
+    await this.storage.saveUser(updated);
+    return {
+      dailyDefaultPublic: isPublic,
+      user: toPublicUser(updated),
+    };
+  }
+
+  async setAllVisibility(
+    user: UserProfile,
+    isPublic: boolean,
+  ): Promise<DailyBulkVisibilityResponse> {
+    const { updatedDays, updatedReplays } = await this.storage.setAllUserDailyVisibility(
+      user.userId,
+      isPublic,
+    );
+    return {
+      isPublic,
+      updatedDays,
+      updatedReplays,
     };
   }
 }

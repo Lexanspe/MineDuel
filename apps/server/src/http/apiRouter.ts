@@ -689,6 +689,7 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
         let matchProgressDisplay = current.matchProgressDisplay;
         let dangerAlertEnabled = current.dangerAlertEnabled;
         let isProfilePublic = current.isProfilePublic;
+        let dailyDefaultPublic = current.dailyDefaultPublic;
         let lastLobbyMode = current.lastLobbyMode;
         let lastLobbyRanked = current.lastLobbyRanked;
         let lastSoloMode = current.lastSoloMode;
@@ -749,6 +750,13 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
             return;
           }
           isProfilePublic = body.isProfilePublic;
+        }
+        if ('dailyDefaultPublic' in body) {
+          if (typeof body.dailyDefaultPublic !== 'boolean') {
+            sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'dailyDefaultPublic must be a boolean' });
+            return;
+          }
+          dailyDefaultPublic = body.dailyDefaultPublic;
         }
         if ('lastLobbyMode' in body) {
           if (typeof body.lastLobbyMode !== 'string' || !isGameMode(body.lastLobbyMode)) {
@@ -829,6 +837,7 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
           matchProgressDisplay,
           dangerAlertEnabled,
           isProfilePublic,
+          dailyDefaultPublic,
           ...(lastLobbyMode !== undefined ? { lastLobbyMode } : {}),
           ...(lastLobbyRanked !== undefined ? { lastLobbyRanked } : {}),
           ...(lastSoloMode !== undefined ? { lastSoloMode } : {}),
@@ -916,6 +925,17 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/daily/history') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { user } = await resolveBearerUser(req);
+        const history = await deps.dailyService.getHistory(user);
+        sendJson(res, 200, history);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/daily/start') {
         if (!deps.dailyService) {
           sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
@@ -926,7 +946,9 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
           sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
           return;
         }
-        const started = await deps.dailyService.startDaily(user);
+        const body = await readJsonBody(req);
+        const requestedDate = typeof body.date === 'string' ? body.date : undefined;
+        const started = await deps.dailyService.startDaily(user, requestedDate);
         sendJson(res, 200, started);
         return;
       }
@@ -962,6 +984,70 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
           date: typeof body.date === 'string' ? body.date : undefined,
           replayId: typeof body.replayId === 'string' ? body.replayId : undefined,
         });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/visibility') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.isPublic !== 'boolean') {
+          sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'isPublic must be a boolean' });
+          return;
+        }
+        const result = await deps.dailyService.setPlayVisibility(user, {
+          date: typeof body.date === 'string' ? body.date : undefined,
+          replayId: typeof body.replayId === 'string' ? body.replayId : undefined,
+          isPublic: body.isPublic,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/visibility/default') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.isPublic !== 'boolean') {
+          sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'isPublic must be a boolean' });
+          return;
+        }
+        const result = await deps.dailyService.setDefaultVisibility(user, body.isPublic);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/daily/visibility/bulk') {
+        if (!deps.dailyService) {
+          sendJson(res, 503, { code: 'UNAVAILABLE', message: 'Daily service unavailable' });
+          return;
+        }
+        const { hasToken, user } = await resolveBearerUser(req);
+        if (!hasToken || !user) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', message: 'Authentication required' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.isPublic !== 'boolean') {
+          sendJson(res, 400, { code: 'INVALID_PAYLOAD', message: 'isPublic must be a boolean' });
+          return;
+        }
+        const result = await deps.dailyService.setAllVisibility(user, body.isPublic);
         sendJson(res, 200, result);
         return;
       }
