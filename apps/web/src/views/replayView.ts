@@ -1061,6 +1061,7 @@ export class ReplayViewController {
           <div class="row" style="gap:6px">
             <button class="btn btn-sm" id="btn-replay-back">← Back</button>
             <span class="pill is-active">${modeLabel(r.mode)}</span>
+            ${r.tournament ? `<span class="pill is-active mono" id="replay-tournament-badge">${escapeHtml(r.tournament.tournamentName)} · ${escapeHtml(r.tournament.roundLabel)}</span>` : ''}
             ${r.isDaily ? `<span class="pill mono">${r.isDailyRetry ? 'Daily Retry' : 'Daily'}${r.dailyDate ? ` · ${escapeHtml(r.dailyDate)}` : ''}</span>` : ''}
             ${hasSeriesNav ? `<span class="pill mono">Game ${this.activeSeriesIndex + 1} / ${this.seriesReplayIds.length}</span>` : ''}
             <span class="pill mono">${r.boardConfig.width}×${r.boardConfig.height} / ${r.boardConfig.mines}</span>

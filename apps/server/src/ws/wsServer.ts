@@ -8,9 +8,15 @@ import {
   S2C_EVENTS,
   validateC2SPayload,
   type ActiveRoomSummary,
+  type ActiveTournamentSummary,
+  type BoardConfig,
   type C2SEventName,
+  type GameMode,
   type S2CEventName,
   type S2CPayloadMap,
+  type SeriesLength,
+  type TournamentSize,
+  type TournamentSnapshot,
 } from '@minesweeper/protocol';
 import type { AuthService } from '../auth/authService';
 import type { ServerConfig } from '../config';
@@ -19,6 +25,7 @@ import type { QueueManager } from '../matchmaking/queueManager';
 import type { RoomManager } from '../rooms/roomManager';
 import type { AnomalyLogger } from '../telemetry/anomalyLogger';
 import type { ActionRateLimiter } from '../telemetry/rateLimiter';
+import type { TournamentManager } from '../tournaments/tournamentManager';
 
 interface SocketState {
   ws: WebSocket;
@@ -44,6 +51,7 @@ export class WsHub {
       matchManager: MatchManager;
       queueManager: QueueManager;
       roomManager: RoomManager;
+      tournamentManager?: TournamentManager;
     },
   ) {
     this.wss.on('connection', (ws) => this.onConnection(ws));
@@ -92,6 +100,29 @@ export class WsHub {
 
   broadcastRoomMembership = (userId: string, activeRoom: ActiveRoomSummary | null): void => {
     this.sendToUser(userId, S2C_EVENTS.ROOM_MEMBERSHIP, { activeRoom });
+  };
+
+  broadcastTournament = (snapshot: TournamentSnapshot, userIds: readonly string[]): void => {
+    for (const uid of userIds) {
+      this.sendToUser(uid, S2C_EVENTS.TOURNAMENT_STATE, { tournament: snapshot });
+    }
+  };
+
+  broadcastTournamentClosed = (
+    tournamentCode: string,
+    userIds: readonly string[],
+    reason: string,
+  ): void => {
+    for (const uid of userIds) {
+      this.sendToUser(uid, S2C_EVENTS.TOURNAMENT_CLOSED, { tournamentCode, reason });
+    }
+  };
+
+  broadcastTournamentMembership = (
+    userId: string,
+    activeTournament: ActiveTournamentSummary | null,
+  ): void => {
+    this.sendToUser(userId, S2C_EVENTS.TOURNAMENT_MEMBERSHIP, { activeTournament });
   };
 
   private handoffRoomController(userId: string, nextSocket: SocketState, roomCode: string): void {
@@ -181,7 +212,10 @@ export class WsHub {
         this.userSockets.delete(prevUserId);
       }
     }
-    const { matchManager, queueManager, roomManager } = this.getManagers();
+    const { matchManager, queueManager, roomManager, tournamentManager } = this.getManagers();
+    if (!set || set.size === 0) {
+      tournamentManager?.handleDisconnect(prevUserId);
+    }
     if (this.queueSockets.get(prevUserId) === state) {
       this.queueSockets.delete(prevUserId);
       queueManager.dequeue(prevUserId, false);
@@ -275,7 +309,7 @@ export class WsHub {
         this.detachSocketFromUser(state, state.userId);
       }
 
-      const { matchManager, queueManager, roomManager } = this.getManagers();
+      const { matchManager, queueManager, roomManager, tournamentManager } = this.getManagers();
       state.userId = user.userId;
       state.username = user.username;
       let userSet = this.userSockets.get(user.userId);
@@ -289,6 +323,8 @@ export class WsHub {
       const activeMatch = matchManager.getMatchForUser(user.userId);
       const activeRoomCode = roomManager.getRoomCodeForUser(user.userId);
       const activeRoom = roomManager.getActiveRoomSummaryForUser(user.userId);
+      const activeTournamentCode = tournamentManager?.getTournamentCodeForUser(user.userId) ?? null;
+      const activeTournament = tournamentManager?.getActiveTournamentSummaryForUser(user.userId) ?? null;
       const queueState = queueManager.getQueueState(user.userId);
 
       const matchOwnedElsewhere = this.isOtherOpenSocket(this.matchSockets.get(user.userId), state);
@@ -315,6 +351,8 @@ export class WsHub {
         serverNowMs: this.config.clockNowMs(),
         activeRoomCode: resumedRoomCode,
         activeRoom,
+        activeTournamentCode,
+        activeTournament,
         activeMatchId: resumedMatch?.matchId ?? null,
         queueMode: resumedQueue?.mode ?? null,
         queueRanked: resumedQueue?.isRanked ?? null,
@@ -324,6 +362,10 @@ export class WsHub {
       if (resumedRoomCode) {
         roomManager.setConnected(user.userId, true);
         roomManager.sendRoomSync(user.userId);
+      }
+      if (activeTournamentCode && tournamentManager) {
+        tournamentManager.handleReconnect(user.userId);
+        tournamentManager.sendTournamentSync(user.userId);
       }
       if (resumedMatch) {
         matchManager.handleReconnect(user.userId);
@@ -357,7 +399,7 @@ export class WsHub {
 
   private async dispatchAuthenticated(state: SocketState, event: C2SEventName, payload: unknown): Promise<void> {
     const userId = state.userId!;
-    const { matchManager, queueManager, roomManager } = this.getManagers();
+    const { matchManager, queueManager, roomManager, tournamentManager } = this.getManagers();
 
     switch (event) {
       case C2S_EVENTS.QUEUE_JOIN: {
@@ -551,6 +593,17 @@ export class WsHub {
           } else {
             this.roomSockets.delete(userId);
           }
+          if (res.code === ERROR_CODES.ROOM_NOT_FOUND && tournamentManager?.hasTournamentCode(targetCode)) {
+            const tRes = tournamentManager.joinTournament(user, targetCode);
+            if (!tRes.ok) {
+              this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+                code: tRes.code as typeof ERROR_CODES.INVALID_ACTION,
+                message: tRes.message,
+                event,
+              });
+            }
+            return;
+          }
           this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
             code: res.code as typeof ERROR_CODES.INVALID_ACTION,
             message: res.message,
@@ -674,6 +727,215 @@ export class WsHub {
             event,
           });
         }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_CREATE: {
+        if (!tournamentManager) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.INTERNAL_ERROR,
+            message: 'Tournaments unavailable',
+            event,
+          });
+          return;
+        }
+        if (matchManager.isUserInMatch(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match.",
+            event,
+          });
+          return;
+        }
+        if (queueManager.getQueueState(userId)) {
+          queueManager.dequeue(userId, true);
+          this.queueSockets.delete(userId);
+        }
+        if (roomManager.getRoomCodeForUser(userId)) {
+          roomManager.leaveRoom(userId);
+          this.roomSockets.delete(userId);
+        }
+        const user = await this.authService.getStoredUser(userId);
+        if (!user) return;
+        const p = payload as {
+          name?: string;
+          mode?: GameMode;
+          boardConfig?: BoardConfig;
+          bestOf?: SeriesLength;
+          maxPlayers?: TournamentSize;
+          isPublic?: boolean;
+        };
+        const res = tournamentManager.createTournament(user, p);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_CONVERT_ROOM: {
+        if (!tournamentManager) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.INTERNAL_ERROR,
+            message: 'Tournaments unavailable',
+            event,
+          });
+          return;
+        }
+        if (matchManager.isUserInMatch(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match.",
+            event,
+          });
+          return;
+        }
+        const taken = roomManager.takeRoomForTournament(userId);
+        if (!taken.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: taken.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: taken.message,
+            event,
+          });
+          return;
+        }
+        for (const m of taken.members) {
+          this.roomSockets.delete(m.userId);
+        }
+        const p = payload as { name?: string; maxPlayers?: TournamentSize; isPublic?: boolean };
+        const res = tournamentManager.createTournamentFromRoom(userId, taken.members, taken.config, p);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_JOIN: {
+        if (!tournamentManager) return;
+        if (matchManager.isUserInMatch(userId)) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: ERROR_CODES.ALREADY_IN_MATCH,
+            message: "You're already in an active match.",
+            event,
+          });
+          return;
+        }
+        if (queueManager.getQueueState(userId)) {
+          queueManager.dequeue(userId, true);
+          this.queueSockets.delete(userId);
+        }
+        const user = await this.authService.getStoredUser(userId);
+        if (!user) return;
+        const p = payload as { tournamentCode: string };
+        const res = tournamentManager.joinTournament(user, p.tournamentCode);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_LEAVE: {
+        const p = payload as { tournamentCode?: string };
+        tournamentManager?.leaveTournament(userId, p.tournamentCode);
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_UPDATE_CONFIG: {
+        if (!tournamentManager) return;
+        const p = payload as {
+          name?: string;
+          mode?: GameMode;
+          boardConfig?: BoardConfig;
+          bestOf?: SeriesLength;
+          maxPlayers?: TournamentSize;
+          isPublic?: boolean;
+        };
+        const res = tournamentManager.updateConfig(userId, p);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_READY: {
+        const p = payload as { ready: boolean };
+        tournamentManager?.setReady(userId, p.ready);
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_KICK: {
+        if (!tournamentManager) return;
+        const p = payload as { targetUserId: string };
+        const res = tournamentManager.kickPlayer(userId, p.targetUserId);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_UNBAN: {
+        if (!tournamentManager) return;
+        const p = payload as { targetUserId: string };
+        const res = tournamentManager.unbanPlayer(userId, p.targetUserId);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_START: {
+        if (!tournamentManager) return;
+        const res = tournamentManager.startTournament(userId);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_PLAY_MATCH: {
+        if (!tournamentManager) return;
+        const p = payload as { slotId: string };
+        const res = await tournamentManager.playMatch(userId, p.slotId);
+        if (!res.ok) {
+          this.sendRaw(state.ws, S2C_EVENTS.ERROR, {
+            code: res.code as typeof ERROR_CODES.INVALID_ACTION,
+            message: res.message,
+            event,
+          });
+        }
+        return;
+      }
+
+      case C2S_EVENTS.TOURNAMENT_CANCEL_PLAY_MATCH: {
+        const p = payload as { slotId: string };
+        tournamentManager?.cancelPlayMatch(userId, p.slotId);
         return;
       }
 

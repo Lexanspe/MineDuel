@@ -74,6 +74,7 @@ export class RoomViewController {
     private readonly isAnimationsEnabled: () => boolean = () => true,
     private readonly onLeaveRoom?: () => void,
     private readonly onBack?: () => void,
+    private readonly onConvertToTournament?: () => void,
   ) {}
 
   setCustomModeOpen(open: boolean): void {
@@ -262,6 +263,22 @@ export class RoomViewController {
           ${
             isHost
               ? `
+                ${
+                  room.status === 'LOBBY'
+                    ? `
+                      <div class="room-format-section">
+                        <div class="field">
+                          <label>Format</label>
+                          <div class="seg-control" role="group" aria-label="Room format">
+                            <button type="button" class="seg-btn is-active" id="btn-room-format-1v1" aria-pressed="true">1v1 (Max 2)</button>
+                            <button type="button" class="seg-btn" id="btn-room-format-tournament" aria-pressed="false">Tournament (4–16)</button>
+                          </div>
+                        </div>
+                        <p class="muted room-settings-note" style="margin:4px 0 0">Switch to Tournament mode for a 4–16 player single-elimination bracket.</p>
+                      </div>
+                    `
+                    : ''
+                }
                 ${presetButtons}
                 <div class="room-select-row">
                   <div class="field">
@@ -329,6 +346,10 @@ export class RoomViewController {
 
     root.querySelector('#btn-room-back')?.addEventListener('click', () => {
       this.onBack?.();
+    });
+
+    root.querySelector('#btn-room-format-tournament')?.addEventListener('click', () => {
+      this.onConvertToTournament?.();
     });
 
     root.querySelector('#btn-copy-link')?.addEventListener('click', () => {

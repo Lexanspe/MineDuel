@@ -11,6 +11,12 @@ export type GameMode = (typeof GAME_MODES)[number];
 export const SERIES_LENGTHS = [1, 3, 5] as const;
 export type SeriesLength = (typeof SERIES_LENGTHS)[number];
 
+export const TOURNAMENT_SIZES = [4, 8, 16] as const;
+export type TournamentSize = (typeof TOURNAMENT_SIZES)[number];
+
+export type TournamentStatus = 'LOBBY' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+export type TournamentMatchSlotStatus = 'PENDING' | 'READY' | 'IN_PROGRESS' | 'FINISHED' | 'BYE';
+
 export type ProfileStatsScope = 'both' | 'ranked' | 'unranked';
 export type MatchHistoryQueueFilter = 'all' | 'ranked' | 'unranked';
 export type MatchHistoryModeFilter = 'all' | 'no_guess' | 'classic';
@@ -74,6 +80,13 @@ export const ERROR_CODES = Object.freeze({
   ROOM_BANNED: 'ROOM_BANNED',
   NOT_ROOM_HOST: 'NOT_ROOM_HOST',
   ROOM_NOT_READY: 'ROOM_NOT_READY',
+  TOURNAMENT_NOT_FOUND: 'TOURNAMENT_NOT_FOUND',
+  TOURNAMENT_FULL: 'TOURNAMENT_FULL',
+  TOURNAMENT_ALREADY_STARTED: 'TOURNAMENT_ALREADY_STARTED',
+  TOURNAMENT_NOT_HOST: 'TOURNAMENT_NOT_HOST',
+  TOURNAMENT_BANNED: 'TOURNAMENT_BANNED',
+  TOURNAMENT_INVALID_STATE: 'TOURNAMENT_INVALID_STATE',
+  TOURNAMENT_MATCH_NOT_READY: 'TOURNAMENT_MATCH_NOT_READY',
   INVALID_BOARD_CONFIG: 'INVALID_BOARD_CONFIG',
   MATCH_NOT_FOUND: 'MATCH_NOT_FOUND',
   MATCH_NOT_STARTED: 'MATCH_NOT_STARTED',
@@ -103,6 +116,17 @@ export const C2S_EVENTS = Object.freeze({
   ROOM_UNBAN: 'room.unban',
   ROOM_START: 'room.start',
   ROOM_REMATCH: 'room.rematch',
+  TOURNAMENT_CREATE: 'tournament.create',
+  TOURNAMENT_JOIN: 'tournament.join',
+  TOURNAMENT_LEAVE: 'tournament.leave',
+  TOURNAMENT_UPDATE_CONFIG: 'tournament.update_config',
+  TOURNAMENT_READY: 'tournament.ready',
+  TOURNAMENT_KICK: 'tournament.kick',
+  TOURNAMENT_UNBAN: 'tournament.unban',
+  TOURNAMENT_START: 'tournament.start',
+  TOURNAMENT_PLAY_MATCH: 'tournament.play_match',
+  TOURNAMENT_CANCEL_PLAY_MATCH: 'tournament.cancel_play_match',
+  TOURNAMENT_CONVERT_ROOM: 'tournament.convert_room',
   GAME_REVEAL: 'game.reveal',
   GAME_FLAG: 'game.flag',
   GAME_CHORD: 'game.chord',
@@ -121,6 +145,9 @@ export const S2C_EVENTS = Object.freeze({
   ROOM_MEMBERSHIP: 'room.membership',
   ROOM_REPLACED: 'room.replaced',
   ROOM_CLOSED: 'room.closed',
+  TOURNAMENT_STATE: 'tournament.state',
+  TOURNAMENT_CLOSED: 'tournament.closed',
+  TOURNAMENT_MEMBERSHIP: 'tournament.membership',
   MATCH_FOUND: 'match.found',
   MATCH_COUNTDOWN: 'match.countdown',
   MATCH_STARTED: 'match.started',
@@ -243,6 +270,125 @@ export interface RoomSnapshot {
   readonly createdAtMs: number;
 }
 
+export interface TournamentMatchMeta {
+  readonly tournamentId: string;
+  readonly tournamentCode: string;
+  readonly tournamentName: string;
+  readonly roundNumber: number;
+  readonly roundLabel: string;
+  readonly matchSlotId: string;
+  readonly isPublic: boolean;
+}
+
+export interface TournamentConfig {
+  readonly name: string;
+  readonly mode: GameMode;
+  readonly boardConfig: BoardConfig;
+  readonly bestOf: SeriesLength;
+  readonly maxPlayers: TournamentSize;
+  readonly isPublic: boolean;
+}
+
+export interface TournamentParticipant {
+  readonly userId: string;
+  readonly username: string;
+  readonly isGuest: boolean;
+  readonly isHost: boolean;
+  readonly ready: boolean;
+  readonly connected: boolean;
+  readonly seed: number | null;
+  readonly joinedAtMs: number;
+}
+
+export interface TournamentMatchPlayer {
+  readonly userId: string;
+  readonly username: string;
+  readonly isGuest: boolean;
+  readonly seed: number;
+}
+
+export interface TournamentMatchSlot {
+  readonly slotId: string;
+  readonly roundNumber: number;
+  readonly roundLabel: string;
+  readonly matchIndex: number;
+  readonly playerA: TournamentMatchPlayer | null;
+  readonly playerB: TournamentMatchPlayer | null;
+  readonly status: TournamentMatchSlotStatus;
+  readonly readyUserIds: readonly string[];
+  readonly matchId: string | null;
+  readonly scores: Readonly<Record<string, number>>;
+  readonly winnerUserId: string | null;
+  readonly replayIds: readonly string[];
+  readonly nextSlotId: string | null;
+  readonly nextSlotSide: 'A' | 'B' | null;
+  readonly note?: string;
+}
+
+export interface TournamentStanding {
+  readonly placement: number;
+  readonly placementLabel: string;
+  readonly userId: string;
+  readonly username: string;
+  readonly isGuest: boolean;
+  readonly wins: number;
+  readonly losses: number;
+}
+
+export interface TournamentSnapshot {
+  readonly tournamentId: string;
+  readonly tournamentCode: string;
+  readonly sharePath: string;
+  readonly hostUserId: string;
+  readonly status: TournamentStatus;
+  readonly config: TournamentConfig;
+  readonly participants: readonly TournamentParticipant[];
+  readonly bannedUsers?: readonly RoomBannedUserInfo[];
+  readonly bracketSize: number;
+  readonly totalRounds: number;
+  readonly matches: readonly TournamentMatchSlot[];
+  readonly standings: readonly TournamentStanding[];
+  readonly winnerUserId: string | null;
+  readonly createdAtMs: number;
+  readonly startedAtMs: number | null;
+  readonly endedAtMs: number | null;
+}
+
+export interface TournamentSummary {
+  readonly tournamentId: string;
+  readonly tournamentCode: string;
+  readonly name: string;
+  readonly hostUsername: string;
+  readonly status: TournamentStatus;
+  readonly mode: GameMode;
+  readonly boardConfig: BoardConfig;
+  readonly bestOf: SeriesLength;
+  readonly participantCount: number;
+  readonly maxPlayers: TournamentSize;
+  readonly isPublic: boolean;
+  readonly createdAtMs: number;
+  readonly winnerUsername: string | null;
+}
+
+export interface ActiveTournamentSummary {
+  readonly tournamentId: string;
+  readonly tournamentCode: string;
+  readonly name: string;
+  readonly role: 'host' | 'player';
+  readonly status: TournamentStatus;
+  readonly participantCount: number;
+  readonly maxPlayers: TournamentSize;
+  readonly hasReadyMatch: boolean;
+}
+
+export interface TournamentsListResponse {
+  readonly tournaments: readonly TournamentSummary[];
+}
+
+export interface TournamentDetailResponse {
+  readonly tournament: TournamentSnapshot;
+}
+
 export interface SeriesScores {
   readonly [userId: string]: number;
 }
@@ -350,6 +496,7 @@ export interface StoredReplay {
   readonly initialRevealed?: readonly number[];
   readonly initialFlagged?: readonly number[];
   readonly focusRegion?: DailyPuzzleFocusRegion;
+  readonly tournament?: TournamentMatchMeta;
 }
 
 export interface MatchSummaryPlayer {
@@ -378,6 +525,7 @@ export interface MatchSummaryRecord {
   readonly replayIds: readonly string[];
   readonly createdAtMs: number;
   readonly endedAtMs: number;
+  readonly tournament?: TournamentMatchMeta;
 }
 
 // ============================================================================
@@ -439,6 +587,60 @@ export interface RoomStartPayload {}
 
 export interface RoomRematchPayload {}
 
+export interface TournamentCreatePayload {
+  readonly name?: string;
+  readonly mode?: GameMode;
+  readonly boardConfig?: BoardConfig;
+  readonly bestOf?: SeriesLength;
+  readonly maxPlayers?: TournamentSize;
+  readonly isPublic?: boolean;
+}
+
+export interface TournamentJoinPayload {
+  readonly tournamentCode: string;
+}
+
+export interface TournamentLeavePayload {
+  readonly tournamentCode?: string;
+}
+
+export interface TournamentUpdateConfigPayload {
+  readonly name?: string;
+  readonly mode?: GameMode;
+  readonly boardConfig?: BoardConfig;
+  readonly bestOf?: SeriesLength;
+  readonly maxPlayers?: TournamentSize;
+  readonly isPublic?: boolean;
+}
+
+export interface TournamentReadyPayload {
+  readonly ready: boolean;
+}
+
+export interface TournamentKickPayload {
+  readonly targetUserId: string;
+}
+
+export interface TournamentUnbanPayload {
+  readonly targetUserId: string;
+}
+
+export interface TournamentStartPayload {}
+
+export interface TournamentPlayMatchPayload {
+  readonly slotId: string;
+}
+
+export interface TournamentCancelPlayMatchPayload {
+  readonly slotId: string;
+}
+
+export interface TournamentConvertRoomPayload {
+  readonly name?: string;
+  readonly maxPlayers?: TournamentSize;
+  readonly isPublic?: boolean;
+}
+
 export interface GameRevealPayload {
   readonly matchId: string;
   readonly roundNumber: number;
@@ -488,6 +690,17 @@ export interface C2SPayloadMap {
   [C2S_EVENTS.ROOM_UNBAN]: RoomUnbanPayload;
   [C2S_EVENTS.ROOM_START]: RoomStartPayload;
   [C2S_EVENTS.ROOM_REMATCH]: RoomRematchPayload;
+  [C2S_EVENTS.TOURNAMENT_CREATE]: TournamentCreatePayload;
+  [C2S_EVENTS.TOURNAMENT_JOIN]: TournamentJoinPayload;
+  [C2S_EVENTS.TOURNAMENT_LEAVE]: TournamentLeavePayload;
+  [C2S_EVENTS.TOURNAMENT_UPDATE_CONFIG]: TournamentUpdateConfigPayload;
+  [C2S_EVENTS.TOURNAMENT_READY]: TournamentReadyPayload;
+  [C2S_EVENTS.TOURNAMENT_KICK]: TournamentKickPayload;
+  [C2S_EVENTS.TOURNAMENT_UNBAN]: TournamentUnbanPayload;
+  [C2S_EVENTS.TOURNAMENT_START]: TournamentStartPayload;
+  [C2S_EVENTS.TOURNAMENT_PLAY_MATCH]: TournamentPlayMatchPayload;
+  [C2S_EVENTS.TOURNAMENT_CANCEL_PLAY_MATCH]: TournamentCancelPlayMatchPayload;
+  [C2S_EVENTS.TOURNAMENT_CONVERT_ROOM]: TournamentConvertRoomPayload;
   [C2S_EVENTS.GAME_REVEAL]: GameRevealPayload;
   [C2S_EVENTS.GAME_FLAG]: GameFlagPayload;
   [C2S_EVENTS.GAME_CHORD]: GameChordPayload;
@@ -505,6 +718,8 @@ export interface AuthOkPayload {
   readonly serverNowMs: number;
   readonly activeRoomCode: string | null;
   readonly activeRoom?: ActiveRoomSummary | null;
+  readonly activeTournamentCode?: string | null;
+  readonly activeTournament?: ActiveTournamentSummary | null;
   readonly activeMatchId: string | null;
   readonly queueMode: GameMode | null;
   readonly queueRanked: boolean | null;
@@ -555,6 +770,19 @@ export interface RoomClosedPayload {
   readonly reason: string;
 }
 
+export interface TournamentStatePayload {
+  readonly tournament: TournamentSnapshot;
+}
+
+export interface TournamentClosedPayload {
+  readonly tournamentCode: string;
+  readonly reason: string;
+}
+
+export interface TournamentMembershipPayload {
+  readonly activeTournament: ActiveTournamentSummary | null;
+}
+
 export interface MatchFoundPayload {
   readonly matchId: string;
   readonly mode: GameMode;
@@ -563,6 +791,7 @@ export interface MatchFoundPayload {
   readonly bestOf: SeriesLength;
   readonly players: readonly MatchPlayerInfo[];
   readonly roomCode: string | null;
+  readonly tournament?: TournamentMatchMeta;
   readonly joinAtMs?: number;
   readonly serverNowMs?: number;
 }
@@ -657,6 +886,7 @@ export interface BoardSyncPayload {
   readonly mode: GameMode;
   readonly isRanked: boolean;
   readonly roomCode: string | null;
+  readonly tournament?: TournamentMatchMeta;
   readonly boardConfig: BoardConfig;
   readonly startCell: Point;
   readonly phase: MatchPhase;
@@ -712,6 +942,7 @@ export interface MatchEndedPayload {
   readonly eloChanges: readonly EloDelta[];
   readonly replayIds: readonly string[];
   readonly roomCode: string | null;
+  readonly tournament?: TournamentMatchMeta;
   readonly serverNowMs: number;
 }
 
@@ -725,6 +956,9 @@ export interface S2CPayloadMap {
   [S2C_EVENTS.ROOM_MEMBERSHIP]: RoomMembershipPayload;
   [S2C_EVENTS.ROOM_REPLACED]: RoomReplacedPayload;
   [S2C_EVENTS.ROOM_CLOSED]: RoomClosedPayload;
+  [S2C_EVENTS.TOURNAMENT_STATE]: TournamentStatePayload;
+  [S2C_EVENTS.TOURNAMENT_CLOSED]: TournamentClosedPayload;
+  [S2C_EVENTS.TOURNAMENT_MEMBERSHIP]: TournamentMembershipPayload;
   [S2C_EVENTS.MATCH_FOUND]: MatchFoundPayload;
   [S2C_EVENTS.MATCH_COUNTDOWN]: MatchCountdownPayload;
   [S2C_EVENTS.MATCH_STARTED]: MatchStartedPayload;
@@ -870,6 +1104,7 @@ export interface ProfileMatchHistoryItem {
   readonly replayId: string | null;
   readonly replayIds?: readonly string[];
   readonly endedAtMs: number;
+  readonly tournament?: TournamentMatchMeta;
 }
 
 export interface ProfileMatchesResponse {

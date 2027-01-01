@@ -12,6 +12,7 @@ import { FileStorage } from './storage/fileStorage';
 import type { StorageRepository } from './storage/repository';
 import { AnomalyLogger } from './telemetry/anomalyLogger';
 import { ActionRateLimiter } from './telemetry/rateLimiter';
+import { TournamentManager } from './tournaments/tournamentManager';
 import { WsHub } from './ws/wsServer';
 
 export interface CreateGameServerOptions extends Partial<ServerConfig> {
@@ -31,6 +32,7 @@ export interface GameServerInstance {
     readonly matchManager: MatchManager;
     readonly queueManager: QueueManager;
     readonly roomManager: RoomManager;
+    readonly tournamentManager: TournamentManager;
     readonly anomalyLogger: AnomalyLogger;
     readonly rateLimiter: ActionRateLimiter;
   };
@@ -49,12 +51,14 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
   let matchManager!: MatchManager;
   let queueManager!: QueueManager;
   let roomManager!: RoomManager;
+  let tournamentManager!: TournamentManager;
 
   const wss = new WebSocketServer({ noServer: true });
   const wsHub = new WsHub(wss, config, authService, rateLimiter, anomalyLogger, () => ({
     matchManager,
     queueManager,
     roomManager,
+    tournamentManager,
   }));
 
   matchManager = new MatchManager(config, storage, authService, anomalyLogger, wsHub.sendToMatchUser);
@@ -74,6 +78,13 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     (uid) => queueManager.getQueueState(uid) !== null,
     wsHub.broadcastRoomMembership,
   );
+  tournamentManager = new TournamentManager(config, authService, matchManager, {
+    onBroadcastTournament: wsHub.broadcastTournament,
+    onTournamentClosed: wsHub.broadcastTournamentClosed,
+    onTournamentMembership: wsHub.broadcastTournamentMembership,
+    isUserInQueue: (uid) => queueManager.getQueueState(uid) !== null,
+    isRoomCodeTaken: (code) => roomManager.getRoomSnapshot(code) !== null,
+  });
 
   matchManager.setOnBeforeMatchCreateHook((userIds, roomCode) => {
     wsHub.bindMatchSockets(userIds, roomCode);
@@ -81,9 +92,10 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
       void dailyService.recordLoginActivity(uid);
     }
   });
-  matchManager.setOnMatchEndedHook((session) => {
+  matchManager.setOnMatchEndedHook((session, winnerUserId) => {
     wsHub.clearMatchSockets(session.getParticipantIds());
     roomManager.onMatchEnded(session.roomCode);
+    tournamentManager.onMatchEnded(session, winnerUserId);
   });
 
   const apiHandler = createApiHandler({
@@ -93,6 +105,7 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     dailyService,
     matchManager,
     roomManager,
+    tournamentManager,
     isUserOnline: wsHub.isUserOnline,
     getOnlineCount: wsHub.getOnlineCount,
   });
@@ -143,7 +156,16 @@ export async function createGameServer(options: CreateGameServerOptions = {}): P
     wsUrl,
     port: addr.port,
     storage,
-    managers: { authService, dailyService, matchManager, queueManager, roomManager, anomalyLogger, rateLimiter },
+    managers: {
+      authService,
+      dailyService,
+      matchManager,
+      queueManager,
+      roomManager,
+      tournamentManager,
+      anomalyLogger,
+      rateLimiter,
+    },
     close,
   };
 }

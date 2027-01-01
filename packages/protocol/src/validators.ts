@@ -4,12 +4,14 @@ import {
   ERROR_CODES,
   GAME_MODES,
   SERIES_LENGTHS,
+  TOURNAMENT_SIZES,
   type BoardConfig,
   type C2SEventName,
   type C2SPayloadMap,
   type ErrorCode,
   type GameMode,
   type SeriesLength,
+  type TournamentSize,
 } from './contract';
 
 export type ValidationResult<T> =
@@ -44,6 +46,21 @@ export function isGameMode(v: unknown): v is GameMode {
 
 export function isSeriesLength(v: unknown): v is SeriesLength {
   return typeof v === 'number' && (SERIES_LENGTHS as readonly number[]).includes(v);
+}
+
+export function isTournamentSize(v: unknown): v is TournamentSize {
+  return typeof v === 'number' && (TOURNAMENT_SIZES as readonly number[]).includes(v);
+}
+
+export function validateTournamentName(input: unknown): ValidationResult<string> {
+  if (typeof input !== 'string') {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Tournament name must be a string' };
+  }
+  const trimmed = input.trim();
+  if (trimmed.length < 1 || trimmed.length > 48) {
+    return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: 'Tournament name must be 1-48 characters' };
+  }
+  return { ok: true, value: trimmed };
 }
 
 export function getMineCountBounds(
@@ -271,6 +288,116 @@ export function validateC2SPayload<E extends C2SEventName>(
         return fail('room.unban requires targetUserId');
       }
       return { ok: true, value: { targetUserId: payload.targetUserId } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.TOURNAMENT_START:
+      return { ok: true, value: {} as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.TOURNAMENT_CREATE:
+    case C2S_EVENTS.TOURNAMENT_UPDATE_CONFIG: {
+      const out: {
+        name?: string;
+        mode?: GameMode;
+        boardConfig?: BoardConfig;
+        bestOf?: SeriesLength;
+        maxPlayers?: TournamentSize;
+        isPublic?: boolean;
+      } = {};
+      if (payload.name !== undefined) {
+        const nameRes = validateTournamentName(payload.name);
+        if (!nameRes.ok) return nameRes;
+        out.name = nameRes.value;
+      }
+      if (payload.mode !== undefined) {
+        if (!isGameMode(payload.mode)) return fail('Invalid mode');
+        out.mode = payload.mode;
+      }
+      if (payload.boardConfig !== undefined) {
+        const boardRes = validateCustomBoardConfig(payload.boardConfig, out.mode ?? 'classic');
+        if (!boardRes.ok) return boardRes;
+        out.boardConfig = boardRes.value;
+      }
+      if (payload.bestOf !== undefined) {
+        if (!isSeriesLength(payload.bestOf)) return fail('bestOf must be 1, 3, or 5');
+        out.bestOf = payload.bestOf;
+      }
+      if (payload.maxPlayers !== undefined) {
+        if (!isTournamentSize(payload.maxPlayers)) return fail('maxPlayers must be 4, 8, or 16');
+        out.maxPlayers = payload.maxPlayers;
+      }
+      if (payload.isPublic !== undefined) {
+        if (typeof payload.isPublic !== 'boolean') return fail('isPublic must be a boolean');
+        out.isPublic = payload.isPublic;
+      }
+      return { ok: true, value: out as C2SPayloadMap[E] };
+    }
+
+    case C2S_EVENTS.TOURNAMENT_CONVERT_ROOM: {
+      const out: { name?: string; maxPlayers?: TournamentSize; isPublic?: boolean } = {};
+      if (payload.name !== undefined) {
+        const nameRes = validateTournamentName(payload.name);
+        if (!nameRes.ok) return nameRes;
+        out.name = nameRes.value;
+      }
+      if (payload.maxPlayers !== undefined) {
+        if (!isTournamentSize(payload.maxPlayers)) return fail('maxPlayers must be 4, 8, or 16');
+        out.maxPlayers = payload.maxPlayers;
+      }
+      if (payload.isPublic !== undefined) {
+        if (typeof payload.isPublic !== 'boolean') return fail('isPublic must be a boolean');
+        out.isPublic = payload.isPublic;
+      }
+      return { ok: true, value: out as C2SPayloadMap[E] };
+    }
+
+    case C2S_EVENTS.TOURNAMENT_JOIN: {
+      if (!isNonEmptyString(payload.tournamentCode, 16)) {
+        return fail('tournament.join requires tournamentCode');
+      }
+      const code = payload.tournamentCode.trim().toUpperCase();
+      if (!/^[A-Z0-9]{4,12}$/.test(code)) {
+        return fail('Invalid tournament code format');
+      }
+      return { ok: true, value: { tournamentCode: code } as C2SPayloadMap[E] };
+    }
+
+    case C2S_EVENTS.TOURNAMENT_LEAVE: {
+      if (payload.tournamentCode === undefined) {
+        return { ok: true, value: {} as C2SPayloadMap[E] };
+      }
+      if (!isNonEmptyString(payload.tournamentCode, 16)) {
+        return fail('tournament.leave tournamentCode must be a string');
+      }
+      const code = payload.tournamentCode.trim().toUpperCase();
+      if (!/^[A-Z0-9]{4,12}$/.test(code)) {
+        return fail('Invalid tournament code format');
+      }
+      return { ok: true, value: { tournamentCode: code } as C2SPayloadMap[E] };
+    }
+
+    case C2S_EVENTS.TOURNAMENT_READY:
+      if (typeof payload.ready !== 'boolean') {
+        return fail('tournament.ready requires boolean ready');
+      }
+      return { ok: true, value: { ready: payload.ready } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.TOURNAMENT_KICK:
+      if (!isNonEmptyString(payload.targetUserId, 128)) {
+        return fail('tournament.kick requires targetUserId');
+      }
+      return { ok: true, value: { targetUserId: payload.targetUserId } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.TOURNAMENT_UNBAN:
+      if (!isNonEmptyString(payload.targetUserId, 128)) {
+        return fail('tournament.unban requires targetUserId');
+      }
+      return { ok: true, value: { targetUserId: payload.targetUserId } as C2SPayloadMap[E] };
+
+    case C2S_EVENTS.TOURNAMENT_PLAY_MATCH:
+    case C2S_EVENTS.TOURNAMENT_CANCEL_PLAY_MATCH:
+      if (!isNonEmptyString(payload.slotId, 32)) {
+        return fail(`${event} requires slotId`);
+      }
+      return { ok: true, value: { slotId: payload.slotId.trim() } as C2SPayloadMap[E] };
 
     case C2S_EVENTS.GAME_REVEAL:
     case C2S_EVENTS.GAME_CHORD:

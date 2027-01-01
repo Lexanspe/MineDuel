@@ -28,6 +28,7 @@ import {
   ProfileService,
 } from '../profile/profileService';
 import type { RoomManager } from '../rooms/roomManager';
+import type { TournamentManager } from '../tournaments/tournamentManager';
 import {
   resolveUserSettings,
   toPublicUser,
@@ -297,6 +298,7 @@ export interface ApiDeps {
   readonly dailyService?: DailyService;
   readonly matchManager: MatchManager;
   readonly roomManager: RoomManager;
+  readonly tournamentManager?: TournamentManager;
   readonly isUserOnline?: (userId: string) => boolean;
   readonly getOnlineCount?: () => number;
 }
@@ -1197,8 +1199,53 @@ export function createApiHandler(deps: ApiDeps): ApiHandler {
             });
             return;
           }
+        } else if (replay.tournament && replay.isPublic === false) {
+          const { user } = await resolveBearerUser(req);
+          const viewerId = user?.userId ?? null;
+          const isPlayer = Boolean(viewerId && replay.players.some((p) => p.userId === viewerId));
+          const allowedInTournament = Boolean(
+            deps.tournamentManager?.canUserViewPrivateReplay(replay.tournament.tournamentId, viewerId),
+          );
+          if (!isPlayer && !allowedInTournament) {
+            sendJson(res, 403, {
+              code: 'REPLAY_PRIVATE',
+              message: 'This tournament replay is private.',
+            });
+            return;
+          }
         }
         sendJson(res, 200, replay);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/tournaments') {
+        const { user } = await resolveBearerUser(req);
+        const tournaments = deps.tournamentManager?.listVisibleTournaments(user?.userId ?? null) ?? [];
+        sendJson(res, 200, { tournaments });
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/tournaments/')) {
+        const codeOrId = decodeURIComponent(pathname.slice('/api/tournaments/'.length));
+        const { user } = await resolveBearerUser(req);
+        const tournament = deps.tournamentManager?.getSnapshot(codeOrId, user?.userId ?? null) ?? null;
+        if (!tournament) {
+          sendJson(res, 404, { code: 'TOURNAMENT_NOT_FOUND', message: 'Tournament not found' });
+          return;
+        }
+        if (!tournament.config.isPublic) {
+          const viewerId = user?.userId ?? null;
+          const isMember = Boolean(
+            viewerId &&
+              (tournament.hostUserId === viewerId ||
+                tournament.participants.some((p) => p.userId === viewerId)),
+          );
+          if (!isMember) {
+            sendJson(res, 403, { code: 'UNAUTHORIZED', message: 'This tournament is private.' });
+            return;
+          }
+        }
+        sendJson(res, 200, { tournament });
         return;
       }
 

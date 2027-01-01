@@ -1,4 +1,4 @@
-import type { BoardConfig, GameMode } from '@minesweeper/protocol';
+import type { BoardConfig, GameMode, TournamentMatchMeta } from '@minesweeper/protocol';
 import { escapeHtml, formatTimeMs } from './format';
 
 export interface UnifiedMatchRow {
@@ -14,6 +14,7 @@ export interface UnifiedMatchRow {
   readonly clearTimeMs: number | null;
   readonly eloDelta: number | null;
   readonly replayIds: readonly string[];
+  readonly tournament?: TournamentMatchMeta;
 }
 
 function outcomeLabel(outcome: UnifiedMatchRow['outcome']): string {
@@ -39,6 +40,11 @@ function renderOpponentHtml(row: UnifiedMatchRow): string {
   return `<button type="button" class="player-link mh-opponent-name" data-profile-username="${escapeHtml(row.opponentUsername)}">${escapeHtml(row.opponentUsername)}</button>`;
 }
 
+function renderTournamentTag(row: UnifiedMatchRow): string {
+  if (!row.tournament) return '';
+  return `<span class="mh-tournament-tag">${escapeHtml(row.tournament.tournamentName)} · ${escapeHtml(row.tournament.roundLabel)}</span>`;
+}
+
 function renderEloDelta(row: UnifiedMatchRow): string {
   if (!row.isRanked || row.eloDelta === null) {
     return `<span class="mono muted">—</span>`;
@@ -60,7 +66,7 @@ function renderReplayAction(row: UnifiedMatchRow): string {
 function formatMetaLabel(row: UnifiedMatchRow): string {
   const parts = [
     row.mode === 'no_guess' ? 'No-Guess' : 'Classic',
-    row.isRanked ? 'Ranked' : 'Unranked',
+    row.tournament ? 'Tournament' : row.isRanked ? 'Ranked' : 'Unranked',
   ];
   const series = formatSeriesTag(row.bestOf);
   if (series) parts.push(series);
@@ -86,13 +92,14 @@ export function renderMatchHistoryList(
       const cls = outcomeClass(row.outcome);
       const label = outcomeLabel(row.outcome);
       const boardTime = `${row.boardConfig.width}×${row.boardConfig.height} · ${formatClearTime(row.clearTimeMs)}`;
+      const tournamentTag = renderTournamentTag(row);
       return `
         <tr>
           <td>
             <span class="history-outcome ${cls}">${label}</span>
             <span class="history-score mono muted">${row.selfScore}:${row.opponentScore}</span>
           </td>
-          <td>${renderOpponentHtml(row)}</td>
+          <td><div class="mh-opponent-cell">${renderOpponentHtml(row)}${tournamentTag}</div></td>
           <td class="muted mh-cell-meta">${escapeHtml(formatMetaLabel(row))}</td>
           <td class="mono muted mh-cell-board">${escapeHtml(boardTime)}</td>
           ${showElo ? `<td style="text-align:right">${renderEloDelta(row)}</td>` : ''}
@@ -110,6 +117,7 @@ export function renderMatchHistoryList(
         row.isRanked && row.eloDelta !== null ? renderEloDelta(row) : '';
       const timePart = row.clearTimeMs !== null ? ` · ${formatClearTime(row.clearTimeMs)}` : ' · —';
       const metaLine = `${formatMetaLabel(row)} · ${row.boardConfig.width}×${row.boardConfig.height}${timePart}`;
+      const tournamentTag = renderTournamentTag(row);
       return `
         <div class="match-history-item">
           <div class="mh-row-top">
@@ -121,6 +129,7 @@ export function renderMatchHistoryList(
             </div>
             ${eloBadge ? `<div class="mh-row-elo">${eloBadge}</div>` : ''}
           </div>
+          ${tournamentTag ? `<div class="mh-row-tournament">${tournamentTag}</div>` : ''}
           <div class="mh-row-bottom">
             <span class="mh-row-meta muted">${escapeHtml(metaLine)}</span>
             <div class="mh-row-action">${renderReplayAction(row)}</div>

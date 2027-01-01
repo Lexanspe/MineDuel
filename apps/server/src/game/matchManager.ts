@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { BoardConfig, GameMode, SeriesLength, UserProfile } from '@minesweeper/protocol';
+import type {
+  BoardConfig,
+  GameMode,
+  SeriesLength,
+  TournamentMatchMeta,
+  UserProfile,
+} from '@minesweeper/protocol';
 import type { AuthService } from '../auth/authService';
 import type { ServerConfig } from '../config';
 import type { StorageRepository } from '../storage/repository';
@@ -13,6 +19,7 @@ export interface CreateMatchInput {
   readonly bestOf: SeriesLength;
   readonly players: readonly [UserProfile, UserProfile];
   readonly roomCode: string | null;
+  readonly tournament?: TournamentMatchMeta;
 }
 
 const ENDED_MATCH_GRACE_MS = 60_000;
@@ -104,6 +111,7 @@ export class MatchManager {
       bestOf: input.bestOf,
       players: input.players,
       roomCode: input.roomCode,
+      ...(input.tournament ? { tournament: input.tournament } : {}),
       config: this.config,
       storage: this.storage,
       authService: this.authService,

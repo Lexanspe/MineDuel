@@ -3,6 +3,7 @@ import {
   PROTOCOL_VERSION,
   S2C_EVENTS,
   type ActiveRoomSummary,
+  type ActiveTournamentSummary,
   type AuthResponse,
   type BoardConfig,
   type C2SEventName,
@@ -43,6 +44,12 @@ import {
   type SoloRunRecord,
   type SoloRunsResponse,
   type StoredReplay,
+  type TournamentConfig,
+  type TournamentDetailResponse,
+  type TournamentMatchMeta,
+  type TournamentSize,
+  type TournamentSnapshot,
+  type TournamentsListResponse,
   type UserProfile,
   type UserSettings,
   type UserSettingsResponse,
@@ -56,6 +63,7 @@ export interface ActiveMatchView {
   mode: GameMode;
   isRanked: boolean;
   roomCode: string | null;
+  tournament?: TournamentMatchMeta;
   boardConfig: BoardConfig;
   startCell: Point;
   phase: MatchPhase;
@@ -108,6 +116,9 @@ export interface ClientSnapshot {
   room: RoomSnapshot | null;
   activeRoom?: ActiveRoomSummary | null;
   roomNotice?: { message: string; atMs: number } | null;
+  tournament?: TournamentSnapshot | null;
+  activeTournament?: ActiveTournamentSummary | null;
+  tournamentNotice?: { message: string; atMs: number } | null;
   match: ActiveMatchView | null;
   pendingMatchFound?: PendingMatchFoundView | null;
   lastError: { code: string; message: string; atMs: number } | null;
@@ -162,6 +173,7 @@ export class GameClient {
   private nextSeq = 1;
   private pendingFlags = new Map<number, PendingOptimisticFlag>();
   private readonly recentlyEndedMatchIds = new Set<string>();
+  private pendingMatchTournament: TournamentMatchMeta | null = null;
   private lastWsCloseInfo: { code: number; reason: string; wasClean: boolean } | null = null;
 
   private state: ClientSnapshot = {
@@ -176,6 +188,9 @@ export class GameClient {
     room: null,
     activeRoom: null,
     roomNotice: null,
+    tournament: null,
+    activeTournament: null,
+    tournamentNotice: null,
     match: null,
     pendingMatchFound: null,
     lastError: null,
@@ -418,6 +433,7 @@ export class GameClient {
     this.pendingFlags.clear();
     this.recentlyEndedMatchIds.clear();
     this.lastWsCloseInfo = null;
+    this.pendingMatchTournament = null;
     this.state = {
       ...this.state,
       token: null,
@@ -430,6 +446,9 @@ export class GameClient {
       room: null,
       activeRoom: null,
       roomNotice: null,
+      tournament: null,
+      activeTournament: null,
+      tournamentNotice: null,
       match: null,
       connectionStatus: 'DISCONNECTED',
       onlineCount: null,
@@ -462,6 +481,35 @@ export class GameClient {
     });
     if (!res.ok) throw new Error('Failed to load recent matches');
     return (await res.json()) as RecentMatchesResponse;
+  }
+
+  async fetchTournaments(): Promise<TournamentsListResponse> {
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/api/tournaments`, { headers });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Failed to load tournaments');
+    }
+    return (await res.json()) as TournamentsListResponse;
+  }
+
+  async fetchTournament(codeOrId: string): Promise<TournamentDetailResponse> {
+    const headers: Record<string, string> = {};
+    if (this.state.token) {
+      headers.Authorization = `Bearer ${this.state.token}`;
+    }
+    const res = await this.fetchImpl(
+      `${this.apiBaseUrl}/api/tournaments/${encodeURIComponent(codeOrId.trim())}`,
+      { headers },
+    );
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errData.message ?? 'Tournament not found');
+    }
+    return (await res.json()) as TournamentDetailResponse;
   }
 
   async fetchReplay(replayId: string): Promise<StoredReplay> {
@@ -1046,8 +1094,77 @@ export class GameClient {
     this.send(C2S_EVENTS.ROOM_REMATCH, {});
   }
 
+  createTournament(config?: Partial<TournamentConfig>): void {
+    this.send(C2S_EVENTS.TOURNAMENT_CREATE, config ?? {});
+  }
+
+  convertRoomToTournament(options?: {
+    name?: string;
+    maxPlayers?: TournamentSize;
+    isPublic?: boolean;
+  }): void {
+    this.send(C2S_EVENTS.TOURNAMENT_CONVERT_ROOM, options ?? {});
+  }
+
+  joinTournament(tournamentCode: string): void {
+    this.send(C2S_EVENTS.TOURNAMENT_JOIN, { tournamentCode: tournamentCode.trim().toUpperCase() });
+  }
+
+  leaveTournament(tournamentCode?: string): void {
+    const trimmed = tournamentCode?.trim().toUpperCase();
+    this.send(C2S_EVENTS.TOURNAMENT_LEAVE, trimmed ? { tournamentCode: trimmed } : {});
+    this.state = {
+      ...this.state,
+      tournament: null,
+      activeTournament: null,
+      tournamentNotice: null,
+    };
+    this.emit();
+  }
+
+  updateTournamentConfig(patch: Partial<TournamentConfig>): void {
+    this.send(C2S_EVENTS.TOURNAMENT_UPDATE_CONFIG, patch);
+  }
+
+  setTournamentReady(ready: boolean): void {
+    this.send(C2S_EVENTS.TOURNAMENT_READY, { ready });
+  }
+
+  kickTournamentPlayer(targetUserId: string): void {
+    this.send(C2S_EVENTS.TOURNAMENT_KICK, { targetUserId });
+  }
+
+  unbanTournamentPlayer(targetUserId: string): void {
+    this.send(C2S_EVENTS.TOURNAMENT_UNBAN, { targetUserId });
+  }
+
+  startTournament(): void {
+    this.send(C2S_EVENTS.TOURNAMENT_START, {});
+  }
+
+  playTournamentMatch(slotId: string): void {
+    this.send(C2S_EVENTS.TOURNAMENT_PLAY_MATCH, { slotId });
+  }
+
+  cancelTournamentPlayMatch(slotId: string): void {
+    this.send(C2S_EVENTS.TOURNAMENT_CANCEL_PLAY_MATCH, { slotId });
+  }
+
+  clearTournamentView(): void {
+    if (!this.state.tournament && !this.state.tournamentNotice) return;
+    this.state = { ...this.state, tournament: null, tournamentNotice: null };
+    this.emit();
+  }
+
+  clearTournamentNotice(): void {
+    if (!this.state.tournamentNotice) return;
+    this.state = { ...this.state, tournamentNotice: null };
+    this.emit();
+  }
+
   clearMatchView(): void {
     this.pendingFlags.clear();
+    this.pendingMatchTournament = null;
     this.state = { ...this.state, match: null, pendingMatchFound: null };
     this.emit();
   }
@@ -1162,6 +1279,7 @@ export class GameClient {
           queueMode: p.queueMode,
           queueRanked: p.queueRanked ?? null,
           activeRoom: p.activeRoom ?? null,
+          activeTournament: p.activeTournament ?? null,
           serverClockOffsetMs: p.serverNowMs - Date.now(),
           onlineCount: nextOnlineCount,
         };
@@ -1271,11 +1389,12 @@ export class GameClient {
       case S2C_EVENTS.ROOM_CLOSED: {
         const p = msg.payload as S2CMessage<typeof S2C_EVENTS.ROOM_CLOSED>['payload'];
         const reason = typeof p?.reason === 'string' ? p.reason.trim() : '';
+        const silentConversion = reason === 'CONVERTED_TO_TOURNAMENT';
         this.state = {
           ...this.state,
           room: null,
           activeRoom: null,
-          ...(reason
+          ...(reason && !silentConversion
             ? {
                 lastError: {
                   code: 'ROOM_KICKED',
@@ -1289,10 +1408,78 @@ export class GameClient {
         return;
       }
 
+      case S2C_EVENTS.TOURNAMENT_STATE: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.TOURNAMENT_STATE>['payload'];
+        const myId = this.state.user?.userId;
+        const me = myId ? p.tournament.participants.find((pl) => pl.userId === myId) : undefined;
+        let nextActive = this.state.activeTournament ?? null;
+        if (me) {
+          if (p.tournament.status === 'COMPLETED' || p.tournament.status === 'CANCELLED') {
+            nextActive = null;
+          } else {
+            const hasReadyMatch = p.tournament.matches.some(
+              (m) =>
+                m.status === 'READY' &&
+                (m.playerA?.userId === myId || m.playerB?.userId === myId),
+            );
+            nextActive = {
+              tournamentId: p.tournament.tournamentId,
+              tournamentCode: p.tournament.tournamentCode,
+              name: p.tournament.config.name,
+              role: me.isHost ? 'host' : 'player',
+              status: p.tournament.status,
+              participantCount: p.tournament.participants.length,
+              maxPlayers: p.tournament.config.maxPlayers,
+              hasReadyMatch,
+            };
+          }
+        }
+        this.state = {
+          ...this.state,
+          tournament: p.tournament,
+          activeTournament: nextActive,
+          tournamentNotice: null,
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.TOURNAMENT_MEMBERSHIP: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.TOURNAMENT_MEMBERSHIP>['payload'];
+        this.state = {
+          ...this.state,
+          activeTournament: p.activeTournament,
+        };
+        this.emit();
+        return;
+      }
+
+      case S2C_EVENTS.TOURNAMENT_CLOSED: {
+        const p = msg.payload as S2CMessage<typeof S2C_EVENTS.TOURNAMENT_CLOSED>['payload'];
+        const reason = typeof p?.reason === 'string' ? p.reason.trim() : '';
+        const matchesCurrent =
+          this.state.tournament?.tournamentCode === p.tournamentCode ||
+          this.state.activeTournament?.tournamentCode === p.tournamentCode;
+        this.state = {
+          ...this.state,
+          ...(this.state.tournament?.tournamentCode === p.tournamentCode ? { tournament: null } : {}),
+          ...(this.state.activeTournament?.tournamentCode === p.tournamentCode
+            ? { activeTournament: null }
+            : {}),
+          ...(matchesCurrent && reason
+            ? { tournamentNotice: { message: reason, atMs: Date.now() } }
+            : {}),
+        };
+        this.emit();
+        return;
+      }
+
       case S2C_EVENTS.MATCH_FOUND: {
         const p = msg.payload as S2CMessage<typeof S2C_EVENTS.MATCH_FOUND>['payload'];
+        this.pendingMatchTournament = p.tournament ?? null;
         const hasDelay =
           p.roomCode === null &&
+          !p.tournament &&
           typeof p.joinAtMs === 'number' &&
           typeof p.serverNowMs === 'number' &&
           p.joinAtMs > p.serverNowMs;
@@ -1326,6 +1513,7 @@ export class GameClient {
         const total = p.boardConfig.width * p.boardConfig.height;
         const myId = this.state.user?.userId;
         const oppInfo = p.players.find((pl) => pl.userId !== myId) ?? null;
+        const tournamentMeta = this.pendingMatchTournament ?? this.state.match?.tournament;
         this.state = {
           ...this.state,
           lastError: null,
@@ -1338,6 +1526,7 @@ export class GameClient {
             mode: p.mode,
             isRanked: p.isRanked,
             roomCode: this.state.room?.roomCode ?? null,
+            ...(tournamentMeta ? { tournament: tournamentMeta } : {}),
             boardConfig: p.boardConfig,
             startCell: p.startCell,
             phase: 'COUNTDOWN',
@@ -1628,6 +1817,7 @@ export class GameClient {
             mode: p.mode,
             isRanked: p.isRanked,
             roomCode: p.roomCode,
+            ...(p.tournament ? { tournament: p.tournament } : {}),
             boardConfig: p.boardConfig,
             startCell: p.startCell,
             phase: p.phase,
@@ -1795,6 +1985,8 @@ export class GameClient {
         if (nextUser) {
           this.saveCachedUser(nextUser);
         }
+        const endedTournament = p.tournament ?? m.tournament;
+        this.pendingMatchTournament = null;
         this.state = {
           ...this.state,
           user: nextUser,
@@ -1805,6 +1997,7 @@ export class GameClient {
             players: nextPlayers,
             scores: p.finalScores,
             matchEnded: p,
+            ...(endedTournament ? { tournament: endedTournament } : {}),
           },
         };
         this.emit();

@@ -834,6 +834,7 @@ export class MatchViewController {
     private readonly isDangerAlertEnabled?: () => boolean,
     private readonly wipeTransition?: MatchWipeTransitionController,
     private readonly onReturnToRoom?: () => void,
+    private readonly onReturnToTournament?: (tournamentCode: string) => void,
   ) {}
 
   private syncThemeToggleButton(root: HTMLElement, theme: UiTheme): void {
@@ -1478,18 +1479,25 @@ export class MatchViewController {
         </div>
       `;
 
+    const tournamentMeta = m.tournament ?? m.matchEnded?.tournament;
     const actionsHtml = isMatchComplete
-      ? snap.room
+      ? tournamentMeta
         ? `
-          <button type="button" class="btn btn-success btn-sm result-primary-btn" id="btn-rematch">Return to Room</button>
+          <button type="button" class="btn btn-success btn-sm result-primary-btn" id="btn-return-tournament">Return to Bracket</button>
           <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
           <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
         `
-        : `
-          <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-new-game">New Game</button>
-          <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
-          <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
-        `
+        : snap.room
+          ? `
+            <button type="button" class="btn btn-success btn-sm result-primary-btn" id="btn-rematch">Return to Room</button>
+            <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
+            <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
+          `
+          : `
+            <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-new-game">New Game</button>
+            <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
+            <button type="button" class="btn btn-sm result-primary-btn" id="btn-back-lobby">Lobby</button>
+          `
       : `
         <button type="button" class="btn btn-primary btn-sm result-primary-btn" id="btn-next-round"${intermissionReadyState.buttonDisabled ? ' disabled' : ''}>${escapeHtml(intermissionReadyState.buttonLabel)}</button>
         <button type="button" class="btn btn-sm result-primary-btn" id="btn-watch-replay">Replay</button>
@@ -1499,6 +1507,7 @@ export class MatchViewController {
     slot.innerHTML = `
       <div class="card result-card tone-${outcomeTone}${animatePanel ? ' result-animate' : ''}">
         <div class="result-card-head">
+          ${tournamentMeta ? `<div class="result-tournament-tag mono">${escapeHtml(tournamentMeta.tournamentName)} · ${escapeHtml(tournamentMeta.roundLabel)}</div>` : ''}
           <div class="result-outcome-title">${outcomeTitle}</div>
           <div class="result-outcome-reason">${escapeHtml(outcomeReason)}</div>
         </div>
@@ -1597,6 +1606,13 @@ export class MatchViewController {
         this.onReturnToRoom();
       } else {
         this.client.clearMatchView();
+      }
+    });
+    slot.querySelector('#btn-return-tournament')?.addEventListener('click', () => {
+      if (tournamentMeta && this.onReturnToTournament) {
+        this.onReturnToTournament(tournamentMeta.tournamentCode);
+      } else {
+        this.onBackToLobby();
       }
     });
     slot.querySelector('#btn-back-lobby')?.addEventListener('click', () => {

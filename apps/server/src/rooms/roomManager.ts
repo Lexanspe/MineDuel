@@ -495,6 +495,58 @@ export class RoomManager {
     this.broadcastRoom(room);
   }
 
+  takeRoomForTournament(
+    hostUserId: string,
+  ):
+    | {
+        ok: true;
+        roomCode: string;
+        config: RoomConfig;
+        members: readonly { userId: string; username: string; isGuest: boolean; isHost: boolean; connected: boolean }[];
+      }
+    | { ok: false; code: string; message: string } {
+    const roomCode = this.userToRoom.get(hostUserId);
+    if (!roomCode) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Not in a room' };
+    }
+    const room = this.rooms.get(roomCode);
+    if (!room) {
+      return { ok: false, code: ERROR_CODES.ROOM_NOT_FOUND, message: 'Room not found' };
+    }
+    const host = room.members.find((m) => m.userId === hostUserId);
+    if (!host?.isHost) {
+      return { ok: false, code: ERROR_CODES.NOT_ROOM_HOST, message: 'Only the host can switch to Tournament mode' };
+    }
+    if (room.status !== 'LOBBY') {
+      return { ok: false, code: ERROR_CODES.INVALID_ACTION, message: 'Cannot convert room during a match' };
+    }
+
+    const members = room.members.map((m) => ({
+      userId: m.userId,
+      username: m.username,
+      isGuest: m.isGuest,
+      isHost: m.isHost,
+      connected: m.connected,
+    }));
+    const config: RoomConfig = {
+      mode: room.config.mode,
+      boardConfig: { ...room.config.boardConfig },
+      bestOf: room.config.bestOf,
+    };
+
+    this.rooms.delete(roomCode);
+    for (const m of members) {
+      this.userToRoom.delete(m.userId);
+      this.sendToUser(m.userId, S2C_EVENTS.ROOM_CLOSED, {
+        roomCode,
+        reason: 'CONVERTED_TO_TOURNAMENT',
+      });
+      this.onMembershipChanged?.(m.userId, null);
+    }
+
+    return { ok: true, roomCode, config, members };
+  }
+
   sendRoomSync(userId: string): void {
     const roomCode = this.userToRoom.get(userId);
     if (!roomCode) return;

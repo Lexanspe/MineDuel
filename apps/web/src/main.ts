@@ -103,6 +103,7 @@ import {
 import { ProfileViewController } from './views/profileView';
 import { ReplayViewController } from './views/replayView';
 import { RoomViewController } from './views/roomView';
+import { TournamentViewController } from './views/tournamentView';
 import { getSettingsBackLabel, SettingsViewController } from './views/settingsView';
 import { filterPersonalLeaderboard, SoloRunStore } from './solo/soloStorage';
 import {
@@ -210,7 +211,15 @@ client.hydrateCachedSession();
 const router = new HistoryRouter();
 const initialRoute = parseUrlToRoute(window.location.pathname, window.location.search);
 let pendingRoomCode = initialRoute.view === 'room' ? initialRoute.roomCode : null;
+let pendingTournamentCode =
+  initialRoute.view === 'tournament' &&
+  new URLSearchParams(window.location.search).has('tournament')
+    ? initialRoute.code
+    : null;
 let viewingRoom = initialRoute.view === 'room';
+let viewingTournament = initialRoute.view === 'tournament';
+let viewingTournamentCode: string | null =
+  initialRoute.view === 'tournament' ? initialRoute.code : null;
 let viewingReplay = initialRoute.view === 'replay';
 let viewingProfile = initialRoute.view === 'profile';
 let viewingSolo = initialRoute.view === 'solo';
@@ -221,7 +230,7 @@ let initialProfileUsername: string | null =
   initialRoute.view === 'profile' ? initialRoute.username : null;
 let initialReplayId: string | null =
   initialRoute.view === 'replay' ? initialRoute.replayId : null;
-let lastRenderedView: 'lobby' | 'room' | 'match' | 'replay' | 'profile' | 'solo' | 'daily' | 'settings' | 'debug_lab' | null = null;
+let lastRenderedView: ActiveViewKind | null = null;
 let lastMatchId: string | null = null;
 let activePreMatchId: string | null = null;
 let preMatchWipeStarted = false;
@@ -230,6 +239,7 @@ let preMatchBannerTimer: ReturnType<typeof setInterval> | null = null;
 let lastMatchBannerSeconds: number | null = null;
 let lastSoloMountKey = '';
 let lastDailyMountKey = '';
+let lastTournamentRenderKey = '';
 
 const clearPreMatchBanner = (): void => {
   if (preMatchBannerTimer !== null) {
@@ -932,13 +942,15 @@ const resolveActiveView = (snap: ClientSnapshot): ActiveViewKind =>
           ? 'match'
           : viewingRoom && snap.room
             ? 'room'
-            : viewingDaily
-              ? 'daily'
-              : viewingSolo
-                ? 'solo'
-                : viewingProfile
-                  ? 'profile'
-                  : 'lobby';
+            : viewingTournament
+              ? 'tournament'
+              : viewingDaily
+                ? 'daily'
+                : viewingSolo
+                  ? 'solo'
+                  : viewingProfile
+                    ? 'profile'
+                    : 'lobby';
 
 const render = (): void => {
   const snap = client.getSnapshot();
@@ -1053,6 +1065,7 @@ const render = (): void => {
   const hideBottomNav = inGameplay || activeView === 'replay' || activeView === 'debug_lab';
   const showMobilePlayCta =
     !hideBottomNav &&
+    !authBar.isMoreMenuOpen() &&
     shouldShowMobilePlayCta({
       activeView,
       activeTab,
@@ -1155,6 +1168,7 @@ const render = (): void => {
     if (lastRenderedView === 'replay') replayView.destroy();
     if (lastRenderedView === 'lobby') lobbyView.destroy();
     if (lastRenderedView === 'room') roomView.destroy();
+    if (lastRenderedView === 'tournament') tournamentView.destroy();
     if (lastRenderedView === 'profile') profileView.destroy();
     if (lastRenderedView === 'solo') soloView.destroy();
     if (lastRenderedView === 'daily') dailyView.destroy();
@@ -1168,6 +1182,7 @@ const render = (): void => {
     if (activeView !== 'match') lastMatchId = null;
     if (activeView !== 'solo') lastSoloMountKey = '';
     if (activeView !== 'daily') lastDailyMountKey = '';
+    if (activeView !== 'tournament') lastTournamentRenderKey = '';
   }
   const viewBreadcrumb =
     activeView === 'lobby'
@@ -1298,6 +1313,22 @@ const render = (): void => {
     lastDailyMountKey = dailyMountKey;
     mainSlot.innerHTML = dailyView.render(snap);
     dailyView.bind(mainSlot);
+    if (viewChanged && !matchWipe.isActive()) triggerMainEnter();
+    return;
+  }
+
+  if (activeView === 'tournament') {
+    const tKey = tournamentView.getRenderKey(snap);
+    if (
+      !viewChanged &&
+      tKey === lastTournamentRenderKey &&
+      mainSlot.querySelector('.tournament-page')
+    ) {
+      return;
+    }
+    lastTournamentRenderKey = tKey;
+    mainSlot.innerHTML = tournamentView.render(snap);
+    tournamentView.bind(mainSlot);
     if (viewChanged && !matchWipe.isActive()) triggerMainEnter();
     return;
   }
@@ -1462,6 +1493,7 @@ const renderConfirmModal = (snap: ClientSnapshot): void => {
           if (cur.room) client.leaveRoom();
           client.clearMatchView();
           viewingRoom = false;
+          viewingTournament = false;
           viewingReplay = false;
           viewingProfile = false;
           viewingSolo = false;
@@ -1526,6 +1558,7 @@ const applyRoute = (route: AppRoute): void => {
   switch (route.view) {
     case 'lobby':
       viewingRoom = false;
+      viewingTournament = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1549,6 +1582,7 @@ const applyRoute = (route: AppRoute): void => {
       return;
     case 'profile':
       viewingRoom = false;
+      viewingTournament = false;
       viewingReplay = false;
       viewingSolo = false;
       viewingSettings = false;
@@ -1564,6 +1598,7 @@ const applyRoute = (route: AppRoute): void => {
       return;
     case 'solo':
       viewingRoom = false;
+      viewingTournament = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingDaily = false;
@@ -1583,6 +1618,7 @@ const applyRoute = (route: AppRoute): void => {
       return;
     case 'daily':
       viewingRoom = false;
+      viewingTournament = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1596,6 +1632,22 @@ const applyRoute = (route: AppRoute): void => {
           router.replace({ view: 'daily', subView: 'overview' });
         }
         dailyView.openOverview(false);
+      }
+      return;
+    case 'tournament':
+      viewingRoom = false;
+      viewingReplay = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingDaily = false;
+      viewingSettings = false;
+      viewingDebugLab = false;
+      viewingTournament = true;
+      viewingTournamentCode = route.code;
+      if (route.code) {
+        tournamentView.openCode(route.code, true);
+      } else {
+        tournamentView.openHub(true);
       }
       return;
     case 'replay':
@@ -1620,6 +1672,7 @@ const applyRoute = (route: AppRoute): void => {
       return;
     case 'room':
       viewingRoom = true;
+      viewingTournament = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1638,6 +1691,7 @@ const applyRoute = (route: AppRoute): void => {
       return;
     case 'match':
       viewingRoom = false;
+      viewingTournament = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1653,6 +1707,7 @@ const applyRoute = (route: AppRoute): void => {
       return;
     case 'debug_lab':
       viewingRoom = false;
+      viewingTournament = false;
       viewingReplay = false;
       viewingProfile = false;
       viewingSolo = false;
@@ -1710,14 +1765,16 @@ const recordSoloActivity = (): void => {
   }
 };
 
-const openDaily = (pushUrl = true): void => {
+const openTournament = (code?: string | null, pushUrl = true): void => {
+  const normalizedCode = code?.trim().toUpperCase() || null;
   if (
-    viewingDaily &&
-    !dailyView.isPlaying() &&
+    viewingTournament &&
+    viewingTournamentCode === normalizedCode &&
     !viewingSettings &&
     !viewingReplay &&
     !viewingSolo &&
     !viewingProfile &&
+    !viewingDaily &&
     !viewingDebugLab &&
     !viewingRoom
   ) {
@@ -1735,6 +1792,51 @@ const openDaily = (pushUrl = true): void => {
   }
   closeAllOverlaysSilently();
   viewingRoom = false;
+  viewingReplay = false;
+  viewingProfile = false;
+  viewingSolo = false;
+  viewingDaily = false;
+  viewingSettings = false;
+  viewingDebugLab = false;
+  viewingTournament = true;
+  viewingTournamentCode = normalizedCode;
+  if (pushUrl) {
+    router.push({ view: 'tournament', code: normalizedCode });
+  }
+  if (normalizedCode) {
+    tournamentView.openCode(normalizedCode, true);
+  } else {
+    tournamentView.openHub(true);
+  }
+};
+
+const openDaily = (pushUrl = true): void => {
+  if (
+    viewingDaily &&
+    !dailyView.isPlaying() &&
+    !viewingSettings &&
+    !viewingReplay &&
+    !viewingSolo &&
+    !viewingProfile &&
+    !viewingTournament &&
+    !viewingDebugLab &&
+    !viewingRoom
+  ) {
+    return;
+  }
+  cancelSettingsExit();
+  const snap = client.getSnapshot();
+  if (snap.match && snap.match.matchEnded === null) {
+    openConfirmModal('leave_match');
+    return;
+  }
+  if (snap.match && snap.match.matchEnded !== null) {
+    if (snap.room) client.leaveRoom();
+    client.clearMatchView();
+  }
+  closeAllOverlaysSilently();
+  viewingRoom = false;
+  viewingTournament = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
@@ -1760,6 +1862,7 @@ const openSolo = (pushUrl = true): void => {
   }
   closeAllOverlaysSilently();
   viewingRoom = false;
+  viewingTournament = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingDaily = false;
@@ -1786,6 +1889,7 @@ const resumeSolo = (pushUrl = true): void => {
   }
   closeAllOverlaysSilently();
   viewingRoom = false;
+  viewingTournament = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingDaily = false;
@@ -1842,6 +1946,7 @@ const openProfile = (username?: string, pushUrl = true): void => {
     !viewingReplay &&
     !viewingSolo &&
     !viewingDaily &&
+    !viewingTournament &&
     !viewingDebugLab &&
     (curSnap.user && !curSnap.user.isGuest
       ? profileView.getTargetUsername()?.toLowerCase() === curSnap.user.username.toLowerCase()
@@ -1866,6 +1971,7 @@ const openProfile = (username?: string, pushUrl = true): void => {
   }
   closeAllOverlaysSilently();
   viewingRoom = false;
+  viewingTournament = false;
   viewingReplay = false;
   viewingSolo = false;
   viewingDaily = false;
@@ -1941,6 +2047,7 @@ const selectTab = (tab: PrimaryTab): void => {
   if (
     activeTab === tab &&
     !viewingRoom &&
+    !viewingTournament &&
     !viewingReplay &&
     !viewingProfile &&
     !viewingSolo &&
@@ -1958,6 +2065,7 @@ const selectTab = (tab: PrimaryTab): void => {
   }
   closeAllOverlaysSilently();
   viewingRoom = false;
+  viewingTournament = false;
   viewingReplay = false;
   viewingProfile = false;
   viewingSolo = false;
@@ -1986,6 +2094,7 @@ const goHome = (): void => {
     !viewingProfile &&
     !viewingSolo &&
     !viewingDaily &&
+    !viewingTournament &&
     !viewingSettings &&
     !viewingDebugLab &&
     !snap.match &&
@@ -2003,6 +2112,7 @@ const goHome = (): void => {
     viewingProfile,
     viewingSolo,
     viewingDaily,
+    viewingTournament,
     viewingSettings,
     viewingDebugLab,
     hasActiveMatch: Boolean(snap.match && snap.match.matchEnded === null),
@@ -2030,6 +2140,7 @@ const goHome = (): void => {
     if (decision.closeProfile) viewingProfile = false;
     if (decision.closeSolo) viewingSolo = false;
     if (decision.closeDaily) viewingDaily = false;
+    if (decision.closeTournament) viewingTournament = false;
     if (decision.closeSettings) viewingSettings = false;
     if (decision.closeDebugLab) viewingDebugLab = false;
     if (decision.leaveRoom) client.leaveRoom();
@@ -2169,6 +2280,9 @@ const authBar = new AuthBarController(
     });
   },
   () => selectTab('play'),
+  () => viewingTournament && !viewingSettings && !viewingReplay,
+  () => openTournament(null),
+  () => openSolo(),
 );
 const openDebugLab = (pushUrl = true): void => {
   if (!debugModeEnabled) return;
@@ -2179,7 +2293,8 @@ const openDebugLab = (pushUrl = true): void => {
     !viewingRoom &&
     !viewingProfile &&
     !viewingSolo &&
-    !viewingDaily
+    !viewingDaily &&
+    !viewingTournament
   ) {
     return;
   }
@@ -2194,6 +2309,7 @@ const openDebugLab = (pushUrl = true): void => {
   viewingProfile = false;
   viewingSolo = false;
   viewingDaily = false;
+  viewingTournament = false;
   viewingSettings = false;
   viewingDebugLab = true;
   if (pushUrl) {
@@ -2566,6 +2682,7 @@ const settingsView = new SettingsViewController({
       viewingReplay,
       viewingSolo,
       viewingDaily,
+      viewingTournament,
       viewingProfile,
       viewingDebugLab,
     });
@@ -2679,6 +2796,9 @@ const roomView = new RoomViewController(
     }
     selectTab('play');
   },
+  () => {
+    client.convertRoomToTournament();
+  },
 );
 const toggleUiTheme = (): void => {
   setUiTheme(uiTheme === 'clean' ? 'classic' : 'clean');
@@ -2717,6 +2837,7 @@ const matchView = new MatchViewController(
       onCovered: () => {
         closeAllOverlaysSilently();
         viewingRoom = false;
+        viewingTournament = false;
         viewingReplay = false;
         viewingProfile = false;
         const cur = client.getSnapshot();
@@ -2737,6 +2858,7 @@ const matchView = new MatchViewController(
       onCovered: () => {
         closeAllOverlaysSilently();
         viewingRoom = false;
+        viewingTournament = false;
         viewingReplay = false;
         viewingProfile = false;
         viewingSettings = false;
@@ -2783,6 +2905,26 @@ const matchView = new MatchViewController(
           router.push({ view: 'lobby', tab: 'play' });
           void lobbyView.refreshData();
         }
+        render();
+      },
+    });
+  },
+  (tournamentCode) => {
+    runCoreWipe({
+      onCovered: () => {
+        closeAllOverlaysSilently();
+        viewingRoom = false;
+        viewingReplay = false;
+        viewingProfile = false;
+        viewingSolo = false;
+        viewingDaily = false;
+        viewingSettings = false;
+        viewingDebugLab = false;
+        client.clearMatchView();
+        viewingTournament = true;
+        viewingTournamentCode = tournamentCode;
+        router.push({ view: 'tournament', code: tournamentCode });
+        tournamentView.openCode(tournamentCode, true);
         render();
       },
     });
@@ -2905,12 +3047,46 @@ const dailyView = new DailyViewController(
   },
   () => networkStatus.reportNetworkSuccess(),
 );
+const tournamentView = new TournamentViewController(
+  client,
+  render,
+  openReplay,
+  (username) => openProfile(username),
+  () => openTournament(null, true),
+  (code) => openTournament(code, true),
+  () => navigateBackOrFallback({ view: 'lobby', tab: 'home' }),
+  () => enableAnimations,
+  () => networkStatus.isOffline(),
+  (err) => {
+    if (isLikelyNetworkError(err)) {
+      networkStatus.reportNetworkFailure();
+    }
+  },
+  () => networkStatus.reportNetworkSuccess(),
+);
 const replayView = new ReplayViewController(
   client,
   () => {
+    const back = router.peekBackRoute();
+    if (back && back.view === 'tournament') {
+      closeAllOverlaysSilently();
+      viewingReplay = false;
+      viewingRoom = false;
+      viewingProfile = false;
+      viewingSolo = false;
+      viewingSettings = false;
+      viewingDebugLab = false;
+      const cur = client.getSnapshot();
+      if (cur.match && cur.match.matchEnded !== null) {
+        client.clearMatchView();
+      }
+      navigateBackOrFallback({ view: 'tournament', code: back.code });
+      return;
+    }
     closeAllOverlaysSilently();
     viewingReplay = false;
     viewingRoom = false;
+    viewingTournament = false;
     viewingProfile = false;
     viewingSolo = false;
     viewingSettings = false;
@@ -2995,8 +3171,25 @@ const tryJoinPendingRoom = (snap: ClientSnapshot): void => {
     viewingProfile = false;
     viewingSolo = false;
     viewingDaily = false;
+    viewingTournament = false;
     viewingSettings = false;
     client.joinRoom(code);
+  }
+};
+
+const tryJoinPendingTournament = (snap: ClientSnapshot): void => {
+  if (!pendingTournamentCode) return;
+  if (snap.connectionStatus === 'CONNECTED' && snap.user && !snap.match) {
+    const code = pendingTournamentCode;
+    pendingTournamentCode = null;
+    viewingProfile = false;
+    viewingSolo = false;
+    viewingDaily = false;
+    viewingRoom = false;
+    viewingSettings = false;
+    viewingTournament = true;
+    viewingTournamentCode = code;
+    client.joinTournament(code);
   }
 };
 
@@ -3004,6 +3197,7 @@ let prevSnap: ClientSnapshot | null = null;
 let prevConnectionStatus = client.getSnapshot().connectionStatus;
 let prevSubMatchId: string | null = client.getSnapshot().match?.matchId ?? null;
 let prevSubRoomCode: string | null = client.getSnapshot().room?.roomCode ?? null;
+let prevSubTournamentCode: string | null = client.getSnapshot().tournament?.tournamentCode ?? null;
 const isLivePatchOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): boolean =>
   (prev.onlineCount !== next.onlineCount || prev.queueEstimatedWaitMs !== next.queueEstimatedWaitMs) &&
   prev.connectionStatus === next.connectionStatus &&
@@ -3016,6 +3210,9 @@ const isLivePatchOnlyChange = (prev: ClientSnapshot, next: ClientSnapshot): bool
   prev.room === next.room &&
   prev.activeRoom === next.activeRoom &&
   prev.roomNotice === next.roomNotice &&
+  prev.tournament === next.tournament &&
+  prev.activeTournament === next.activeTournament &&
+  prev.tournamentNotice === next.tournamentNotice &&
   prev.match === next.match &&
   prev.pendingMatchFound === next.pendingMatchFound &&
   prev.lastError === next.lastError &&
@@ -3039,6 +3236,7 @@ client.subscribe((snap) => {
   }
   const nextMatchId = snap.match?.matchId ?? null;
   const nextRoomCode = snap.room?.roomCode ?? null;
+  const nextTournamentCode = snap.tournament?.tournamentCode ?? null;
   if (prev !== null) {
     if (prev.connectionStatus !== snap.connectionStatus && snap.connectionStatus === 'RECONNECTING') {
       const vis = typeof document !== 'undefined' ? document.visibilityState : 'unknown';
@@ -3094,8 +3292,26 @@ client.subscribe((snap) => {
     viewingSolo = false;
     viewingDaily = false;
   }
+  if (nextTournamentCode !== null && nextTournamentCode !== prevSubTournamentCode && nextMatchId === null) {
+    viewingTournament = true;
+    viewingTournamentCode = nextTournamentCode;
+    viewingRoom = false;
+    viewingReplay = false;
+    viewingProfile = false;
+    viewingSolo = false;
+    viewingDaily = false;
+    viewingSettings = false;
+    viewingDebugLab = false;
+    tournamentView.openCode(nextTournamentCode, false);
+    if (router.getCurrentRoute().view === 'tournament') {
+      router.replace({ view: 'tournament', code: nextTournamentCode });
+    } else {
+      router.push({ view: 'tournament', code: nextTournamentCode });
+    }
+  }
   if (nextRoomCode !== null && nextRoomCode !== prevSubRoomCode && nextMatchId === null) {
     viewingRoom = true;
+    viewingTournament = false;
     viewingReplay = false;
     viewingProfile = false;
     viewingSolo = false;
@@ -3110,7 +3326,9 @@ client.subscribe((snap) => {
   } else if (
     nextRoomCode === null &&
     prevSubRoomCode !== null &&
-    nextMatchId === null
+    nextMatchId === null &&
+    nextTournamentCode === null &&
+    !viewingTournament
   ) {
     viewingRoom = false;
     clearRoomQueryParam();
@@ -3138,6 +3356,7 @@ client.subscribe((snap) => {
     }
   }
   prevSubRoomCode = nextRoomCode;
+  prevSubTournamentCode = nextTournamentCode;
   prevSubMatchId = nextMatchId;
   if (snap.user && !snap.user.isGuest && snap.token) {
     if (hydratedSettingsUserId !== snap.user.userId) {
@@ -3157,6 +3376,7 @@ client.subscribe((snap) => {
   }
   prevConnectionStatus = snap.connectionStatus;
   tryJoinPendingRoom(snap);
+  tryJoinPendingTournament(snap);
   render();
 });
 
@@ -3184,6 +3404,14 @@ const handleReconnectOnline = async (): Promise<void> => {
   }
   if (lastRenderedView === 'daily' && !dailyView.isPlaying()) {
     void dailyView.loadOverview();
+  }
+  if (lastRenderedView === 'tournament') {
+    const viewingCode = tournamentView.getViewingCode();
+    if (viewingCode) {
+      void tournamentView.refreshDetail(viewingCode);
+    } else {
+      void tournamentView.refreshHub();
+    }
   }
   render();
 };
@@ -3230,8 +3458,8 @@ networkStatus.subscribe((offline, _reconnecting) => {
 async function bootstrap(): Promise<void> {
   if (!networkStatus.isOffline()) {
     const restored = await client.restoreSession();
-    // Deep-link support: if opening /?room=CODE while signed out, jump straight in as Guest!
-    if (!restored && !client.getSnapshot().token && pendingRoomCode) {
+    // Deep-link support: if opening /?room=CODE or /?tournament=CODE while signed out, jump straight in as Guest!
+    if (!restored && !client.getSnapshot().token && (pendingRoomCode || pendingTournamentCode)) {
       try {
         await client.loginAsGuest();
       } catch (err) {
@@ -3271,6 +3499,14 @@ async function bootstrap(): Promise<void> {
       router.replace({ view: 'daily', subView: 'overview' });
     }
     dailyView.openOverview(false);
+  } else if (viewingTournament) {
+    if (viewingTournamentCode) {
+      if (!pendingTournamentCode) {
+        tournamentView.openCode(viewingTournamentCode, true);
+      }
+    } else {
+      tournamentView.openHub(true);
+    }
   } else if (viewingReplay) {
     if (initialReplayId) {
       const targetId = initialReplayId;

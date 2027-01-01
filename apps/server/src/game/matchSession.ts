@@ -42,6 +42,7 @@ import {
   type SeriesLength,
   type StoredReplay,
   type SyncCell,
+  type TournamentMatchMeta,
   type UserProfile,
 } from '@minesweeper/protocol';
 import type { AuthService } from '../auth/authService';
@@ -114,6 +115,7 @@ export interface MatchSessionOptions {
   readonly bestOf: SeriesLength;
   readonly players: readonly UserProfile[];
   readonly roomCode: string | null;
+  readonly tournament?: TournamentMatchMeta;
   readonly config: ServerConfig;
   readonly storage: StorageRepository;
   readonly authService: AuthService;
@@ -155,6 +157,7 @@ export class MatchSession {
   readonly boardConfig: BoardConfig;
   readonly bestOf: SeriesLength;
   readonly roomCode: string | null;
+  readonly tournament: TournamentMatchMeta | null;
   readonly createdAtMs: number;
 
   private readonly winsNeeded: number;
@@ -181,6 +184,7 @@ export class MatchSession {
     this.boardConfig = { ...opts.boardConfig };
     this.bestOf = opts.bestOf;
     this.roomCode = opts.roomCode;
+    this.tournament = opts.tournament ? { ...opts.tournament } : null;
     this.createdAtMs = opts.config.clockNowMs();
     this.winsNeeded = Math.ceil(opts.bestOf / 2);
     this.playerOrder = opts.players.map((p) => p.userId);
@@ -219,14 +223,22 @@ export class MatchSession {
     return [...this.playerOrder];
   }
 
+  getFinalScores(): Record<string, number> {
+    return { ...this.scores };
+  }
+
+  getReplayIds(): readonly string[] {
+    return [...this.replayIds];
+  }
+
   hasPlayer(userId: string): boolean {
     return this.playerInfos.has(userId);
   }
 
   start(): void {
     const nowMs = this.opts.config.clockNowMs();
-    const isPrivateRoom = this.roomCode !== null;
-    const joinDelayMs = isPrivateRoom ? 0 : Math.max(0, this.opts.config.matchFoundDelayMs);
+    const isPrivateOrTournament = this.roomCode !== null || this.tournament !== null;
+    const joinDelayMs = isPrivateOrTournament ? 0 : Math.max(0, this.opts.config.matchFoundDelayMs);
     const joinAtMs = nowMs + joinDelayMs;
     this.matchFoundJoinAtMs = joinDelayMs > 0 ? joinAtMs : null;
 
@@ -238,6 +250,7 @@ export class MatchSession {
       bestOf: this.bestOf,
       players: this.getPlayerInfoList(),
       roomCode: this.roomCode,
+      ...(this.tournament ? { tournament: this.tournament } : {}),
       joinAtMs,
       serverNowMs: nowMs,
     });
@@ -787,6 +800,7 @@ export class MatchSession {
           bestOf: this.bestOf,
           players: this.getPlayerInfoList(),
           roomCode: this.roomCode,
+          ...(this.tournament ? { tournament: this.tournament } : {}),
           joinAtMs: this.matchFoundJoinAtMs,
           serverNowMs: this.opts.config.clockNowMs(),
         });
@@ -829,6 +843,7 @@ export class MatchSession {
       mode: this.mode,
       isRanked: this.isRanked,
       roomCode: this.roomCode,
+      ...(this.tournament ? { tournament: this.tournament } : {}),
       boardConfig: this.boardConfig,
       startCell: this.round.board.startCell,
       phase: this.round.phase,
@@ -1041,6 +1056,12 @@ export class MatchSession {
       reason,
       stats,
       moves: [...this.round.moves],
+      ...(this.tournament
+        ? {
+            tournament: this.tournament,
+            isPublic: this.tournament.isPublic,
+          }
+        : {}),
     };
     this.replayIds.push(replay.replayId);
 
@@ -1317,6 +1338,7 @@ export class MatchSession {
         replayIds: [...this.replayIds],
         createdAtMs: this.createdAtMs,
         endedAtMs,
+        ...(this.tournament ? { tournament: this.tournament } : {}),
       };
       await this.opts.storage.saveMatch(summary);
     } catch (err) {
@@ -1334,6 +1356,7 @@ export class MatchSession {
       eloChanges,
       replayIds: [...this.replayIds],
       roomCode: this.roomCode,
+      ...(this.tournament ? { tournament: this.tournament } : {}),
       serverNowMs: endedAtMs,
     });
 

@@ -13,6 +13,7 @@ export type AppRoute =
       readonly perspectiveUserId?: string;
     }
   | { readonly view: 'room'; readonly roomCode: string }
+  | { readonly view: 'tournament'; readonly code: string | null }
   | { readonly view: 'match'; readonly matchId: string }
   | { readonly view: 'debug_lab' };
 
@@ -86,6 +87,8 @@ export function routeToUrl(route: AppRoute): string {
       return route.replayId ? `/replay/${encodeURIComponent(route.replayId)}` : '/replay/local';
     case 'room':
       return `/?room=${encodeURIComponent(route.roomCode)}`;
+    case 'tournament':
+      return route.code ? `/tournaments/${encodeURIComponent(route.code)}` : '/tournaments';
     case 'match':
       return '/match';
     case 'debug_lab':
@@ -98,6 +101,10 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   const room = params.get('room')?.trim().toUpperCase();
   if (room) {
     return { view: 'room', roomCode: room };
+  }
+  const tournament = params.get('tournament')?.trim().toUpperCase();
+  if (tournament) {
+    return { view: 'tournament', code: tournament };
   }
 
   const cleanPath = normalizePathname(pathname);
@@ -124,6 +131,18 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   }
   if (cleanPath === '/daily') {
     return { view: 'daily', subView: 'overview' };
+  }
+  if (cleanPath === '/tournaments') {
+    return { view: 'tournament', code: null };
+  }
+  if (cleanPath.startsWith('/tournaments/')) {
+    const raw = cleanPath.slice('/tournaments/'.length);
+    if (!raw) return { view: 'tournament', code: null };
+    try {
+      return { view: 'tournament', code: decodeURIComponent(raw).toUpperCase() };
+    } catch {
+      return { view: 'tournament', code: raw.toUpperCase() };
+    }
   }
   if (cleanPath === '/profile') {
     return { view: 'profile', username: null };
@@ -179,6 +198,8 @@ export function routesEqual(a: AppRoute, b: AppRoute): boolean {
       );
     case 'room':
       return b.view === 'room' && a.roomCode === b.roomCode;
+    case 'tournament':
+      return b.view === 'tournament' && (a.code?.toUpperCase() ?? null) === (b.code?.toUpperCase() ?? null);
     case 'match':
       return b.view === 'match' && a.matchId === b.matchId;
     case 'debug_lab':
@@ -216,6 +237,8 @@ function isValidRoute(value: unknown): value is AppRoute {
       );
     case 'room':
       return typeof r.roomCode === 'string';
+    case 'tournament':
+      return r.code === null || typeof r.code === 'string';
     case 'match':
       return typeof r.matchId === 'string';
     case 'debug_lab':

@@ -22,8 +22,20 @@ const ICON_HISTORY =
 const ICON_SOCIAL =
   '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
 
+const ICON_TOURNAMENTS =
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>';
+
+const ICON_SOLO =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+
+const ICON_CHEVRON =
+  '<svg class="mobile-more-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>';
+
+const ICON_CLOSE =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+
 const ICON_MORE =
-  '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>';
+  '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg>';
 
 const ICON_FEEDBACK =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
@@ -135,6 +147,9 @@ export class AuthBarController {
     private readonly getLoginStreak?: () => number | null,
     private readonly shouldShowMobilePlayCta?: () => boolean,
     private readonly onMobilePlayCta?: () => void,
+    private readonly isViewingTournament?: () => boolean,
+    private readonly onOpenTournament?: () => void,
+    private readonly onOpenSolo?: () => void,
   ) {}
 
   private getQueueElapsedMs(snap: ClientSnapshot): number {
@@ -254,6 +269,7 @@ export class AuthBarController {
   patchActiveState(root: HTMLElement): void {
     const activeTab = this.getActiveTab?.() ?? null;
     const dailyActive = Boolean(this.isViewingDaily?.());
+    const tournamentActive = Boolean(this.isViewingTournament?.());
     const profileActive = Boolean(this.isViewingOwnProfile?.());
     const settingsActive = Boolean(this.isViewingSettings?.());
     const debugLabActive = Boolean(this.isViewingDebugLab?.());
@@ -281,6 +297,9 @@ export class AuthBarController {
     root.querySelectorAll?.<HTMLElement>('[data-nav-action="daily"]')?.forEach((btn) => {
       setCurrent(btn, dailyActive);
     });
+    root.querySelectorAll?.<HTMLElement>('[data-nav-action="tournaments"]')?.forEach((btn) => {
+      setCurrent(btn, tournamentActive);
+    });
     setPressed(root.querySelector('#btn-open-debug-lab'), debugLabActive);
     setPressed(root.querySelector('#btn-open-settings'), settingsActive);
     root.querySelector('#btn-open-profile')?.classList?.toggle('is-active', profileActive);
@@ -294,6 +313,7 @@ export class AuthBarController {
       snap?.queueMode ?? '',
       snap?.queueRanked === false ? '0' : '1',
       this.isViewingDaily?.() ? '1' : '0',
+      this.isViewingTournament?.() ? '1' : '0',
       this.isViewingSettings?.() ? '1' : '0',
       this.isViewingOwnProfile?.() ? '1' : '0',
       this.isDebugModeEnabled?.() ? '1' : '0',
@@ -350,12 +370,14 @@ export class AuthBarController {
     const offline = Boolean(this.isOffline?.());
     const activeTab = this.getActiveTab?.() ?? null;
     const dailyActive = Boolean(this.isViewingDaily?.());
-    const showPlayCta = Boolean(this.shouldShowMobilePlayCta?.());
+    const tournamentActive = Boolean(this.isViewingTournament?.());
+    const showPlayCta = Boolean(this.shouldShowMobilePlayCta?.()) && !this.moreMenuOpen;
     const debugModeOn = Boolean(this.isDebugModeEnabled?.());
     const settingsActive = Boolean(this.isViewingSettings?.());
     const profileActive = Boolean(this.isViewingOwnProfile?.());
     const debugLabActive = Boolean(this.isViewingDebugLab?.());
-    const moreActive = this.moreMenuOpen || settingsActive || profileActive || debugLabActive;
+    const moreActive =
+      this.moreMenuOpen || tournamentActive || settingsActive || profileActive || debugLabActive;
     const isQueued = Boolean(snap && snap.queueMode !== null && !offline);
 
     let ctaHtml = '';
@@ -383,17 +405,165 @@ export class AuthBarController {
       }
     }
 
+    const avatarInitial = formatAvatarInitial(snap?.user?.username);
+    const renderMoreRow = (opts: {
+      id: string;
+      icon: string;
+      title: string;
+      subtitle: string;
+      active?: boolean;
+      disabled?: boolean;
+    }): string => `
+      <button type="button" class="mobile-more-item${opts.active ? ' is-active' : ''}" id="${opts.id}" role="menuitem"${opts.disabled ? ' disabled' : ''}>
+        <span class="mobile-more-item-icon" aria-hidden="true">${opts.icon}</span>
+        <span class="mobile-more-item-copy">
+          <span class="mobile-more-item-title">${escapeHtml(opts.title)}</span>
+          <span class="mobile-more-item-sub">${escapeHtml(opts.subtitle)}</span>
+        </span>
+        ${ICON_CHEVRON}
+      </button>
+    `;
+
+    const accountCardHtml = snap?.user
+      ? `<button type="button" class="mobile-more-item mobile-more-account-card${profileActive ? ' is-active' : ''}" id="btn-more-profile" role="menuitem">
+          <span class="mobile-more-avatar${snap.user.isGuest ? ' is-guest' : ''}" aria-hidden="true">${snap.user.isGuest ? ICON_USER : escapeHtml(avatarInitial)}</span>
+          <span class="mobile-more-item-copy">
+            <span class="mobile-more-item-title">${snap.user.isGuest ? 'Guest Profile' : escapeHtml(snap.user.username)}</span>
+            <span class="mobile-more-item-sub">${
+              snap.user.isGuest
+                ? 'Tap to view profile or sign up'
+                : `${snap.user.noGuessElo ?? 1200} NG · ${snap.user.classicElo ?? 1200} Classic`
+            }</span>
+          </span>
+          ${ICON_CHEVRON}
+        </button>`
+      : `<button type="button" class="mobile-more-item mobile-more-account-card" id="btn-more-login" role="menuitem"${offline ? ' disabled' : ''}>
+          <span class="mobile-more-avatar is-guest" aria-hidden="true">${ICON_USER}</span>
+          <span class="mobile-more-item-copy">
+            <span class="mobile-more-item-title">Sign In</span>
+            <span class="mobile-more-item-sub">${offline ? 'Connect to sign in' : 'Track Elo, streaks & replays'}</span>
+          </span>
+          ${ICON_CHEVRON}
+        </button>`;
+
     const moreSheetHtml = this.moreMenuOpen
       ? `<div class="mobile-more-backdrop" id="mobile-more-backdrop"></div>
         <div class="mobile-more-sheet" id="mobile-more-sheet" role="menu" aria-label="More options">
-          ${
-            snap?.user
-              ? `<button type="button" class="mobile-more-item${profileActive ? ' is-active' : ''}" id="btn-more-profile" role="menuitem">${ICON_USER}<span>${snap.user.isGuest ? 'Guest Profile' : escapeHtml(snap.user.username)}</span></button>`
-              : `<button type="button" class="mobile-more-item" id="btn-more-login" role="menuitem"${offline ? ' disabled' : ''}>${ICON_USER}<span>Sign In</span></button>`
-          }
-          ${this.onOpenSettings ? `<button type="button" class="mobile-more-item${settingsActive ? ' is-active' : ''}" id="btn-more-settings" role="menuitem">${ICON_SETTINGS}<span>Settings</span></button>` : ''}
-          ${this.onOpenFeedback ? `<button type="button" class="mobile-more-item" id="btn-more-feedback" role="menuitem">${ICON_FEEDBACK}<span>Feedback</span></button>` : ''}
-          ${debugModeOn && this.onOpenDebugLab ? `<button type="button" class="mobile-more-item${debugLabActive ? ' is-active' : ''}" id="btn-more-debug-lab" role="menuitem">${ICON_DEBUG}<span>Debug Lab</span></button>` : ''}
+          <div class="mobile-more-header">
+            <div class="mobile-more-header-title">More</div>
+            <button type="button" class="mobile-more-close-btn" id="btn-more-close" aria-label="Close menu">${ICON_CLOSE}</button>
+          </div>
+          <div class="mobile-more-body">
+            <div class="mobile-more-section">
+              <div class="mobile-more-group">
+                ${accountCardHtml}
+              </div>
+            </div>
+
+            <div class="mobile-more-section">
+              <div class="mobile-more-section-title">Play &amp; Compete</div>
+              <div class="mobile-more-group">
+                ${
+                  this.onOpenTournament
+                    ? renderMoreRow({
+                        id: 'btn-more-tournaments',
+                        icon: ICON_TOURNAMENTS,
+                        title: 'Tournaments',
+                        subtitle: 'Brackets & live events',
+                        active: tournamentActive,
+                      })
+                    : ''
+                }
+                ${
+                  this.onOpenSolo
+                    ? renderMoreRow({
+                        id: 'btn-more-solo',
+                        icon: ICON_SOLO,
+                        title: 'Solo Play',
+                        subtitle: 'Offline practice & personal bests',
+                      })
+                    : ''
+                }
+                ${
+                  this.onOpenDaily
+                    ? renderMoreRow({
+                        id: 'btn-more-daily',
+                        icon: ICON_DAILY,
+                        title: 'Daily Challenge',
+                        subtitle: 'Daily puzzle archive & streak',
+                        active: dailyActive,
+                      })
+                    : ''
+                }
+              </div>
+            </div>
+
+            <div class="mobile-more-section">
+              <div class="mobile-more-section-title">Stats &amp; Activity</div>
+              <div class="mobile-more-group">
+                ${renderMoreRow({
+                  id: 'btn-more-leaderboard',
+                  icon: ICON_LEADERBOARD,
+                  title: 'Leaderboard',
+                  subtitle: 'No-Guess & Classic rankings',
+                  active: activeTab === 'leaderboard',
+                })}
+                ${renderMoreRow({
+                  id: 'btn-more-history',
+                  icon: ICON_HISTORY,
+                  title: 'Match History',
+                  subtitle: 'Past 1v1 & tournament replays',
+                  active: activeTab === 'history',
+                })}
+              </div>
+            </div>
+
+            <div class="mobile-more-section">
+              <div class="mobile-more-section-title">App &amp; Preferences</div>
+              <div class="mobile-more-group">
+                ${
+                  this.onOpenSettings
+                    ? renderMoreRow({
+                        id: 'btn-more-settings',
+                        icon: ICON_SETTINGS,
+                        title: 'Settings',
+                        subtitle: 'Board, Winter Theme, audio & privacy',
+                        active: settingsActive,
+                      })
+                    : ''
+                }
+                ${
+                  this.onOpenFeedback
+                    ? renderMoreRow({
+                        id: 'btn-more-feedback',
+                        icon: ICON_FEEDBACK,
+                        title: 'Feedback',
+                        subtitle: 'Report bugs or suggest features',
+                      })
+                    : ''
+                }
+              </div>
+            </div>
+
+            ${
+              debugModeOn && this.onOpenDebugLab
+                ? `
+                  <div class="mobile-more-section">
+                    <div class="mobile-more-section-title">Developer</div>
+                    <div class="mobile-more-group">
+                      ${renderMoreRow({
+                        id: 'btn-more-debug-lab',
+                        icon: ICON_DEBUG,
+                        title: 'Debug Lab',
+                        subtitle: 'Theme lab & diagnostics',
+                        active: debugLabActive,
+                      })}
+                    </div>
+                  </div>
+                `
+                : ''
+            }
+          </div>
         </div>`
       : '';
 
@@ -437,6 +607,10 @@ export class AuthBarController {
       this.moreMenuOpen = !this.moreMenuOpen;
       this.onRerender();
     });
+    root.querySelector('#btn-more-close')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onRerender();
+    });
     root.querySelector('#mobile-more-backdrop')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
       this.onRerender();
@@ -449,6 +623,31 @@ export class AuthBarController {
     root.querySelector('#btn-more-login')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
       this.openModal('login');
+    });
+    root.querySelector('#btn-more-tournaments')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenTournament?.();
+      this.onRerender();
+    });
+    root.querySelector('#btn-more-solo')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenSolo?.();
+      this.onRerender();
+    });
+    root.querySelector('#btn-more-daily')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onOpenDaily?.();
+      this.onRerender();
+    });
+    root.querySelector('#btn-more-leaderboard')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onSelectTab?.('leaderboard');
+      this.onRerender();
+    });
+    root.querySelector('#btn-more-history')?.addEventListener('click', () => {
+      this.moreMenuOpen = false;
+      this.onSelectTab?.('history');
+      this.onRerender();
     });
     root.querySelector('#btn-more-settings')?.addEventListener('click', () => {
       this.moreMenuOpen = false;
@@ -596,6 +795,7 @@ export class AuthBarController {
         <nav class="sidebar-nav" aria-label="Main sections">
           ${sidebarPlayHtml}
           <button type="button" class="sidebar-icon-btn${dailyActive ? ' is-active' : ''}" data-nav-action="daily" title="Daily Challenge" aria-label="Daily Challenge"${dailyActive ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_DAILY}</span><span class="sidebar-label">Daily</span></button>
+          <button type="button" class="sidebar-icon-btn${this.isViewingTournament?.() ? ' is-active' : ''}" id="btn-sidebar-tournaments" data-nav-action="tournaments" title="Tournaments" aria-label="Tournaments"${this.isViewingTournament?.() ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_TOURNAMENTS}</span><span class="sidebar-label">Tournaments</span></button>
           <button type="button" class="sidebar-icon-btn${activeTab === 'leaderboard' ? ' is-active' : ''}" data-nav-tab="leaderboard" title="Leaderboard" aria-label="Leaderboard"${activeTab === 'leaderboard' ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_LEADERBOARD}</span><span class="sidebar-label">Leaderboard</span></button>
           <button type="button" class="sidebar-icon-btn${activeTab === 'history' ? ' is-active' : ''}" data-nav-tab="history" title="History" aria-label="History"${activeTab === 'history' ? ' aria-current="page"' : ''}><span class="sidebar-icon-slot">${ICON_HISTORY}</span><span class="sidebar-label">History</span></button>
           <button type="button" class="sidebar-icon-btn sidebar-social-btn" id="btn-sidebar-social" data-nav-action="social" title="Social" aria-label="Social"><span class="sidebar-icon-slot">${ICON_SOCIAL}</span><span class="sidebar-label">Social</span></button>
@@ -693,6 +893,11 @@ export class AuthBarController {
     root.querySelectorAll?.<HTMLElement>('[data-nav-action="daily"]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
         this.onOpenDaily?.();
+      });
+    });
+    root.querySelectorAll?.<HTMLElement>('[data-nav-action="tournaments"]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.onOpenTournament?.();
       });
     });
     root.querySelectorAll?.<HTMLElement>('[data-nav-action="social"]')?.forEach((btn) => {

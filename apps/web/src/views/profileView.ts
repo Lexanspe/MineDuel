@@ -362,6 +362,7 @@ export class ProfileViewController {
           ? [m.replayId]
           : []
       ).filter(Boolean),
+      ...(m.tournament ? { tournament: m.tournament } : {}),
     }));
     return renderMatchHistoryList(rows, { showEloColumn: true });
   }

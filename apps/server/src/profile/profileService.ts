@@ -304,6 +304,7 @@ export class ProfileService {
         replayId: m.replayIds[0] ?? null,
         replayIds: [...m.replayIds],
         endedAtMs: m.endedAtMs,
+        ...(m.tournament ? { tournament: m.tournament } : {}),
       });
     }
 

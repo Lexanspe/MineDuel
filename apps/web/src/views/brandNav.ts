@@ -3,6 +3,7 @@ export type PrimaryTab = 'home' | 'play' | 'leaderboard' | 'history';
 export type ActiveViewKind =
   | 'lobby'
   | 'room'
+  | 'tournament'
   | 'match'
   | 'replay'
   | 'profile'
@@ -29,7 +30,8 @@ export function shouldShowMobilePlayCta(ctx: MobilePlayCtaContext): boolean {
     ctx.activeView === 'match' ||
     ctx.activeView === 'replay' ||
     ctx.activeView === 'debug_lab' ||
-    ctx.activeView === 'room'
+    ctx.activeView === 'room' ||
+    ctx.activeView === 'tournament'
   ) {
     return false;
   }
@@ -47,6 +49,7 @@ export interface BrandNavContext {
   viewingProfile?: boolean;
   viewingSolo?: boolean;
   viewingDaily?: boolean;
+  viewingTournament?: boolean;
   viewingSettings?: boolean;
   viewingDebugLab?: boolean;
   hasActiveMatch: boolean;
@@ -63,6 +66,7 @@ export type BrandNavDecision =
       closeProfile?: boolean;
       closeSolo?: boolean;
       closeDaily?: boolean;
+      closeTournament?: boolean;
       closeSettings?: boolean;
       closeDebugLab?: boolean;
       clearMatch: boolean;
@@ -89,6 +93,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       ...(ctx.viewingProfile ? { closeProfile: true } : {}),
       ...(ctx.viewingSolo ? { closeSolo: true } : {}),
       ...(ctx.viewingDaily ? { closeDaily: true } : {}),
+      ...(ctx.viewingTournament ? { closeTournament: true } : {}),
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
@@ -101,6 +106,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeReplay: false,
       closeProfile: true,
       ...(ctx.viewingSolo ? { closeSolo: true } : {}),
+      ...(ctx.viewingTournament ? { closeTournament: true } : {}),
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
@@ -113,6 +119,7 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       closeReplay: false,
       closeSolo: true,
       ...(ctx.viewingDaily ? { closeDaily: true } : {}),
+      ...(ctx.viewingTournament ? { closeTournament: true } : {}),
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,
@@ -124,6 +131,18 @@ export function decideBrandNavigation(ctx: BrandNavContext): BrandNavDecision {
       action: 'return_to_lobby',
       closeReplay: false,
       closeDaily: true,
+      ...(ctx.viewingTournament ? { closeTournament: true } : {}),
+      ...(ctx.viewingSettings ? { closeSettings: true } : {}),
+      ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
+      clearMatch: ctx.hasEndedMatch,
+      leaveRoom: false,
+    };
+  }
+  if (ctx.viewingTournament) {
+    return {
+      action: 'return_to_lobby',
+      closeReplay: false,
+      closeTournament: true,
       ...(ctx.viewingSettings ? { closeSettings: true } : {}),
       ...(ctx.viewingDebugLab ? { closeDebugLab: true } : {}),
       clearMatch: ctx.hasEndedMatch,

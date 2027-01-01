@@ -247,6 +247,7 @@ export class LobbyViewController {
             clearTimeMs: null,
             eloDelta: null,
             replayIds: m.replayIds.filter(Boolean),
+            ...(m.tournament ? { tournament: m.tournament } : {}),
           };
         });
         slot.innerHTML = renderMatchHistoryList(rows, { showEloColumn: false });
@@ -657,6 +658,7 @@ export class LobbyViewController {
                   clearTimeMs: null,
                   eloDelta: null,
                   replayIds: m.replayIds.filter(Boolean),
+                  ...(m.tournament ? { tournament: m.tournament } : {}),
                 };
               }),
               { showEloColumn: false },
@@ -950,6 +952,7 @@ export class LobbyViewController {
         clearTimeMs: null,
         eloDelta: null,
         replayIds: m.replayIds.filter(Boolean),
+        ...(m.tournament ? { tournament: m.tournament } : {}),
       };
     });
 
