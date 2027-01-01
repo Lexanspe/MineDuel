@@ -21,7 +21,7 @@ import {
   saveBoardColors,
   saveColorsSynced,
   saveSiteColorPreset,
-  WINTER_DEFAULT_MIGRATION_STORAGE_KEY,
+  WINTER_THEME_ROLLOUT_V1_STORAGE_KEY,
 } from '../../apps/web/src/settings/preferences';
 import { SoloGameSession } from '../../apps/web/src/solo/soloEngine';
 import { DebugLabViewController } from '../../apps/web/src/views/debugLabView';
@@ -587,22 +587,31 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     reloadedOff.destroy();
   });
 
-  it('migrates existing custom colors once into Custom #1 / UI #1 / Board #1 and activates Winter Theme defaults', () => {
-    // A. Fresh/default user -> enables Winter Theme, saves 0 custom presets.
+  it('runs one-time winterThemeRolloutV1 migration, saves custom colors without duplicates, preserves colorsSynced and active Winter presets, and never overwrites later choices', () => {
+    // A. Fresh/default user -> enables Winter Theme, saves 0 custom presets, never overwrites later choices.
     {
       const env = createFakeDomEnvironment();
       const res = runWinterDefaultMigration('classic');
       expect(res.migrated).toBe(true);
       expect(res.savedCustomPresets).toEqual([]);
-      expect(env.store.get(WINTER_DEFAULT_MIGRATION_STORAGE_KEY)).toBe('1');
+      expect(env.store.get(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY)).toBe('1');
       const storedWinter = JSON.parse(env.store.get(WINTER_THEME_STORAGE_KEY)!) as { enabled: boolean; presetId: string };
       expect(storedWinter.enabled).toBe(true);
       expect(storedWinter.presetId).toBe('deep_polar_night');
-      // Second run is a strict no-op.
-      expect(runWinterDefaultMigration('classic').migrated).toBe(false);
+      // User switches Winter Theme off and picks Forest afterward; repeat migration is a strict no-op.
+      env.store.set(
+        WINTER_THEME_STORAGE_KEY,
+        JSON.stringify({ enabled: false, presetId: 'deep_polar_night', overrides: {}, intensity: {}, favorites: [] }),
+      );
+      saveSiteColorPreset('forest');
+      saveBoardColors({ unrevealed: '#38463a', revealed: '#202821' });
+      expect(runWinterDefaultMigration('classic')).toEqual({ migrated: false, savedCustomPresets: [] });
+      expect(JSON.parse(env.store.get(WINTER_THEME_STORAGE_KEY)!).enabled).toBe(false);
+      expect(loadSiteColorPreset()).toBe('forest');
+      expect(loadBoardColors()).toEqual({ unrevealed: '#38463a', revealed: '#202821' });
     }
 
-    // B. Synced custom hex user -> saves Custom #1 in 'unified', resets colors to default, activates Winter Theme.
+    // B. Synced custom hex user -> saves Custom #1 (or Custom #2 when #1 already exists), resets colors to Default, activates Winter Theme.
     {
       createFakeDomEnvironment();
       saveColorsSynced(true);
@@ -618,13 +627,24 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       });
       expect(loadColorsSynced()).toBe(true);
       expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColorPreset()).toBe('default');
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
-      // Never duplicates on repeat call.
       expect(runWinterDefaultMigration('classic')).toEqual({ migrated: false, savedCustomPresets: [] });
       expect(loadCustomColorPresets()).toHaveLength(1);
+
+      // Incrementing when Custom #1 already holds a different palette.
+      const env2 = createFakeDomEnvironment();
+      addCustomColorPreset('unified', { unrevealed: '#123456', revealed: '#010203' });
+      saveColorsSynced(true);
+      saveBoardColors({ unrevealed: '#455a64', revealed: '#1c262b' });
+      const res2 = runWinterDefaultMigration('classic');
+      expect(res2.migrated).toBe(true);
+      expect(res2.savedCustomPresets).toHaveLength(1);
+      expect(res2.savedCustomPresets[0]?.label).toBe('Custom #2');
+      expect(env2.store.get(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY)).toBe('1');
     }
 
-    // C. Synced built-in preset user (forest) -> saves 0 custom presets, resets colors to default.
+    // C. Synced built-in preset user (forest) or already-saved matching custom preset -> saves 0 duplicates, resets to Default.
     {
       createFakeDomEnvironment();
       saveColorsSynced(true);
@@ -634,10 +654,22 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       expect(res.migrated).toBe(true);
       expect(res.savedCustomPresets).toEqual([]);
       expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+
+      createFakeDomEnvironment();
+      addCustomColorPreset('unified', { unrevealed: '#52327a', revealed: '#221436' });
+      saveColorsSynced(true);
+      saveBoardColors({ unrevealed: '#52327a', revealed: '#221436' });
+      const dupRes = runWinterDefaultMigration('classic');
+      expect(dupRes.migrated).toBe(true);
+      expect(dupRes.savedCustomPresets).toEqual([]);
+      expect(loadCustomColorPresets()).toHaveLength(1);
+      expect(loadSiteColorPreset()).toBe('default');
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
     }
 
-    // D. Independent customized user (midnight site + custom board) -> saves Site UI #1 and Board #1.
+    // D. Independent user with built-in Site UI (midnight) + custom Board -> saves ONLY Board #1, preserves colorsSynced=false, resets both to Default.
     {
       createFakeDomEnvironment();
       saveColorsSynced(false);
@@ -645,41 +677,101 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       saveBoardColors({ unrevealed: '#52327a', revealed: '#221436' });
       const res = runWinterDefaultMigration('classic');
       expect(res.migrated).toBe(true);
-      expect(res.savedCustomPresets).toHaveLength(2);
+      expect(res.savedCustomPresets).toHaveLength(1);
       expect(res.savedCustomPresets[0]).toMatchObject({
-        slot: 'site',
-        label: 'Site UI #1',
-        unrevealed: '#2f374a',
-        revealed: '#1b202b',
-      });
-      expect(res.savedCustomPresets[1]).toMatchObject({
         slot: 'board',
         label: 'Board #1',
         unrevealed: '#52327a',
         revealed: '#221436',
       });
-      expect(loadColorsSynced()).toBe(true);
+      expect(loadColorsSynced()).toBe(false);
       expect(loadSiteColorPreset()).toBe('default');
       expect(loadBoardColorPreset()).toBe('default');
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
       expect(runWinterDefaultMigration('classic').migrated).toBe(false);
     }
 
-    // E. Independent board-only custom user (default site + custom board) -> saves Board #1 only.
+    // E. Independent user with carried-over unified custom preset as Site UI + custom Board -> saves Site UI #1 and Board #1, skips duplicates if already present.
     {
       createFakeDomEnvironment();
+      const carried = addCustomColorPreset('unified', { unrevealed: '#355c7d', revealed: '#182430' });
       saveColorsSynced(false);
-      saveSiteColorPreset('default');
+      saveSiteColorPreset(carried!.id);
       saveBoardColors({ unrevealed: '#2b5876', revealed: '#16222a' });
       const res = runWinterDefaultMigration('classic');
       expect(res.migrated).toBe(true);
-      expect(res.savedCustomPresets).toHaveLength(1);
+      expect(res.savedCustomPresets).toHaveLength(2);
       expect(res.savedCustomPresets[0]).toMatchObject({
+        slot: 'site',
+        label: 'Site UI #1',
+        unrevealed: '#355c7d',
+        revealed: '#182430',
+      });
+      expect(res.savedCustomPresets[1]).toMatchObject({
         slot: 'board',
         label: 'Board #1',
         unrevealed: '#2b5876',
         revealed: '#16222a',
       });
+      expect(loadColorsSynced()).toBe(false);
+      expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+
+      // When matching 'site' and 'board' presets already exist, no duplicates are created.
+      createFakeDomEnvironment();
+      const existingSite = addCustomColorPreset('site', { unrevealed: '#355c7d', revealed: '#182430' });
+      addCustomColorPreset('board', { unrevealed: '#2b5876', revealed: '#16222a' });
+      saveColorsSynced(false);
+      saveSiteColorPreset(existingSite!.id);
+      saveBoardColors({ unrevealed: '#2b5876', revealed: '#16222a' });
+      const dupRes = runWinterDefaultMigration('classic');
+      expect(dupRes.migrated).toBe(true);
+      expect(dupRes.savedCustomPresets).toEqual([]);
+      expect(loadCustomColorPresets()).toHaveLength(2);
+    }
+
+    // F. Device with legacy ms_comp_winter_default_migrated_v1='1' still runs winterThemeRolloutV1 once.
+    {
+      // F1. Winter Theme was disabled -> enables default deep_polar_night and resets colors to Default.
+      const env = createFakeDomEnvironment();
+      env.store.set('ms_comp_winter_default_migrated_v1', '1');
+      env.store.set(
+        WINTER_THEME_STORAGE_KEY,
+        JSON.stringify({ enabled: false, presetId: 'frozen_fjord', overrides: {}, intensity: {}, favorites: [] }),
+      );
+      saveSiteColorPreset('slate');
+      saveBoardColors({ unrevealed: '#3d4652', revealed: '#22272e' });
+      const res = runWinterDefaultMigration('classic');
+      expect(res.migrated).toBe(true);
+      expect(res.savedCustomPresets).toEqual([]);
+      expect(env.store.get(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY)).toBe('1');
+      expect(JSON.parse(env.store.get(WINTER_THEME_STORAGE_KEY)!)).toMatchObject({
+        enabled: true,
+        presetId: 'deep_polar_night',
+      });
+      expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+
+      // F2. Kept Winter Theme (frozen_fjord) was already enabled -> preserves frozen_fjord while resetting colors to Default.
+      const env2 = createFakeDomEnvironment();
+      env2.store.set('ms_comp_winter_default_migrated_v1', '1');
+      env2.store.set(
+        WINTER_THEME_STORAGE_KEY,
+        JSON.stringify({ enabled: true, presetId: 'frozen_fjord', overrides: {}, intensity: {}, favorites: ['alpine_whiteout'] }),
+      );
+      saveSiteColorPreset('sandstone');
+      saveBoardColors({ unrevealed: '#5a5247', revealed: '#2b2722' });
+      const res2 = runWinterDefaultMigration('classic');
+      expect(res2.migrated).toBe(true);
+      expect(res2.savedCustomPresets).toEqual([]);
+      expect(JSON.parse(env2.store.get(WINTER_THEME_STORAGE_KEY)!)).toMatchObject({
+        enabled: true,
+        presetId: 'frozen_fjord',
+        favorites: ['alpine_whiteout'],
+      });
+      expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
     }
   });
 

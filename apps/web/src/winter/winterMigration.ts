@@ -12,16 +12,16 @@ import {
   matchBoardColorPreset,
   normalizeHexColor,
   resolveColorPresetPair,
-  saveBoardColors,
   saveBoardColorPreset,
-  saveColorsSynced,
+  saveBoardColors,
   saveSiteColorPreset,
-  WINTER_DEFAULT_MIGRATION_STORAGE_KEY,
+  WINTER_THEME_ROLLOUT_V1_STORAGE_KEY,
   type CustomColorPreset,
   type CustomColorPresetSlot,
   type UiTheme,
 } from '../settings/preferences';
-import { WINTER_PRESET_MAP, WINTER_PRESETS } from './winterPresets';
+import { getWinterPalette } from './winterPalettes';
+import { getWinterPreset, WINTER_PRESET_MAP, WINTER_PRESETS } from './winterPresets';
 import {
   clampWinterIntensity,
   DEFAULT_WINTER_INTENSITY,
@@ -45,43 +45,90 @@ function hasMatchingPairInSlot(
   );
 }
 
+function isBuiltInOrStandardDefault(pair: {
+  readonly unrevealed: string;
+  readonly revealed: string;
+}): boolean {
+  if (matchBoardColorPreset(pair) !== null) return true;
+  const classic = getDefaultBoardColors('classic');
+  if (pair.unrevealed === classic.unrevealed && pair.revealed === classic.revealed) return true;
+  const clean = getDefaultBoardColors('clean');
+  return pair.unrevealed === clean.unrevealed && pair.revealed === clean.revealed;
+}
+
 /**
- * One-time migration that activates Winter Theme (including its palette) as the default
- * for all users while safely preserving any customized colors as saved custom presets.
+ * One-time rollout (`winterThemeRolloutV1`) that enables the default Winter Theme
+ * and resets active color selections to Default (which follows the active Winter Theme),
+ * while safely preserving any existing customized colors as custom presets.
  */
 export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): WinterMigrationResult {
   if (typeof window === 'undefined' || !window.localStorage) {
     return { migrated: false, savedCustomPresets: [] };
   }
   try {
-    if (window.localStorage.getItem(WINTER_DEFAULT_MIGRATION_STORAGE_KEY) === '1') {
+    if (window.localStorage.getItem(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY) === '1') {
       return { migrated: false, savedCustomPresets: [] };
     }
   } catch {
     return { migrated: false, savedCustomPresets: [] };
   }
 
+  let wasWinterEnabled = false;
+  let existingWinterPresetId: string | null = null;
+  let favorites: string[] = [];
+  let intensity: WinterIntensityConfig = { ...DEFAULT_WINTER_INTENSITY };
+
+  try {
+    const rawWinter = window.localStorage.getItem(WINTER_THEME_STORAGE_KEY);
+    if (rawWinter) {
+      const parsed = JSON.parse(rawWinter) as Record<string, unknown>;
+      wasWinterEnabled = Boolean(parsed.enabled);
+      if (typeof parsed.presetId === 'string' && WINTER_PRESET_MAP.has(parsed.presetId)) {
+        existingWinterPresetId = parsed.presetId;
+      }
+      if (Array.isArray(parsed.favorites)) {
+        favorites = Array.from(
+          new Set(
+            parsed.favorites.filter(
+              (id): id is string => typeof id === 'string' && WINTER_PRESET_MAP.has(id),
+            ),
+          ),
+        );
+      }
+      intensity = clampWinterIntensity(parsed.intensity as Partial<WinterIntensityConfig> | undefined);
+    }
+  } catch {
+    // ignore storage access or malformed JSON errors
+  }
+
+  const fallbackDefaults =
+    wasWinterEnabled && existingWinterPresetId
+      ? (() => {
+          const palette = getWinterPalette(getWinterPreset(existingWinterPresetId).paletteId);
+          return {
+            unrevealed: palette.boardUnrevealed,
+            revealed: palette.boardRevealed,
+          };
+        })()
+      : getDefaultBoardColors(uiTheme);
+
   const savedCustomPresets: CustomColorPreset[] = [];
   const colorsSynced = loadColorsSynced();
   const siteColorPreset = loadSiteColorPreset();
   const boardColors = loadBoardColors();
   const existingCustom = loadCustomColorPresets();
-  const defaults = getDefaultBoardColors(uiTheme);
 
   const boardBuiltInId = matchBoardColorPreset(boardColors);
   const boardEff = {
-    unrevealed: normalizeHexColor(boardColors.unrevealed) ?? defaults.unrevealed,
-    revealed: normalizeHexColor(boardColors.revealed) ?? defaults.revealed,
+    unrevealed: normalizeHexColor(boardColors.unrevealed) ?? fallbackDefaults.unrevealed,
+    revealed: normalizeHexColor(boardColors.revealed) ?? fallbackDefaults.revealed,
   };
   const sitePair = resolveColorPresetPair(siteColorPreset, existingCustom);
   const siteEff = {
-    unrevealed: sitePair?.unrevealed ?? defaults.unrevealed,
-    revealed: sitePair?.revealed ?? defaults.revealed,
+    unrevealed: sitePair?.unrevealed ?? fallbackDefaults.unrevealed,
+    revealed: sitePair?.revealed ?? fallbackDefaults.revealed,
   };
   const siteIsBuiltIn = isBuiltInSiteColorPresetId(siteColorPreset);
-  const areIdentical =
-    colorsSynced ||
-    (siteEff.unrevealed === boardEff.unrevealed && siteEff.revealed === boardEff.revealed);
 
   const maybeSavePreset = (
     slot: CustomColorPresetSlot,
@@ -99,56 +146,33 @@ export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): Win
     }
   };
 
-  if (areIdentical) {
-    if (boardBuiltInId === null || !siteIsBuiltIn) {
+  if (colorsSynced) {
+    if (boardBuiltInId === null && !isBuiltInOrStandardDefault(boardEff)) {
       maybeSavePreset('unified', boardEff);
     }
   } else {
-    if (siteColorPreset !== 'default' && boardBuiltInId !== 'default') {
+    if (!siteIsBuiltIn && !isBuiltInOrStandardDefault(siteEff)) {
       maybeSavePreset('site', siteEff);
+    }
+    if (boardBuiltInId === null && !isBuiltInOrStandardDefault(boardEff)) {
       maybeSavePreset('board', boardEff);
-    } else if (siteColorPreset === 'default' && boardBuiltInId === null) {
-      maybeSavePreset('board', boardEff);
-    } else if (!siteIsBuiltIn && boardBuiltInId === 'default') {
-      maybeSavePreset('site', siteEff);
     }
   }
 
-  // Reset active color settings to Default so Winter Theme's colors take full effect.
-  saveColorsSynced(true);
+  // Reset active color selection to Default while preserving synced vs. independent mode.
   saveSiteColorPreset(DEFAULT_SITE_COLOR_PRESET);
   saveBoardColorPreset('default');
   saveBoardColors(DEFAULT_BOARD_COLORS);
 
-  // Enable Winter Theme by default while preserving any already-selected kept preset.
+  // Enable the default Winter Theme preset if a kept Winter Theme is not already enabled.
+  const nextPresetId =
+    wasWinterEnabled && existingWinterPresetId ? existingWinterPresetId : WINTER_PRESETS[0]!.id;
   try {
-    const rawWinter = window.localStorage.getItem(WINTER_THEME_STORAGE_KEY);
-    let presetId = WINTER_PRESETS[0]!.id;
-    let favorites: string[] = [];
-    let intensity: WinterIntensityConfig = { ...DEFAULT_WINTER_INTENSITY };
-
-    if (rawWinter) {
-      const parsed = JSON.parse(rawWinter) as Record<string, unknown>;
-      if (typeof parsed.presetId === 'string' && WINTER_PRESET_MAP.has(parsed.presetId)) {
-        presetId = parsed.presetId;
-      }
-      if (Array.isArray(parsed.favorites)) {
-        favorites = Array.from(
-          new Set(
-            parsed.favorites.filter(
-              (id): id is string => typeof id === 'string' && WINTER_PRESET_MAP.has(id),
-            ),
-          ),
-        );
-      }
-      intensity = clampWinterIntensity(parsed.intensity as Partial<WinterIntensityConfig> | undefined);
-    }
-
     window.localStorage.setItem(
       WINTER_THEME_STORAGE_KEY,
       JSON.stringify({
         enabled: true,
-        presetId,
+        presetId: nextPresetId,
         overrides: {},
         intensity,
         favorites,
@@ -159,7 +183,7 @@ export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): Win
   }
 
   try {
-    window.localStorage.setItem(WINTER_DEFAULT_MIGRATION_STORAGE_KEY, '1');
+    window.localStorage.setItem(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY, '1');
   } catch {
     // ignore storage access errors
   }

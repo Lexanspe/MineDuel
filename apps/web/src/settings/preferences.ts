@@ -35,7 +35,7 @@ const LOBBY_RANKED_STORAGE_KEY = 'ms_comp_lobby_ranked';
 const SOLO_PREFS_STORAGE_KEY = 'ms_comp_solo_prefs';
 export const PENDING_SETTINGS_SYNC_KEY = 'ms_comp_pending_settings_sync';
 export const CUSTOM_COLOR_PRESETS_STORAGE_KEY = 'ms_comp_custom_color_presets_v1';
-export const WINTER_DEFAULT_MIGRATION_STORAGE_KEY = 'ms_comp_winter_default_migrated_v1';
+export const WINTER_THEME_ROLLOUT_V1_STORAGE_KEY = 'winterThemeRolloutV1';
 
 export type CustomColorPresetSlot = 'unified' | 'site' | 'board';
 
