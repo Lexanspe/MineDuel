@@ -21,7 +21,7 @@ import {
   saveBoardColors,
   saveColorsSynced,
   saveSiteColorPreset,
-  WINTER_THEME_ROLLOUT_V1_STORAGE_KEY,
+  WINTER_THEME_ROLLOUT_STORAGE_KEY,
 } from '../../apps/web/src/settings/preferences';
 import { SoloGameSession } from '../../apps/web/src/solo/soloEngine';
 import { DebugLabViewController } from '../../apps/web/src/views/debugLabView';
@@ -587,14 +587,14 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     reloadedOff.destroy();
   });
 
-  it('runs one-time winterThemeRolloutV1 migration, saves custom colors without duplicates, preserves colorsSynced and active Winter presets, and never overwrites later choices', () => {
+  it('runs one-time winterThemeRolloutV2 migration, saves custom colors without duplicates, preserves colorsSynced and favorites, sets deep_polar_night, and never overwrites later choices', () => {
     // A. Fresh/default user -> enables Winter Theme, saves 0 custom presets, never overwrites later choices.
     {
       const env = createFakeDomEnvironment();
       const res = runWinterDefaultMigration('classic');
       expect(res.migrated).toBe(true);
       expect(res.savedCustomPresets).toEqual([]);
-      expect(env.store.get(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY)).toBe('1');
+      expect(env.store.get(WINTER_THEME_ROLLOUT_STORAGE_KEY)).toBe('1');
       const storedWinter = JSON.parse(env.store.get(WINTER_THEME_STORAGE_KEY)!) as { enabled: boolean; presetId: string };
       expect(storedWinter.enabled).toBe(true);
       expect(storedWinter.presetId).toBe('deep_polar_night');
@@ -641,7 +641,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       expect(res2.migrated).toBe(true);
       expect(res2.savedCustomPresets).toHaveLength(1);
       expect(res2.savedCustomPresets[0]?.label).toBe('Custom #2');
-      expect(env2.store.get(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY)).toBe('1');
+      expect(env2.store.get(WINTER_THEME_ROLLOUT_STORAGE_KEY)).toBe('1');
     }
 
     // C. Synced built-in preset user (forest) or already-saved matching custom preset -> saves 0 duplicates, resets to Default.
@@ -731,9 +731,9 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       expect(loadCustomColorPresets()).toHaveLength(2);
     }
 
-    // F. Device with legacy ms_comp_winter_default_migrated_v1='1' still runs winterThemeRolloutV1 once.
+    // F. Device with legacy rollout flags still runs winterThemeRolloutV2 once and sets deep_polar_night.
     {
-      // F1. Winter Theme was disabled -> enables default deep_polar_night and resets colors to Default.
+      // F1. Legacy ms_comp_winter_default_migrated_v1='1' with Winter Theme disabled -> enables deep_polar_night and resets colors to Default.
       const env = createFakeDomEnvironment();
       env.store.set('ms_comp_winter_default_migrated_v1', '1');
       env.store.set(
@@ -745,7 +745,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       const res = runWinterDefaultMigration('classic');
       expect(res.migrated).toBe(true);
       expect(res.savedCustomPresets).toEqual([]);
-      expect(env.store.get(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY)).toBe('1');
+      expect(env.store.get(WINTER_THEME_ROLLOUT_STORAGE_KEY)).toBe('1');
       expect(JSON.parse(env.store.get(WINTER_THEME_STORAGE_KEY)!)).toMatchObject({
         enabled: true,
         presetId: 'deep_polar_night',
@@ -753,9 +753,9 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       expect(loadSiteColorPreset()).toBe('default');
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
 
-      // F2. Kept Winter Theme (frozen_fjord) was already enabled -> preserves frozen_fjord while resetting colors to Default.
+      // F2. Previous winterThemeRolloutV1='1' with frozen_fjord enabled -> switches to default deep_polar_night, resets colors to Default, preserves favorites, and never overwrites later choices.
       const env2 = createFakeDomEnvironment();
-      env2.store.set('ms_comp_winter_default_migrated_v1', '1');
+      env2.store.set('winterThemeRolloutV1', '1');
       env2.store.set(
         WINTER_THEME_STORAGE_KEY,
         JSON.stringify({ enabled: true, presetId: 'frozen_fjord', overrides: {}, intensity: {}, favorites: ['alpine_whiteout'] }),
@@ -765,13 +765,25 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       const res2 = runWinterDefaultMigration('classic');
       expect(res2.migrated).toBe(true);
       expect(res2.savedCustomPresets).toEqual([]);
+      expect(env2.store.get(WINTER_THEME_ROLLOUT_STORAGE_KEY)).toBe('1');
       expect(JSON.parse(env2.store.get(WINTER_THEME_STORAGE_KEY)!)).toMatchObject({
         enabled: true,
-        presetId: 'frozen_fjord',
+        presetId: 'deep_polar_night',
         favorites: ['alpine_whiteout'],
       });
       expect(loadSiteColorPreset()).toBe('default');
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+
+      // Switching back to frozen_fjord afterward is never overwritten by subsequent calls.
+      env2.store.set(
+        WINTER_THEME_STORAGE_KEY,
+        JSON.stringify({ enabled: true, presetId: 'frozen_fjord', overrides: {}, intensity: {}, favorites: ['alpine_whiteout'] }),
+      );
+      expect(runWinterDefaultMigration('classic')).toEqual({ migrated: false, savedCustomPresets: [] });
+      expect(JSON.parse(env2.store.get(WINTER_THEME_STORAGE_KEY)!)).toMatchObject({
+        enabled: true,
+        presetId: 'frozen_fjord',
+      });
     }
   });
 

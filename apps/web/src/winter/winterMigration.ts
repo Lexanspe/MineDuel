@@ -15,7 +15,7 @@ import {
   saveBoardColorPreset,
   saveBoardColors,
   saveSiteColorPreset,
-  WINTER_THEME_ROLLOUT_V1_STORAGE_KEY,
+  WINTER_THEME_ROLLOUT_STORAGE_KEY,
   type CustomColorPreset,
   type CustomColorPresetSlot,
   type UiTheme,
@@ -57,16 +57,17 @@ function isBuiltInOrStandardDefault(pair: {
 }
 
 /**
- * One-time rollout (`winterThemeRolloutV1`) that enables the default Winter Theme
- * and resets active color selections to Default (which follows the active Winter Theme),
- * while safely preserving any existing customized colors as custom presets.
+ * One-time rollout (`winterThemeRolloutV2`) that enables the default Winter Theme
+ * (`deep_polar_night`) and resets active color selections to Default (which follows
+ * the active Winter Theme), while safely preserving any existing customized colors
+ * as custom presets.
  */
 export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): WinterMigrationResult {
   if (typeof window === 'undefined' || !window.localStorage) {
     return { migrated: false, savedCustomPresets: [] };
   }
   try {
-    if (window.localStorage.getItem(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY) === '1') {
+    if (window.localStorage.getItem(WINTER_THEME_ROLLOUT_STORAGE_KEY) === '1') {
       return { migrated: false, savedCustomPresets: [] };
     }
   } catch {
@@ -164,15 +165,13 @@ export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): Win
   saveBoardColorPreset('default');
   saveBoardColors(DEFAULT_BOARD_COLORS);
 
-  // Enable the default Winter Theme preset if a kept Winter Theme is not already enabled.
-  const nextPresetId =
-    wasWinterEnabled && existingWinterPresetId ? existingWinterPresetId : WINTER_PRESETS[0]!.id;
+  // Always activate the default Winter Theme preset (deep_polar_night) for this rollout.
   try {
     window.localStorage.setItem(
       WINTER_THEME_STORAGE_KEY,
       JSON.stringify({
         enabled: true,
-        presetId: nextPresetId,
+        presetId: WINTER_PRESETS[0]!.id,
         overrides: {},
         intensity,
         favorites,
@@ -183,7 +182,7 @@ export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): Win
   }
 
   try {
-    window.localStorage.setItem(WINTER_THEME_ROLLOUT_V1_STORAGE_KEY, '1');
+    window.localStorage.setItem(WINTER_THEME_ROLLOUT_STORAGE_KEY, '1');
   } catch {
     // ignore storage access errors
   }
