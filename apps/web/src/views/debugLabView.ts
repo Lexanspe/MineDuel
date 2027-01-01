@@ -40,10 +40,13 @@ import {
   replaySpeedToSliderIndex,
   sliderIndexToReplaySpeed,
 } from './replayView';
+import { WinterLabPanelController } from '../winter/winterLabPanel';
 
 const DEBUG_ENDGAME_MAX_MS = 2600;
 
 export class DebugLabViewController {
+  private activeTab: 'winter' | 'scenarios' = 'winter';
+  private readonly winterLab: WinterLabPanelController;
   private scenarioId: DebugScenarioId = 'warn_50_70';
   private audioFocus: DebugAudioFocus = 'both';
   private offsetMs = 0;
@@ -103,7 +106,17 @@ export class DebugLabViewController {
     private readonly getNumberColorMode?: () => NumberColorMode,
     private readonly isDangerAlertEnabled?: () => boolean,
     private readonly isExternalModalOpen?: () => boolean,
-  ) {}
+    onToggleUiTheme?: () => void,
+  ) {
+    this.winterLab = new WinterLabPanelController(
+      isAnimationsEnabled,
+      sound,
+      getUiTheme,
+      getBoardColors,
+      getNumberColorMode,
+      onToggleUiTheme,
+    );
+  }
 
   private getActiveScenario(): DebugScenarioDefinition {
     return getDebugScenario(this.scenarioId);
@@ -116,24 +129,35 @@ export class DebugLabViewController {
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
     this.renderers.A?.setUiTheme(theme);
     this.renderers.B?.setUiTheme(theme);
+    this.winterLab.setUiTheme(theme, root);
     this.paintFrame(root, false);
   }
 
   setBoardColors(colors: BoardColors, root: HTMLElement): void {
     this.renderers.A?.setBoardColors(colors);
     this.renderers.B?.setBoardColors(colors);
+    this.winterLab.setBoardColors(colors, root);
     this.paintFrame(root, false);
   }
 
   setNumberColorMode(mode: NumberColorMode, root: HTMLElement): void {
     this.renderers.A?.setNumberColorMode(mode);
     this.renderers.B?.setNumberColorMode(mode);
+    this.winterLab.setNumberColorMode(mode, root);
     this.paintFrame(root, false);
   }
 
   setAnimationsEnabled(enabled: boolean, root: HTMLElement): void {
     this.renderers.A?.setAnimationsEnabled(enabled);
     this.renderers.B?.setAnimationsEnabled(enabled);
+    this.winterLab.setAnimationsEnabled(enabled, root);
+    this.paintFrame(root, false);
+  }
+
+  refreshTheme(root: HTMLElement): void {
+    this.renderers.A?.refreshTheme();
+    this.renderers.B?.refreshTheme();
+    this.winterLab.refreshTheme(root);
     this.paintFrame(root, false);
   }
 
@@ -209,6 +233,7 @@ export class DebugLabViewController {
     this.renderers.A?.destroy();
     this.renderers.B?.destroy();
     this.renderers = { A: null, B: null };
+    this.winterLab.destroy();
   }
 
   private ensureRenderer(side: 'A' | 'B', canvas: HTMLCanvasElement): BoardRenderer {
@@ -628,70 +653,105 @@ export class DebugLabViewController {
     `;
   }
 
+  private syncTabUi(root: HTMLElement): void {
+    root.querySelectorAll<HTMLButtonElement>('[data-debug-tab]')?.forEach((btn) => {
+      const active = btn.dataset.debugTab === this.activeTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const winterPanel = root.querySelector('[data-debug-panel="winter"]') as HTMLElement | null;
+    const scenarioPanel = root.querySelector('[data-debug-panel="scenarios"]') as HTMLElement | null;
+    if (winterPanel) winterPanel.hidden = this.activeTab !== 'winter';
+    if (scenarioPanel) scenarioPanel.hidden = this.activeTab !== 'scenarios';
+    const modePill = root.querySelector('#debug-scenario-mode-pill') as HTMLElement | null;
+    if (modePill) modePill.hidden = this.activeTab !== 'scenarios';
+    const localPill = root.querySelector('#debug-local-pill') as HTMLElement | null;
+    if (localPill) localPill.hidden = this.activeTab !== 'scenarios';
+  }
+
+  getActiveTab(): 'winter' | 'scenarios' {
+    return this.activeTab;
+  }
+
+  setActiveTab(tab: 'winter' | 'scenarios'): void {
+    this.activeTab = tab;
+  }
+
   render(): string {
     const scenario = this.getActiveScenario();
     const speedLabel = formatReplaySpeed(this.speed);
+    const isWinter = this.activeTab === 'winter';
 
     return `
       <div class="debug-lab-page stack" id="debug-lab-root">
         <div class="debug-lab-topbar">
-          <div class="row" style="gap:8px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
             <button type="button" class="btn btn-sm" id="btn-debug-back">← Back</button>
-            <h1 class="debug-lab-title">Debug Scenario Sandbox</h1>
-            <span class="pill is-active">Local Synthetic</span>
-            <span class="pill mono" id="debug-scenario-mode-pill">${scenario.mode === 'classic' ? 'Classic' : 'No-Guess'}</span>
+            <h1 class="debug-lab-title">Debug Lab</h1>
+            <div class="seg-control seg-control-compact debug-lab-tabs" role="tablist" aria-label="Debug Lab sections">
+              <button type="button" role="tab" class="seg-btn${isWinter ? ' is-active' : ''}" id="tab-debug-winter" data-debug-tab="winter" aria-selected="${isWinter ? 'true' : 'false'}">Winter Theme Lab</button>
+              <button type="button" role="tab" class="seg-btn${!isWinter ? ' is-active' : ''}" id="tab-debug-scenarios" data-debug-tab="scenarios" aria-selected="${!isWinter ? 'true' : 'false'}">Scenario Sandbox</button>
+            </div>
+            <span class="pill is-active" id="debug-local-pill"${isWinter ? ' hidden' : ''}>Local Synthetic</span>
+            <span class="pill mono" id="debug-scenario-mode-pill"${isWinter ? ' hidden' : ''}>${scenario.mode === 'classic' ? 'Classic' : 'No-Guess'}</span>
           </div>
         </div>
 
-        <section class="play-card debug-scenarios-card" aria-label="Test scenarios">
-          <div class="debug-scenario-list" role="group" aria-label="Select debug scenario">
-            ${DEBUG_SCENARIOS.map((s) => {
-              const active = s.id === scenario.id;
-              return `<button type="button" class="filter-chip debug-scenario-btn${active ? ' is-active' : ''}" data-debug-scenario="${s.id}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(s.title)}</button>`;
-            }).join('')}
-          </div>
-          <p class="muted debug-scenario-summary" id="debug-scenario-summary">${escapeHtml(scenario.summary)}</p>
-        </section>
+        <div class="stack" data-debug-panel="winter" role="tabpanel" aria-labelledby="tab-debug-winter"${isWinter ? '' : ' hidden'}>
+          ${this.winterLab.render()}
+        </div>
 
-        <section class="play-card debug-controls-card" aria-label="Sandbox controls">
-          <div class="replay-controls${this.playing ? ' is-playing' : ''}">
-            <button type="button" class="btn btn-primary btn-sm replay-play-btn${this.playing ? ' is-playing' : ''}" id="btn-debug-play">${renderReplayPlayButtonContent(this.playing)}</button>
-            <button type="button" class="btn btn-sm" id="btn-debug-restart">Restart</button>
-            <input type="range" id="debug-scrubber" min="0" max="${Math.max(1, Math.round(scenario.durationMs))}" value="${Math.round(this.offsetMs)}" aria-label="Scenario timeline" />
-            <span class="mono" id="debug-time" style="font-size:12.5px">${formatTimeMs(this.offsetMs, 2)} / ${formatTimeMs(scenario.durationMs, 2)}</span>
-            <div class="replay-speed-control" role="group" aria-label="Playback speed">
-              <label class="replay-speed-label muted" for="debug-speed-slider">Speed</label>
-              <input
-                type="range"
-                class="replay-speed-slider"
-                id="debug-speed-slider"
-                min="0"
-                max="${REPLAY_SPEED_STOPS.length - 1}"
-                step="1"
-                value="${replaySpeedToSliderIndex(this.speed)}"
-                aria-label="Playback speed"
-                aria-valuetext="${speedLabel}"
-              />
-              <span class="mono replay-speed-value" id="debug-speed-value">${speedLabel}</span>
+        <div class="stack" data-debug-panel="scenarios" role="tabpanel" aria-labelledby="tab-debug-scenarios"${!isWinter ? '' : ' hidden'}>
+          <section class="play-card debug-scenarios-card" aria-label="Test scenarios">
+            <div class="debug-scenario-list" role="group" aria-label="Select debug scenario">
+              ${DEBUG_SCENARIOS.map((s) => {
+                const active = s.id === scenario.id;
+                return `<button type="button" class="filter-chip debug-scenario-btn${active ? ' is-active' : ''}" data-debug-scenario="${s.id}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(s.title)}</button>`;
+              }).join('')}
             </div>
-          </div>
+            <p class="muted debug-scenario-summary" id="debug-scenario-summary">${escapeHtml(scenario.summary)}</p>
+          </section>
 
-          <div class="debug-toolbar-row">
-            <div class="debug-audio-focus-wrap">
-              <span class="settings-group-label" style="margin:0">Audio Focus</span>
-              <div class="seg-control seg-control-3 debug-audio-focus-control" role="group" aria-label="Audio focus">
-                <button type="button" class="seg-btn${this.audioFocus === 'A' ? ' is-active' : ''}" data-debug-audio="A" aria-pressed="${this.audioFocus === 'A' ? 'true' : 'false'}">Player A</button>
-                <button type="button" class="seg-btn${this.audioFocus === 'both' ? ' is-active' : ''}" data-debug-audio="both" aria-pressed="${this.audioFocus === 'both' ? 'true' : 'false'}">Both</button>
-                <button type="button" class="seg-btn${this.audioFocus === 'B' ? ' is-active' : ''}" data-debug-audio="B" aria-pressed="${this.audioFocus === 'B' ? 'true' : 'false'}">Player B</button>
+          <section class="play-card debug-controls-card" aria-label="Sandbox controls">
+            <div class="replay-controls${this.playing ? ' is-playing' : ''}">
+              <button type="button" class="btn btn-primary btn-sm replay-play-btn${this.playing ? ' is-playing' : ''}" id="btn-debug-play">${renderReplayPlayButtonContent(this.playing)}</button>
+              <button type="button" class="btn btn-sm" id="btn-debug-restart">Restart</button>
+              <input type="range" id="debug-scrubber" min="0" max="${Math.max(1, Math.round(scenario.durationMs))}" value="${Math.round(this.offsetMs)}" aria-label="Scenario timeline" />
+              <span class="mono" id="debug-time" style="font-size:12.5px">${formatTimeMs(this.offsetMs, 2)} / ${formatTimeMs(scenario.durationMs, 2)}</span>
+              <div class="replay-speed-control" role="group" aria-label="Playback speed">
+                <label class="replay-speed-label muted" for="debug-speed-slider">Speed</label>
+                <input
+                  type="range"
+                  class="replay-speed-slider"
+                  id="debug-speed-slider"
+                  min="0"
+                  max="${REPLAY_SPEED_STOPS.length - 1}"
+                  step="1"
+                  value="${replaySpeedToSliderIndex(this.speed)}"
+                  aria-label="Playback speed"
+                  aria-valuetext="${speedLabel}"
+                />
+                <span class="mono replay-speed-value" id="debug-speed-value">${speedLabel}</span>
               </div>
             </div>
-            <div class="debug-event-caption mono muted" id="debug-event-caption"></div>
-          </div>
-        </section>
 
-        <div class="debug-pov-grid">
-          ${this.renderPovPanel('A', scenario)}
-          ${this.renderPovPanel('B', scenario)}
+            <div class="debug-toolbar-row">
+              <div class="debug-audio-focus-wrap">
+                <span class="settings-group-label" style="margin:0">Audio Focus</span>
+                <div class="seg-control seg-control-3 debug-audio-focus-control" role="group" aria-label="Audio focus">
+                  <button type="button" class="seg-btn${this.audioFocus === 'A' ? ' is-active' : ''}" data-debug-audio="A" aria-pressed="${this.audioFocus === 'A' ? 'true' : 'false'}">Player A</button>
+                  <button type="button" class="seg-btn${this.audioFocus === 'both' ? ' is-active' : ''}" data-debug-audio="both" aria-pressed="${this.audioFocus === 'both' ? 'true' : 'false'}">Both</button>
+                  <button type="button" class="seg-btn${this.audioFocus === 'B' ? ' is-active' : ''}" data-debug-audio="B" aria-pressed="${this.audioFocus === 'B' ? 'true' : 'false'}">Player B</button>
+                </div>
+              </div>
+              <div class="debug-event-caption mono muted" id="debug-event-caption"></div>
+            </div>
+          </section>
+
+          <div class="debug-pov-grid">
+            ${this.renderPovPanel('A', scenario)}
+            ${this.renderPovPanel('B', scenario)}
+          </div>
         </div>
       </div>
     `;
@@ -713,6 +773,22 @@ export class DebugLabViewController {
     root.querySelector('#btn-debug-back')?.addEventListener('click', () => {
       this.stopPlaybackRaf();
       this.onBack();
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-debug-tab]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.debugTab;
+        if (next !== 'winter' && next !== 'scenarios') return;
+        if (this.activeTab === next) return;
+        this.activeTab = next;
+        if (next !== 'scenarios') {
+          this.stopPlaybackRaf();
+          this.syncControls(root);
+        } else {
+          this.paintFrame(root, false);
+        }
+        this.syncTabUi(root);
+      });
     });
 
     root.querySelectorAll<HTMLButtonElement>('[data-debug-scenario]').forEach((btn) => {
@@ -776,6 +852,7 @@ export class DebugLabViewController {
 
     if (typeof window !== 'undefined') {
       this.keydownHandler = (ev: KeyboardEvent) => {
+        if (this.activeTab !== 'scenarios') return;
         if (ev.code !== 'Space' && ev.key !== ' ') return;
         if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
         if (isTextEntryEventTarget(ev.target) || isImeComposingKeyEvent(ev)) return;
@@ -790,6 +867,8 @@ export class DebugLabViewController {
       window.addEventListener('keydown', this.keydownHandler);
     }
 
+    this.winterLab.bind(root);
+    this.syncTabUi(root);
     this.syncAudioFocusUi(root);
     this.paintFrame(root, false);
   }

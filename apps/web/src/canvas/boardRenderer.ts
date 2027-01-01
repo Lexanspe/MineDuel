@@ -38,6 +38,11 @@ import {
 } from './boardInput';
 import { BoardTouchController, type TouchSample } from './boardTouch';
 import { easeOutResultCurve } from '../views/resultTransition';
+import {
+  getActiveWinterBoardTheme,
+  resolveWinterBoardPalette,
+  WinterBoardFxState,
+} from '../winter/winterBoardFx';
 
 export const CLEAN_BOARD_BG = '#262522';
 export const CLEAN_HIDDEN_BG = '#35332f';
@@ -577,6 +582,7 @@ export class BoardRenderer {
   private resizeObserver: ResizeObserver | null = null;
   private lastObservedVpW = 0;
   private lastObservedVpH = 0;
+  private readonly winterFx = new WinterBoardFxState();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -689,7 +695,35 @@ export class BoardRenderer {
 
   resetAnimations(): void {
     this.anim.reset();
+    this.winterFx.reset();
     this.clearShakeTransform();
+  }
+
+  refreshTheme(): void {
+    this.rerenderLast();
+  }
+
+  triggerWinterTestEffect(
+    kind: 'reveal' | 'chord' | 'flag' | 'win' | 'fail',
+    cellIndex?: number,
+  ): void {
+    const winter = getActiveWinterBoardTheme();
+    if (!winter || !this.lastData) return;
+    const w = this.lastData.width;
+    const h = this.lastData.height;
+    const gx = cellIndex !== undefined ? cellIndex % w : Math.floor(w / 2);
+    const gy = cellIndex !== undefined ? Math.floor(cellIndex / w) : Math.floor(h / 2);
+    this.winterFx.triggerManualEffect(
+      kind,
+      gx,
+      gy,
+      w,
+      h,
+      this.cellSize || 24,
+      performance.now(),
+      winter,
+    );
+    this.rerenderLast();
   }
 
   triggerRoundFinish(outcome: BoardFinishOutcome, nowMs = performance.now()): void {
@@ -697,10 +731,21 @@ export class BoardRenderer {
       this.anim.setEnabled(this.callbacks.isAnimationsEnabled());
     }
     this.anim.triggerRoundFinish(outcome, nowMs);
+    const winter = getActiveWinterBoardTheme();
+    if (winter && this.anim.isEnabled()) {
+      this.winterFx.triggerFinish(
+        outcome,
+        nowMs,
+        winter,
+        this.boardWidth,
+        this.boardHeight,
+        this.cellSize || 24,
+      );
+    }
   }
 
   hasActiveAnimations(nowMs = performance.now()): boolean {
-    return this.anim.hasActive(nowMs);
+    return this.anim.hasActive(nowMs) || this.winterFx.hasActive(nowMs);
   }
 
   getZoom(): number {
@@ -1293,6 +1338,7 @@ export class BoardRenderer {
     this.cancelScheduledCameraRender();
     this.cancelCameraAnimation();
     this.stopMiddlePan();
+    this.winterFx.reset();
     this.clearShakeTransform();
     this.cameraInputLocked = false;
     this.resizeObserver?.disconnect();
@@ -1830,7 +1876,10 @@ export class BoardRenderer {
           : 'default';
 
     const isClean = this.uiTheme === 'clean';
-    const palette = resolveBoardPalette(this.uiTheme, this.boardColors, this.numberColorMode);
+    const winter = getActiveWinterBoardTheme();
+    const palette = winter
+      ? resolveWinterBoardPalette(this.uiTheme, this.numberColorMode, winter)
+      : resolveBoardPalette(this.uiTheme, this.boardColors, this.numberColorMode);
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
     const baseSize =
       this.interactive && isNarrow
@@ -1933,13 +1982,28 @@ export class BoardRenderer {
       ctx.clearRect(0, 0, cssW, cssH);
     }
 
+    if (winter) {
+      this.winterFx.syncCells(
+        boardKey,
+        effectiveCells,
+        data.width,
+        baseSize,
+        nowMs,
+        winter,
+        this.anim.isEnabled(),
+      );
+    }
+
     const effect = this.anim.getBoardEffect(nowMs);
+    const extraShake = winter ? this.winterFx.getExtraShake(nowMs) : { x: 0, y: 0 };
+    const totalShakeX = effect.shakeX + extraShake.x;
+    const totalShakeY = effect.shakeY + extraShake.y;
     const finish = this.anim.getRoundFinish(nowMs);
 
     // Apply damped micro screen-shake to the outer board frame so the border shakes with the grid.
     if (this.shakeTargetEl) {
-      if (effect.shakeX !== 0 || effect.shakeY !== 0) {
-        this.shakeTargetEl.style.transform = `translate3d(${effect.shakeX.toFixed(2)}px, ${effect.shakeY.toFixed(2)}px, 0)`;
+      if (totalShakeX !== 0 || totalShakeY !== 0) {
+        this.shakeTargetEl.style.transform = `translate3d(${totalShakeX.toFixed(2)}px, ${totalShakeY.toFixed(2)}px, 0)`;
         this.shakeApplied = true;
       } else {
         this.clearShakeTransform();
@@ -2124,11 +2188,11 @@ export class BoardRenderer {
                 ctx.globalAlpha = Math.min(1, 0.15 + p * 0.85);
                 ctx.translate(px + s / 2, py + s / 2);
                 ctx.scale(scale, scale);
-                this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
+                this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole, palette.classicFlagCloth);
                 ctx.restore();
               }
             } else {
-              this.drawFlag(ctx, px, py, s, palette.classicFlagPole);
+              this.drawFlag(ctx, px, py, s, palette.classicFlagPole, palette.classicFlagCloth);
             }
           } else if (cellAnim && cellAnim.type === 'flag_remove') {
             const scale = 1 - 0.55 * cellAnim.progress;
@@ -2136,7 +2200,7 @@ export class BoardRenderer {
             ctx.globalAlpha = 0.85 * (1 - cellAnim.progress);
             ctx.translate(px + s / 2, py + s / 2);
             ctx.scale(scale, scale);
-            this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole);
+            this.drawFlag(ctx, -s / 2, -s / 2, s, palette.classicFlagPole, palette.classicFlagCloth);
             ctx.restore();
           }
 
@@ -2188,6 +2252,26 @@ export class BoardRenderer {
         }
       }
       }
+    }
+
+    if (winter) {
+      this.winterFx.renderBoardPattern(
+        ctx,
+        renderData.cells,
+        renderData.width,
+        renderData.height,
+        palette,
+        winter,
+        s,
+        cssW,
+        cssH,
+        visMinX,
+        visMaxX,
+        visMinY,
+        visMaxY,
+        activeHover,
+        nowMs,
+      );
     }
 
     // Highlight exact starting cell & 3x3 guaranteed safe area during countdown.
@@ -2305,6 +2389,10 @@ export class BoardRenderer {
       ctx.strokeStyle = `rgba(${rgb}, ${(0.32 * finish.frameAlpha).toFixed(3)})`;
       ctx.lineWidth = 1;
       ctx.strokeRect(3.5, 3.5, cssW - 7, cssH - 7);
+    }
+
+    if (winter) {
+      this.winterFx.renderEffects(ctx, winter, cssW, cssH, nowMs);
     }
 
     if (this.interactive) {

@@ -50,6 +50,7 @@ export interface ResolvedBoardPalette {
   readonly classicRevealedBg: string;
   readonly classicRevealedStroke: string;
   readonly classicFlagPole: string;
+  readonly classicFlagCloth: string;
   readonly classicLockedFlagBg: string;
   readonly classicLockedFlagPole: string;
   readonly classicLockedFlagCloth: string;
@@ -222,6 +223,7 @@ export function resolveBoardPalette(
     classicRevealedBg,
     classicRevealedStroke,
     classicFlagPole,
+    classicFlagCloth: '#ca3431',
     classicLockedFlagBg,
     classicLockedFlagPole,
     classicLockedFlagCloth,

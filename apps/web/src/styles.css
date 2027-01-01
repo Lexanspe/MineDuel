@@ -11331,3 +11331,681 @@ body.replay-inspect-open {
   font-size: 12px;
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   Winter Theme Lab UI (Debug Lab)
+   ========================================================================== */
+.debug-lab-tabs {
+  min-width: 240px;
+}
+
+.winter-lab-wrap {
+  gap: 12px;
+}
+
+.winter-quick-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+}
+
+.winter-quick-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.winter-quick-status {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.winter-quick-status strong {
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.winter-active-sub {
+  font-size: 11px;
+}
+
+.winter-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.winter-workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 380px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.winter-sandbox-card,
+.winter-mixer-card,
+.winter-catalog-card {
+  min-width: 0;
+  gap: 10px;
+}
+
+.winter-sandbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.winter-sandbox-viewport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.winter-fx-test-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.winter-fx-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.winter-sfx-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--warn);
+}
+
+.winter-override-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.winter-select-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.winter-select {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-inset);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.winter-select:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.winter-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text);
+  padding: 4px 0;
+}
+
+.winter-sliders-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.winter-slider-row {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.winter-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.winter-slider-row span {
+  text-align: right;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.winter-catalog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.winter-cat-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.winter-cat-chip {
+  width: auto;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.winter-chip-count {
+  opacity: 0.7;
+  font-size: 10.5px;
+}
+
+.winter-search-input {
+  flex: 1 1 220px;
+  max-width: 320px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-inset);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.winter-search-input:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.winter-preset-count {
+  font-size: 11px;
+}
+
+.winter-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.winter-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+
+@media (hover: hover) {
+  .winter-preset-card:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-hover);
+  }
+}
+
+.winter-preset-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.winter-preset-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.winter-preset-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.winter-preset-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.winter-preset-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.winter-cat-tag,
+.winter-active-badge {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.winter-active-badge {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 700;
+}
+
+.winter-fav-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.winter-fav-btn.is-fav {
+  color: var(--warn);
+}
+
+@media (hover: hover) {
+  .winter-fav-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--warn);
+  }
+}
+
+.winter-swatch-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  height: 8px;
+  border-radius: 2px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.winter-preset-vibe {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.winter-preset-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+}
+
+.winter-layer-chip {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.winter-empty-state {
+  grid-column: 1 / -1;
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+}
+
+@media (max-width: 960px) {
+  .winter-workbench-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .winter-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .winter-quick-bar {
+    position: static;
+    padding: 10px;
+  }
+
+  .winter-override-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .winter-preset-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .winter-search-input {
+    max-width: none;
+    width: 100%;
+  }
+
+  .winter-slider-row {
+    grid-template-columns: 98px minmax(0, 1fr) 44px;
+    gap: 8px;
+  }
+}
+
+/* ==========================================================================
+   Global Winter Theme Engine (Strictly Scoped Behind Debug Lab Toggle)
+   ========================================================================== */
+#winter-backdrop-layer,
+#winter-fx-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#winter-backdrop-layer {
+  z-index: 0;
+}
+
+#winter-fx-layer {
+  z-index: 75;
+  transition: opacity 220ms ease;
+}
+
+#winter-fx-layer.is-gameplay {
+  opacity: 0.45;
+}
+
+#winter-snow-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#winter-accent-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+html[data-winter-theme='active'] #app {
+  position: relative;
+  z-index: 1;
+}
+
+/* Surface styles */
+html[data-winter-theme='active'][data-winter-surface='frosted_glass'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='frosted_glass'] .card,
+html[data-winter-theme='active'][data-winter-surface='frosted_glass'] .modal {
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  backdrop-filter: blur(calc(10px * var(--winter-glow-strength, 1))) saturate(1.18);
+  -webkit-backdrop-filter: blur(calc(10px * var(--winter-glow-strength, 1))) saturate(1.18);
+  border-color: color-mix(in srgb, var(--winter-frost-tint, #cce8ff) 24%, var(--border));
+}
+
+html[data-winter-theme='active'][data-winter-surface='frosted_glass'] .desktop-sidebar,
+html[data-winter-theme='active'][data-winter-surface='frosted_glass'] .bottom-nav {
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  backdrop-filter: blur(calc(12px * var(--winter-glow-strength, 1)));
+  -webkit-backdrop-filter: blur(calc(12px * var(--winter-glow-strength, 1)));
+}
+
+html[data-winter-theme='active'][data-winter-surface='obsidian_ice'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='obsidian_ice'] .card,
+html[data-winter-theme='active'][data-winter-surface='obsidian_ice'] .modal {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--winter-glow) 8%, var(--surface)) 0%, var(--surface) 45%, var(--surface-inset) 100%);
+  border-color: color-mix(in srgb, var(--winter-glow) 28%, var(--border-strong));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+html[data-winter-theme='active'][data-winter-surface='cozy_wood'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='cozy_wood'] .card,
+html[data-winter-theme='active'][data-winter-surface='cozy_wood'] .modal {
+  border-radius: 6px;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  box-shadow: inset 0 1px 0 rgba(255, 232, 200, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.3);
+}
+
+html[data-winter-theme='active'][data-winter-surface='crisp_esports'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='crisp_esports'] .card,
+html[data-winter-theme='active'][data-winter-surface='crisp_esports'] .btn {
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+html[data-winter-theme='active'][data-winter-surface='blueprint'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='blueprint'] .card {
+  background-image:
+    linear-gradient(rgba(110, 226, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(110, 226, 255, 0.06) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+}
+
+html[data-winter-theme='active'][data-winter-surface='glacial_sheen'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='glacial_sheen'] .card {
+  background-image: linear-gradient(
+    130deg,
+    rgba(255, 255, 255, 0.05) 0%,
+    transparent 38%,
+    rgba(255, 255, 255, 0.025) 60%,
+    transparent 100%
+  );
+  border-color: color-mix(in srgb, var(--winter-frost-tint) 22%, var(--border));
+}
+
+html[data-winter-theme='active'][data-winter-surface='parchment_snow'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='parchment_snow'] .card,
+html[data-winter-theme='active'][data-winter-surface='parchment_snow'] .modal {
+  border-color: color-mix(in srgb, var(--text) 18%, transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6) inset;
+}
+
+html[data-winter-theme='active'][data-winter-surface='terminal'] .play-card,
+html[data-winter-theme='active'][data-winter-surface='terminal'] .card,
+html[data-winter-theme='active'][data-winter-surface='terminal'] .modal {
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(78, 242, 201, 0.035) 0px,
+    rgba(78, 242, 201, 0.035) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+html[data-winter-theme='active'][data-winter-surface='terminal'] .btn {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+}
+
+/* Decorative Accent Overlays */
+@keyframes winterAuroraDrift {
+  0% {
+    transform: translate3d(-6%, -2%, 0) scale(1.04);
+    opacity: calc(0.42 * var(--winter-glow-strength, 1));
+  }
+  50% {
+    transform: translate3d(6%, 3%, 0) scale(1.1);
+    opacity: calc(0.62 * var(--winter-glow-strength, 1));
+  }
+  100% {
+    transform: translate3d(-6%, -2%, 0) scale(1.04);
+    opacity: calc(0.42 * var(--winter-glow-strength, 1));
+  }
+}
+
+@keyframes winterShimmerSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+html[data-winter-theme='active'][data-winter-accent='icy_vignette'] #winter-accent-overlay {
+  background: radial-gradient(
+    ellipse at center,
+    transparent 56%,
+    color-mix(in srgb, var(--winter-frost-tint) 16%, transparent) 100%
+  );
+}
+
+html[data-winter-theme='active'][data-winter-accent='aurora_backdrop'] #winter-backdrop-layer::before {
+  content: '';
+  position: absolute;
+  inset: -15%;
+  background:
+    radial-gradient(ellipse 60% 35% at 25% 12%, color-mix(in srgb, var(--winter-glow) 28%, transparent) 0%, transparent 72%),
+    radial-gradient(ellipse 55% 32% at 76% 18%, color-mix(in srgb, var(--winter-glow-2) 26%, transparent) 0%, transparent 70%);
+  animation: winterAuroraDrift 14s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+html[data-winter-theme='active'][data-winter-accent='warm_hearth_glow'] #winter-backdrop-layer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 12% 95%, color-mix(in srgb, var(--winter-glow) 24%, transparent) 0%, transparent 45%),
+    radial-gradient(circle at 90% 8%, color-mix(in srgb, var(--winter-glow-2) 14%, transparent) 0%, transparent 42%);
+  opacity: calc(0.75 * var(--winter-glow-strength, 1));
+}
+
+html[data-winter-theme='active'][data-winter-accent='floating_light_dust'] #winter-backdrop-layer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 20% 28%, color-mix(in srgb, var(--winter-glow) 18%, transparent) 0%, transparent 32%),
+    radial-gradient(circle at 82% 72%, color-mix(in srgb, var(--winter-glow-2) 16%, transparent) 0%, transparent 34%);
+  animation: winterAuroraDrift 18s ease-in-out infinite;
+}
+
+html[data-winter-theme='active'][data-winter-accent='shimmer_header_line'] #winter-fx-layer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--winter-glow) 45%,
+    var(--winter-frost-tint) 50%,
+    var(--winter-glow-2) 55%,
+    transparent 100%
+  );
+  opacity: calc(0.8 * var(--winter-glow-strength, 1));
+  animation: winterShimmerSlide 6s linear infinite;
+}
+
+html[data-winter-theme='active'][data-winter-accent='corner_frost_crystals'] #winter-accent-overlay {
+  color: color-mix(in srgb, var(--winter-frost-tint) 55%, transparent);
+}
+
+.winter-corner-svg {
+  position: absolute;
+  width: 96px;
+  height: 96px;
+  opacity: calc(0.5 * var(--winter-glow-strength, 1));
+}
+
+.winter-corner-svg.is-tl { top: 0; left: 0; }
+.winter-corner-svg.is-tr { top: 0; right: 0; transform: scaleX(-1); }
+.winter-corner-svg.is-bl { bottom: 0; left: 0; transform: scaleY(-1); }
+.winter-corner-svg.is-br { bottom: 0; right: 0; transform: scale(-1, -1); }
+
+html[data-winter-theme='active'][data-winter-accent='icicle_borders'] #winter-accent-overlay {
+  color: color-mix(in srgb, var(--winter-frost-tint) 38%, transparent);
+}
+
+.winter-icicle-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 22px;
+  opacity: calc(0.62 * var(--winter-glow-strength, 1));
+}
+
+html[data-winter-theme='active'][data-winter-accent='card_snow_caps'] .play-card,
+html[data-winter-theme='active'][data-winter-accent='card_snow_caps'] .card,
+html[data-winter-theme='active'][data-winter-snow='card_snow_caps'] .play-card,
+html[data-winter-theme='active'][data-winter-snow='card_snow_caps'] .card {
+  position: relative;
+}
+
+html[data-winter-theme='active'][data-winter-accent='card_snow_caps'] .play-card::before,
+html[data-winter-theme='active'][data-winter-accent='card_snow_caps'] .card::before,
+html[data-winter-theme='active'][data-winter-snow='card_snow_caps'] .play-card::before,
+html[data-winter-theme='active'][data-winter-snow='card_snow_caps'] .card::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 4px;
+  right: 4px;
+  height: 7px;
+  pointer-events: none;
+  background-repeat: repeat-x;
+  background-size: 96px 7px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='7' viewBox='0 0 96 7'%3E%3Cpath fill='%23eef6ff' fill-opacity='0.65' d='M0 0h96v2.2c-6 0-10 3.2-16 3.2s-8-2.6-16-2.6-10 4-18 4-9-3.6-18-3.6-10 2.8-18 2.8C5 6 2 3 0 2.4z'/%3E%3C/svg%3E");
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+/* Reduced Motion / Low Perf */
+html[data-winter-theme='active'][data-winter-reduced-motion='true'] #winter-backdrop-layer::before,
+html[data-winter-theme='active'][data-winter-reduced-motion='true'] #winter-fx-layer::before {
+  animation: none !important;
+}
+
+html[data-winter-theme='active'][data-winter-reduced-motion='true'] .play-card,
+html[data-winter-theme='active'][data-winter-reduced-motion='true'] .card,
+html[data-winter-theme='active'][data-winter-reduced-motion='true'] .desktop-sidebar,
+html[data-winter-theme='active'][data-winter-reduced-motion='true'] .bottom-nav {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+

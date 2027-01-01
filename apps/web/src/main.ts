@@ -106,6 +106,7 @@ import {
 import { registerServiceWorker } from './offline/registerSw';
 import { attachGlobalBreadcrumbListeners, BreadcrumbTracker } from './telemetry/breadcrumbs';
 import { SoloViewController } from './views/soloView';
+import { winterThemeEngine } from './winter/winterThemeEngine';
 
 registerServiceWorker();
 
@@ -500,6 +501,31 @@ const soundEngine = new SoundEngine({
   preset: loadSoundPreset(),
   volume: loadSoundVolume(),
 });
+winterThemeEngine.init({
+  soundEngine,
+  allowInitialEnable: debugModeEnabled,
+  onRestoreDefaultTheme: () => {
+    applySyncedColorState(
+      { colorsSynced, siteColorPreset, boardColors, uiTheme },
+      { persist: false },
+    );
+  },
+});
+winterThemeEngine.subscribe(() => {
+  if (lastRenderedView === 'match') {
+    matchView.refreshTheme(mainSlot);
+  } else if (lastRenderedView === 'solo') {
+    soloView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'daily') {
+    dailyView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'replay') {
+    replayView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'debug_lab') {
+    debugLabView.refreshTheme(mainSlot);
+  } else if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+    settingsView.patch(mainSlot, client.getSnapshot());
+  }
+});
 
 const hasStoredAuthToken = (): boolean => {
   try {
@@ -767,6 +793,9 @@ const applyColorChange = (action: ColorUpdateAction): void => {
   colorsSynced = next.colorsSynced;
   siteColorPreset = next.siteColorPreset;
   boardColors = next.boardColors;
+  if (winterThemeEngine.isEnabled()) {
+    winterThemeEngine.applyToDom();
+  }
 
   if (lastRenderedView === 'replay') {
     replayView.setBoardColors(boardColors, mainSlot);
@@ -935,6 +964,7 @@ const render = (): void => {
     (activeView === 'solo' && soloView.isPlaying()) ||
     (activeView === 'daily' && dailyView.isPlaying());
   appShell.classList.toggle('in-match', inGameplay);
+  winterThemeEngine.setInGameplay(inGameplay);
   appShell.classList.toggle('in-replay', activeView === 'replay');
   appShell.classList.toggle('has-offline-bar', networkStatus.isOffline() || offlineBarLeaving);
   renderAppUpdateBanner(inGameplay);
@@ -2170,6 +2200,7 @@ const settingsView = new SettingsViewController({
     saveDebugMode(debugModeEnabled);
     if (!debugModeEnabled) {
       viewingDebugLab = false;
+      winterThemeEngine.setEnabled(false);
     }
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());
@@ -2755,6 +2786,7 @@ const debugLabView = new DebugLabViewController(
   () => numberColorMode,
   () => dangerAlertEnabled,
   () => authBar.isModalOpen() || feedbackModal.isModalOpen() || confirmModal !== null,
+  toggleUiTheme,
 );
 
 const tryJoinPendingRoom = (snap: ClientSnapshot): void => {

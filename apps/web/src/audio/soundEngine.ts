@@ -6,6 +6,8 @@ import type {
   SoundRecipeKey,
   SoundToneVoice,
 } from './types';
+import { getWinterSfxDefinition, type ActiveWinterSfxPackId } from '../winter/winterAudio';
+import type { WinterSfxPackId } from '../winter/winterTypes';
 
 export const DEFAULT_SOUND_PRESET: SoundPresetId = 'mat_tok';
 export const DEFAULT_SOUND_VOLUME = 0.5;
@@ -81,6 +83,7 @@ function createTightRoomImpulse(ctx: AudioContext, rng: () => number): AudioBuff
 export class SoundEngine {
   private preset: SoundPresetId;
   private volume: number;
+  private winterSfx: { packId: ActiveWinterSfxPackId; volumeScale: number } | null = null;
   private readonly cooldownMs: number;
   private readonly contextFactory: () => AudioContext | null;
   private readonly nowMs: () => number;
@@ -116,19 +119,49 @@ export class SoundEngine {
     return this.volume;
   }
 
+  getWinterSfx(): { readonly packId: ActiveWinterSfxPackId; readonly volumeScale: number } | null {
+    return this.winterSfx ? { ...this.winterSfx } : null;
+  }
+
+  private getActiveSoundDef() {
+    if (this.winterSfx !== null) {
+      return getWinterSfxDefinition(this.winterSfx.packId);
+    }
+    if (this.preset === 'off') return null;
+    return SOUND_PRESETS[this.preset];
+  }
+
+  private syncMasterNodes(): void {
+    if (!this.ctx || !this.masterFilter || !this.preGain || !this.masterGain) return;
+    if (this.preset === 'off') {
+      this.preGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      return;
+    }
+    const def = this.getActiveSoundDef();
+    if (!def) {
+      this.preGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      return;
+    }
+    this.masterFilter.frequency.setValueAtTime(def.masterLowpassHz, this.ctx.currentTime);
+    this.preGain.gain.setValueAtTime(def.masterGain * SFX_OUTPUT_BOOST, this.ctx.currentTime);
+    this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+  }
+
+  setWinterSfx(packId: WinterSfxPackId | null, volumeScale = 1): void {
+    if (!packId || packId === 'off') {
+      this.winterSfx = null;
+    } else {
+      const scale = Number.isFinite(volumeScale) ? Math.max(0.2, Math.min(1.5, volumeScale)) : 1;
+      this.winterSfx = { packId, volumeScale: scale };
+    }
+    this.syncMasterNodes();
+  }
+
   setPreset(preset: SoundPresetId): void {
     this.preset = preset;
-    if (this.ctx && this.masterFilter && this.preGain && this.masterGain) {
-      if (preset !== 'off') {
-        const def = SOUND_PRESETS[preset];
-        this.masterFilter.frequency.setValueAtTime(def.masterLowpassHz, this.ctx.currentTime);
-        this.preGain.gain.setValueAtTime(def.masterGain * SFX_OUTPUT_BOOST, this.ctx.currentTime);
-        this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
-      } else {
-        this.preGain.gain.setValueAtTime(0, this.ctx.currentTime);
-        this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
-      }
-    }
+    this.syncMasterNodes();
   }
 
   setVolume(volume: number): void {
@@ -146,14 +179,14 @@ export class SoundEngine {
     const ctx = this.contextFactory();
     if (!ctx) return null;
 
+    const initialDef = this.preset === 'off' ? null : this.getActiveSoundDef();
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = this.preset === 'off' ? 1850 : SOUND_PRESETS[this.preset].masterLowpassHz;
+    filter.frequency.value = initialDef ? initialDef.masterLowpassHz : 1850;
     filter.Q.value = 0.7;
 
     const preGain = ctx.createGain();
-    preGain.gain.value =
-      this.preset === 'off' ? 0 : SOUND_PRESETS[this.preset].masterGain * SFX_OUTPUT_BOOST;
+    preGain.gain.value = initialDef ? initialDef.masterGain * SFX_OUTPUT_BOOST : 0;
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -6;
@@ -272,7 +305,8 @@ export class SoundEngine {
 
     this.lastPlayedAtMs.set(event, now);
 
-    const def = SOUND_PRESETS[this.preset];
+    const def = this.getActiveSoundDef();
+    if (!def) return false;
     const recipeKey: SoundRecipeKey =
       event === 'mineHit' ? (opts?.fatal ? 'mineHitFatal' : 'mineHitPenalty') : event;
     const recipe = def.events[recipeKey];
@@ -293,7 +327,8 @@ export class SoundEngine {
       typeof opts?.gainScale === 'number' && Number.isFinite(opts.gainScale)
         ? Math.max(0.05, Math.min(2.0, opts.gainScale))
         : 1;
-    const gainMul = baseGainMul * extraScale;
+    const winterScale = this.winterSfx ? this.winterSfx.volumeScale : 1;
+    const gainMul = baseGainMul * extraScale * winterScale;
 
     const baseTime = ctx.currentTime;
     const isAlert = isAlertSoundEvent(event);

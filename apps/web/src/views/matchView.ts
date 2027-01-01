@@ -21,6 +21,7 @@ import {
   loadInputMode,
   loadLeftClickChord,
   saveInputMode,
+  type BoardColors,
   type BoardInputMode,
   type MatchProgressDisplay,
   type NumberColorMode,
@@ -854,6 +855,16 @@ export class MatchViewController {
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
     this.syncThemeToggleButton(root, theme);
     this.renderer?.setUiTheme(theme);
+    this.paintFrame(root);
+  }
+
+  setBoardColors(colors: BoardColors, root: HTMLElement): void {
+    this.renderer?.setBoardColors(colors);
+    this.paintFrame(root);
+  }
+
+  refreshTheme(root: HTMLElement): void {
+    this.renderer?.refreshTheme();
     this.paintFrame(root);
   }
 
