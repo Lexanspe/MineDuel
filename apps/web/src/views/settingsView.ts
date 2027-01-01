@@ -46,6 +46,13 @@ import {
 import { triggerAnimClass } from './animUtils';
 import { escapeHtml } from './format';
 import { computeWipeTimings } from './matchWipeTransition';
+import { WinterAutoPlayBoardController } from '../winter/winterAutoPlayBoard';
+import { getWinterPalette } from '../winter/winterPalettes';
+import { WINTER_PRESETS } from '../winter/winterPresets';
+import { winterThemeEngine } from '../winter/winterThemeEngine';
+import { WINTER_CATEGORIES } from '../winter/winterTypes';
+
+const WINTER_SHORT_CATEGORY = new Map(WINTER_CATEGORIES.map((c) => [c.id, c.shortLabel]));
 
 export type SettingsTab = 'board' | 'audio' | 'account';
 
@@ -247,6 +254,8 @@ export interface SettingsViewOptions {
   readonly onToggleColorsSynced?: () => void;
   readonly onChangeSiteColorPreset?: (presetId: string) => void;
   readonly onChangeNumberColorMode?: (mode: NumberColorMode) => void;
+  readonly getActiveWinterPresetId?: () => string | null;
+  readonly onSelectWinterPreset?: (presetId: string | null) => void;
   readonly onToggleTouchHover?: () => void;
   readonly onChangeMatchProgressDisplay?: (mode: MatchProgressDisplay) => void;
   readonly onToggleDangerAlert?: () => void;
@@ -292,6 +301,8 @@ export class SettingsViewController {
   private boundRoot: HTMLElement | null = null;
   private previewRenderer: BoardRenderer | null = null;
   private previewCanvas: HTMLCanvasElement | null = null;
+  private winterPreviewBoard: WinterAutoPlayBoardController | null = null;
+  private winterPreviewCanvas: HTMLCanvasElement | null = null;
   private winPreviewRafId: number | null = null;
   private openingPreviewRafId: number | null = null;
 
@@ -330,6 +341,113 @@ export class SettingsViewController {
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     this.previewCanvas = null;
+    this.winterPreviewBoard?.destroy();
+    this.winterPreviewBoard = null;
+    this.winterPreviewCanvas = null;
+  }
+
+  private getActiveWinterPresetId(): string | null {
+    if (this.opts.getActiveWinterPresetId) {
+      return this.opts.getActiveWinterPresetId();
+    }
+    return winterThemeEngine.isEnabled() ? winterThemeEngine.getState().presetId : null;
+  }
+
+  private selectWinterPreset(presetId: string | null): void {
+    if (this.opts.onSelectWinterPreset) {
+      this.opts.onSelectWinterPreset(presetId);
+    } else if (presetId) {
+      winterThemeEngine.selectPreset(presetId);
+    } else {
+      winterThemeEngine.setEnabled(false);
+    }
+  }
+
+  private mountWinterPreview(root: HTMLElement): void {
+    const canvas = root.querySelector('#settings-winter-preview-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    if (this.winterPreviewCanvas !== canvas || !this.winterPreviewBoard) {
+      this.winterPreviewBoard?.destroy();
+      this.winterPreviewCanvas = canvas;
+      this.winterPreviewBoard = new WinterAutoPlayBoardController({
+        interactive: false,
+        maxWidthPx: 252,
+        maxHeightPx: 252,
+        isAnimationsEnabled: () => this.opts.isAnimationsEnabled(),
+        getUiTheme: () => this.opts.getUiTheme?.() ?? 'classic',
+        getBoardColors: () => this.getBoardColors(),
+        getNumberColorMode: () => this.opts.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
+      });
+    }
+    this.winterPreviewBoard.setPaused(this.activeTab !== 'board');
+    this.winterPreviewBoard.attach(canvas);
+  }
+
+  private renderWinterSection(): string {
+    const activeId = this.getActiveWinterPresetId();
+    const offActive = activeId === null;
+    const presetItems = WINTER_PRESETS.map((preset) => {
+      const p = getWinterPalette(preset.paletteId);
+      const isActive = activeId === preset.id;
+      const catLabel = WINTER_SHORT_CATEGORY.get(preset.category) ?? preset.category;
+      return `
+                <button
+                  type="button"
+                  class="settings-winter-item${isActive ? ' is-active' : ''}"
+                  data-settings-winter-preset="${escapeHtml(preset.id)}"
+                  aria-pressed="${isActive ? 'true' : 'false'}"
+                >
+                  <span class="settings-winter-swatch" aria-hidden="true">
+                    <span style="background:${p.bg}"></span>
+                    <span style="background:${p.boardUnrevealed}"></span>
+                    <span style="background:${p.accent}"></span>
+                  </span>
+                  <span class="settings-winter-meta">
+                    <span class="settings-winter-name">${escapeHtml(preset.name)}</span>
+                    <span class="settings-winter-cat mono muted">${escapeHtml(catLabel)}</span>
+                  </span>
+                  <span class="settings-winter-check" aria-hidden="true">${isActive ? '✓' : ''}</span>
+                </button>`;
+    }).join('');
+
+    return `
+          <section class="play-card settings-section" id="settings-section-winter" data-settings-section="winter">
+            <div class="play-card-head">
+              <h2 class="play-card-title" id="settings-winter-heading">Winter Theme</h2>
+              <span class="settings-scope-tag">Device</span>
+            </div>
+            <p class="muted settings-helper">Adds snow, board patterns, animations, and winter SFX. Mixes freely with any Color Preset above.</p>
+            <div class="settings-winter-layout">
+              <div class="settings-winter-list" role="group" aria-label="Winter theme presets">
+                <button
+                  type="button"
+                  class="settings-winter-item is-off${offActive ? ' is-active' : ''}"
+                  id="btn-settings-winter-off"
+                  data-settings-winter-preset="off"
+                  aria-pressed="${offActive ? 'true' : 'false'}"
+                >
+                  <span class="settings-winter-swatch is-off" aria-hidden="true">
+                    <span style="background:#262522"></span>
+                    <span style="background:#363430"></span>
+                    <span style="background:#81b64c"></span>
+                  </span>
+                  <span class="settings-winter-meta">
+                    <span class="settings-winter-name">Off / None</span>
+                    <span class="settings-winter-cat mono muted">Standard MineDuel look</span>
+                  </span>
+                  <span class="settings-winter-check" aria-hidden="true">${offActive ? '✓' : ''}</span>
+                </button>
+                ${presetItems}
+              </div>
+              <div class="settings-winter-preview-col">
+                <div class="settings-winter-preview-stage">
+                  <div class="board-viewport is-live settings-winter-preview-viewport">
+                    <canvas id="settings-winter-preview-canvas" aria-label="Auto-playing Winter theme board preview"></canvas>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>`;
   }
 
   private getBoardColors(): BoardColors {
@@ -633,6 +751,9 @@ export class SettingsViewController {
     });
     if (this.activeTab === 'board') {
       this.paintPreview(root);
+      this.mountWinterPreview(root);
+    } else {
+      this.winterPreviewBoard?.setPaused(true);
     }
   }
 
@@ -857,6 +978,8 @@ export class SettingsViewController {
               </div>
             </div>
           </section>
+
+          ${this.renderWinterSection()}
 
           <section class="play-card settings-section" id="settings-section-gameplay" data-settings-section="gameplay">
             <div class="play-card-head">
@@ -1348,6 +1471,23 @@ export class SettingsViewController {
 
     this.paintPreview(root);
 
+    const activeWinterId = this.getActiveWinterPresetId();
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-winter-preset]')?.forEach((btn) => {
+      const id = btn.dataset.settingsWinterPreset;
+      const isActive = id === 'off' ? activeWinterId === null : id === activeWinterId;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      const checkEl = btn.querySelector('.settings-winter-check');
+      if (checkEl) checkEl.textContent = isActive ? '✓' : '';
+    });
+    if (this.winterPreviewBoard) {
+      this.winterPreviewBoard.setUiTheme(uiTheme);
+      this.winterPreviewBoard.setBoardColors(boardColors);
+      this.winterPreviewBoard.setNumberColorMode(numberColorMode);
+      this.winterPreviewBoard.setAnimationsEnabled(animOn);
+      this.winterPreviewBoard.refreshTheme();
+    }
+
     const slider = root.querySelector('#settings-sound-volume') as HTMLInputElement | null;
     if (slider) {
       slider.disabled = preset === 'off';
@@ -1602,9 +1742,18 @@ export class SettingsViewController {
       emitColorChange('revealed', null);
     });
 
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-winter-preset]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.settingsWinterPreset;
+        if (!next) return;
+        this.selectWinterPreset(next === 'off' ? null : next);
+      });
+    });
+
     if (this.activeTab === 'board') {
       this.paintPreview(root);
     }
+    this.mountWinterPreview(root);
 
     const slider = root.querySelector('#settings-sound-volume') as HTMLInputElement | null;
     slider?.addEventListener('input', () => {

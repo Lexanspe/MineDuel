@@ -1,6 +1,4 @@
 import type { SoundEngine } from '../audio/soundEngine';
-import { BoardAnimationController } from '../canvas/boardAnimations';
-import { BoardRenderer } from '../canvas/boardRenderer';
 import {
   DEFAULT_BOARD_COLORS,
   DEFAULT_NUMBER_COLOR_MODE,
@@ -8,9 +6,9 @@ import {
   type NumberColorMode,
   type UiTheme,
 } from '../settings/preferences';
-import { SoloGameSession } from '../solo/soloEngine';
 import { escapeHtml } from '../views/format';
 import { copyTextToClipboard } from '../views/roomView';
+import { WinterAutoPlayBoardController } from './winterAutoPlayBoard';
 import { getWinterPalette, WINTER_PALETTES } from './winterPalettes';
 import { filterWinterPresets, WINTER_PRESETS } from './winterPresets';
 import { winterThemeEngine } from './winterThemeEngine';
@@ -40,8 +38,6 @@ const SHORT_PATTERN = new Map(WINTER_BOARD_PATTERNS.map((o) => [o.id, o.shortLab
 const SHORT_SFX = new Map(WINTER_SFX_PACKS.map((o) => [o.id, o.shortLabel]));
 const SHORT_ACCENT = new Map(WINTER_ACCENT_OVERLAYS.map((o) => [o.id, o.shortLabel]));
 
-const SANDBOX_CONFIG = Object.freeze({ width: 9, height: 9, mines: 10 });
-
 function renderSelectOptions<T extends string>(
   options: readonly WinterCatalogOption<T>[],
   selected: T,
@@ -59,10 +55,8 @@ export class WinterLabPanelController {
   private searchQuery = '';
   private copyStatus = '';
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
-  private sandboxSession: SoloGameSession | null = null;
-  private sandboxRenderer: BoardRenderer | null = null;
-  private sandboxCanvas: HTMLCanvasElement | null = null;
-  private sandboxRafId: number | null = null;
+  private autoPlayBoard: WinterAutoPlayBoardController | null = null;
+  private active = true;
   private boundRoot: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
 
@@ -75,25 +69,35 @@ export class WinterLabPanelController {
     private readonly onToggleUiTheme?: () => void,
   ) {}
 
-  private ensureSession(): SoloGameSession {
-    if (!this.sandboxSession) {
-      this.sandboxSession = new SoloGameSession({
-        mode: 'no_guess',
-        boardConfig: { ...SANDBOX_CONFIG },
-        startTimerImmediately: false,
+  private ensureAutoPlayBoard(): WinterAutoPlayBoardController {
+    if (!this.autoPlayBoard) {
+      this.autoPlayBoard = new WinterAutoPlayBoardController({
+        interactive: true,
+        maxWidthPx: 320,
+        maxHeightPx: 320,
+        isAnimationsEnabled: () => this.isAnimationsEnabled(),
+        sound: this.sound,
+        getUiTheme: () => this.getUiTheme?.() ?? 'classic',
+        getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
+        getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
       });
+      this.autoPlayBoard.setPaused(!this.active);
     }
-    return this.sandboxSession;
+    return this.autoPlayBoard;
   }
 
-  private resetSandboxBoard(root: HTMLElement | null): void {
-    this.sandboxSession = new SoloGameSession({
-      mode: 'no_guess',
-      boardConfig: { ...SANDBOX_CONFIG },
-      startTimerImmediately: false,
-    });
-    this.sandboxRenderer?.resetAnimations();
-    this.paintSandbox(root);
+  private attachSandbox(root: HTMLElement | null): void {
+    if (!root) return;
+    const canvas = root.querySelector('#winter-sandbox-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const board = this.ensureAutoPlayBoard();
+    board.setPaused(!this.active);
+    board.attach(canvas);
+  }
+
+  setActive(active: boolean): void {
+    this.active = active;
+    this.autoPlayBoard?.setPaused(!active);
   }
 
   private getFilteredPresets(): WinterPreset[] {
@@ -395,135 +399,26 @@ export class WinterLabPanelController {
     `;
   }
 
-  private ensureSandboxRenderer(canvas: HTMLCanvasElement, root: HTMLElement): BoardRenderer | null {
-    if (this.sandboxRenderer && this.sandboxCanvas === canvas) return this.sandboxRenderer;
-    this.sandboxRenderer?.destroy();
-    this.sandboxCanvas = canvas;
-    try {
-      this.sandboxRenderer = new BoardRenderer(canvas, {
-        interactive: true,
-        maxWidthPx: 320,
-        maxHeightPx: 320,
-        anim: new BoardAnimationController({ pacing: 'default' }),
-        callbacks: {
-          onReveal: (x, y) => {
-            const session = this.ensureSession();
-            this.sound?.unlock();
-            const out = session.reveal(x, y);
-            if (out.changed) {
-              if (out.event) this.sound?.play(out.event, { fatal: out.fatalMineHit });
-              if (out.won) {
-                this.sound?.play('win');
-                this.sandboxRenderer?.triggerRoundFinish('win', performance.now());
-              }
-              this.paintSandbox(root);
-              this.startSandboxLoop(root);
-            }
-          },
-          onFlag: (x, y) => {
-            const session = this.ensureSession();
-            this.sound?.unlock();
-            const out = session.toggleFlag(x, y);
-            if (out.changed) {
-              if (out.event) this.sound?.play(out.event);
-              this.paintSandbox(root);
-              this.startSandboxLoop(root);
-            }
-          },
-          onChord: (x, y) => {
-            const session = this.ensureSession();
-            this.sound?.unlock();
-            const out = session.chord(x, y);
-            if (out.changed) {
-              if (out.event) this.sound?.play(out.event, { fatal: out.fatalMineHit });
-              if (out.won) {
-                this.sound?.play('win');
-                this.sandboxRenderer?.triggerRoundFinish('win', performance.now());
-              }
-              this.paintSandbox(root);
-              this.startSandboxLoop(root);
-            }
-          },
-          isInputEnabled: () => true,
-          isAnimationsEnabled: () => this.isAnimationsEnabled(),
-          getUiTheme: () => this.getUiTheme?.() ?? 'classic',
-          getBoardColors: () => this.getBoardColors?.() ?? DEFAULT_BOARD_COLORS,
-          getNumberColorMode: () => this.getNumberColorMode?.() ?? DEFAULT_NUMBER_COLOR_MODE,
-        },
-      });
-      return this.sandboxRenderer;
-    } catch {
-      this.sandboxRenderer = null;
-      this.sandboxCanvas = null;
-      return null;
-    }
-  }
-
-  private paintSandbox(root: HTMLElement | null): void {
-    if (!root) return;
-    const canvas = root.querySelector('#winter-sandbox-canvas') as HTMLCanvasElement | null;
-    if (!canvas) return;
-    const renderer = this.ensureSandboxRenderer(canvas, root);
-    if (!renderer) return;
-    const session = this.ensureSession();
-    const snap = session.getSnapshot();
-    renderer.render(session.getRenderData(snap.status !== 'PLAYING', performance.now()));
-  }
-
-  private startSandboxLoop(root: HTMLElement | null): void {
-    if (this.sandboxRafId !== null || typeof requestAnimationFrame !== 'function' || !root) return;
-    const tick = () => {
-      if (!this.sandboxRenderer || !this.boundRoot) {
-        this.sandboxRafId = null;
-        return;
-      }
-      this.paintSandbox(this.boundRoot);
-      const stillAnimating = Boolean(this.sandboxRenderer.hasActiveAnimations(performance.now()));
-      const needsAmbientPulse =
-        winterThemeEngine.isEnabled() &&
-        !winterThemeEngine.getResolved().intensity.reducedMotion &&
-        (winterThemeEngine.getResolved().boardPattern === 'aurora_border_pulse' ||
-          winterThemeEngine.getResolved().boardPattern === 'micro_sparkle_hover');
-      if (!stillAnimating && !needsAmbientPulse) {
-        this.sandboxRafId = null;
-        return;
-      }
-      this.sandboxRafId = requestAnimationFrame(tick);
-    };
-    this.sandboxRafId = requestAnimationFrame(tick);
-  }
-
-  private stopSandboxLoop(): void {
-    if (this.sandboxRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.sandboxRafId);
-    }
-    this.sandboxRafId = null;
-  }
-
   setUiTheme(theme: UiTheme, root: HTMLElement): void {
-    this.sandboxRenderer?.setUiTheme(theme);
+    this.autoPlayBoard?.setUiTheme(theme);
     const btn = root.querySelector('#btn-winter-sandbox-style');
     if (btn) btn.textContent = theme === 'clean' ? 'Style: Clean' : 'Style: Classic';
-    this.paintSandbox(root);
   }
 
-  setBoardColors(colors: BoardColors, root: HTMLElement): void {
-    this.sandboxRenderer?.setBoardColors(colors);
-    this.paintSandbox(root);
+  setBoardColors(colors: BoardColors, _root: HTMLElement): void {
+    this.autoPlayBoard?.setBoardColors(colors);
   }
 
-  setNumberColorMode(mode: NumberColorMode, root: HTMLElement): void {
-    this.sandboxRenderer?.setNumberColorMode(mode);
-    this.paintSandbox(root);
+  setNumberColorMode(mode: NumberColorMode, _root: HTMLElement): void {
+    this.autoPlayBoard?.setNumberColorMode(mode);
   }
 
-  setAnimationsEnabled(enabled: boolean, root: HTMLElement): void {
-    this.sandboxRenderer?.setAnimationsEnabled(enabled);
-    this.paintSandbox(root);
+  setAnimationsEnabled(enabled: boolean, _root: HTMLElement): void {
+    this.autoPlayBoard?.setAnimationsEnabled(enabled);
   }
 
   refreshTheme(root: HTMLElement): void {
-    this.sandboxRenderer?.refreshTheme();
+    this.autoPlayBoard?.refreshTheme();
     this.syncState(root);
   }
 
@@ -666,15 +561,7 @@ export class WinterLabPanelController {
 
     this.syncCategoryChips(root);
     this.refreshPresetList(root);
-    this.paintSandbox(root);
-    if (
-      state.enabled &&
-      !resolved.intensity.reducedMotion &&
-      (resolved.boardPattern === 'aurora_border_pulse' ||
-        resolved.boardPattern === 'micro_sparkle_hover')
-    ) {
-      this.startSandboxLoop(root);
-    }
+    this.autoPlayBoard?.refreshTheme();
   }
 
   bind(root: HTMLElement): void {
@@ -723,7 +610,7 @@ export class WinterLabPanelController {
     });
 
     root.querySelector('#btn-winter-sandbox-new')?.addEventListener('click', () => {
-      this.resetSandboxBoard(root);
+      this.ensureAutoPlayBoard().resetBoard();
     });
     root.querySelector('#btn-winter-sandbox-style')?.addEventListener('click', () => {
       this.onToggleUiTheme?.();
@@ -742,8 +629,7 @@ export class WinterLabPanelController {
         if (!winterThemeEngine.isEnabled()) {
           winterThemeEngine.setEnabled(true);
         }
-        this.sandboxRenderer?.triggerWinterTestEffect(fx);
-        this.startSandboxLoop(root);
+        this.ensureAutoPlayBoard().triggerTestEffect(fx);
       });
     });
 
@@ -799,41 +685,30 @@ export class WinterLabPanelController {
       });
     });
 
-    const chipsWrap = root.querySelector('#winter-cat-chips');
-    if (chipsWrap) {
-      this.bindCategoryChips(chipsWrap, root);
-    }
-    const grid = root.querySelector('#winter-preset-grid');
-    if (grid) {
-      this.bindPresetGrid(grid);
-    }
-    root.querySelector('#winter-search-input')?.addEventListener('input', (ev) => {
-      this.searchQuery = (ev.target as HTMLInputElement).value ?? '';
+    const searchInput = root.querySelector('#winter-search-input') as HTMLInputElement | null;
+    searchInput?.addEventListener('input', () => {
+      this.searchQuery = searchInput.value;
       this.refreshPresetList(root);
     });
 
-    this.paintSandbox(root);
-    if (
-      winterThemeEngine.isEnabled() &&
-      !winterThemeEngine.getResolved().intensity.reducedMotion &&
-      (winterThemeEngine.getResolved().boardPattern === 'aurora_border_pulse' ||
-        winterThemeEngine.getResolved().boardPattern === 'micro_sparkle_hover')
-    ) {
-      this.startSandboxLoop(root);
-    }
+    const chipsWrap = root.querySelector('#winter-cat-chips');
+    if (chipsWrap) this.bindCategoryChips(chipsWrap, root);
+
+    const grid = root.querySelector('#winter-preset-grid');
+    if (grid) this.bindPresetGrid(grid);
+
+    this.attachSandbox(root);
   }
 
   destroy(): void {
-    this.stopSandboxLoop();
+    this.unsubscribe?.();
+    this.unsubscribe = null;
     if (this.copyTimer !== null) {
       clearTimeout(this.copyTimer);
       this.copyTimer = null;
     }
-    this.unsubscribe?.();
-    this.unsubscribe = null;
-    this.sandboxRenderer?.destroy();
-    this.sandboxRenderer = null;
-    this.sandboxCanvas = null;
+    this.autoPlayBoard?.destroy();
+    this.autoPlayBoard = null;
     this.boundRoot = null;
   }
 }

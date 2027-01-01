@@ -11,8 +11,6 @@ export type WinterCategory =
   | 'arctic'
   | 'aurora'
   | 'cozy'
-  | 'crystalline'
-  | 'minimal'
   | 'experimental';
 
 export type WinterSurfaceStyle =
@@ -110,8 +108,6 @@ export const WINTER_CATEGORIES: readonly WinterCatalogOption<WinterCategory>[] =
   Object.freeze({ id: 'arctic', label: 'Arctic & Glacial', shortLabel: 'Arctic', description: 'Cold, sharp, high-contrast polar surfaces.' }),
   Object.freeze({ id: 'aurora', label: 'Aurora & Cosmic', shortLabel: 'Aurora', description: 'Atmospheric sky glows and starlit night snowfields.' }),
   Object.freeze({ id: 'cozy', label: 'Cozy & Hearth', shortLabel: 'Cozy', description: 'Warm firelight, wood, and brass against winter frost.' }),
-  Object.freeze({ id: 'crystalline', label: 'Crystalline & Fantasy', shortLabel: 'Crystalline', description: 'Jewel tones, glass prisms, and diamond dust.' }),
-  Object.freeze({ id: 'minimal', label: 'Minimal Esports', shortLabel: 'Minimal', description: 'Clean, fast, distraction-free competitive layouts.' }),
   Object.freeze({ id: 'experimental', label: 'Wild & Experimental', shortLabel: 'Experimental', description: 'Bold physics, blueprints, retro print, and playful moods.' }),
 ]);
 
@@ -339,5 +335,6 @@ export interface ResolvedWinterTheme {
   readonly sfxPack: WinterSfxPackId;
   readonly accentOverlay: WinterAccentOverlayId;
   readonly hasOverrides: boolean;
+  readonly hasPaletteOverride: boolean;
   readonly intensity: WinterIntensityConfig;
 }

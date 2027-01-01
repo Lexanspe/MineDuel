@@ -1878,7 +1878,7 @@ export class BoardRenderer {
     const isClean = this.uiTheme === 'clean';
     const winter = getActiveWinterBoardTheme();
     const palette = winter
-      ? resolveWinterBoardPalette(this.uiTheme, this.numberColorMode, winter)
+      ? resolveWinterBoardPalette(this.uiTheme, this.numberColorMode, winter, this.boardColors)
       : resolveBoardPalette(this.uiTheme, this.boardColors, this.numberColorMode);
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
     const baseSize =

@@ -8,6 +8,7 @@ import {
   DEFAULT_MATCH_WIPE_SPEED,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
+  deriveSitePaletteFromBoardColors,
   hasStoredSoundVolume,
   loadAnimationsEnabled,
   loadBoardColors,
@@ -28,6 +29,7 @@ import {
   loadTouchHoverHighlight,
   loadUiTheme,
   matchBoardColorPreset,
+  normalizeHexColor,
   normalizeMatchWipeSpeed,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
@@ -501,9 +503,20 @@ const soundEngine = new SoundEngine({
   preset: loadSoundPreset(),
   volume: loadSoundVolume(),
 });
+const hasCustomSiteColor = (): boolean =>
+  colorsSynced
+    ? Boolean(normalizeHexColor(boardColors.unrevealed) || normalizeHexColor(boardColors.revealed))
+    : siteColorPreset !== 'default';
+const isExternalSiteLight = (): boolean =>
+  colorsSynced
+    ? deriveSitePaletteFromBoardColors(boardColors, uiTheme).isLight
+    : siteColorPreset === 'parchment';
+
 winterThemeEngine.init({
   soundEngine,
-  allowInitialEnable: debugModeEnabled,
+  allowInitialEnable: true,
+  shouldUseExternalSiteColors: hasCustomSiteColor,
+  isExternalSiteLight,
   onRestoreDefaultTheme: () => {
     applySyncedColorState(
       { colorsSynced, siteColorPreset, boardColors, uiTheme },
@@ -766,6 +779,9 @@ const setUiTheme = (nextTheme: UiTheme): void => {
       { colorsSynced, siteColorPreset, boardColors, uiTheme },
       { persist: false },
     );
+    if (winterThemeEngine.isEnabled()) {
+      winterThemeEngine.applyToDom();
+    }
   }
 
   if (lastRenderedView === 'match') {
@@ -797,7 +813,9 @@ const applyColorChange = (action: ColorUpdateAction): void => {
     winterThemeEngine.applyToDom();
   }
 
-  if (lastRenderedView === 'replay') {
+  if (lastRenderedView === 'match') {
+    matchView.setBoardColors(boardColors, mainSlot);
+  } else if (lastRenderedView === 'replay') {
     replayView.setBoardColors(boardColors, mainSlot);
   } else if (lastRenderedView === 'debug_lab') {
     debugLabView.setBoardColors(boardColors, mainSlot);
@@ -2190,6 +2208,15 @@ const settingsView = new SettingsViewController({
   onToggleColorsSynced: () => applyColorChange({ source: 'sync', synced: !colorsSynced }),
   onChangeSiteColorPreset: (presetId) => applyColorChange({ source: 'ui', presetId }),
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
+  getActiveWinterPresetId: () =>
+    winterThemeEngine.isEnabled() ? winterThemeEngine.getState().presetId : null,
+  onSelectWinterPreset: (presetId) => {
+    if (presetId) {
+      winterThemeEngine.selectPreset(presetId);
+    } else {
+      winterThemeEngine.setEnabled(false);
+    }
+  },
   onToggleTouchHover: toggleTouchHover,
   getMatchProgressDisplay: () => matchProgressDisplay,
   onChangeMatchProgressDisplay: (mode) => applyLocalMatchProgressDisplay(mode, true),
@@ -2200,7 +2227,6 @@ const settingsView = new SettingsViewController({
     saveDebugMode(debugModeEnabled);
     if (!debugModeEnabled) {
       viewingDebugLab = false;
-      winterThemeEngine.setEnabled(false);
     }
     if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
       settingsView.patch(mainSlot, client.getSnapshot());

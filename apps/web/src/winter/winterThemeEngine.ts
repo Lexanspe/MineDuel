@@ -23,12 +23,15 @@ import {
   type WinterThemeState,
 } from './winterTypes';
 
-const EXTRA_WINTER_CSS_VARS = [
+const WINTER_FX_CSS_VARS = [
   '--winter-glow',
   '--winter-glow-2',
   '--winter-frost-tint',
   '--winter-glow-strength',
   '--winter-anim-scale',
+] as const;
+
+const WINTER_SEMANTIC_CSS_VARS = [
   '--danger',
   '--info',
   '--warn',
@@ -72,50 +75,77 @@ function defaultWinterState(): WinterThemeState {
   };
 }
 
-function sanitizeOverrides(raw: unknown): WinterLayerOverrides {
-  if (!raw || typeof raw !== 'object') return {};
+function sanitizeOverrides(raw: unknown): { overrides: WinterLayerOverrides; changed: boolean } {
+  if (!raw || typeof raw !== 'object') return { overrides: {}, changed: false };
   const src = raw as Record<string, unknown>;
   const out: WinterLayerOverrides = {};
-  if (typeof src.paletteId === 'string' && WINTER_PALETTES.some((p) => p.id === src.paletteId)) {
-    out.paletteId = src.paletteId;
+  let changed = false;
+  if (typeof src.paletteId === 'string') {
+    if (WINTER_PALETTES.some((p) => p.id === src.paletteId)) {
+      out.paletteId = src.paletteId;
+    } else {
+      changed = true;
+    }
   }
   if (typeof src.surfaceStyle === 'string' && WINTER_SURFACE_STYLES.some((o) => o.id === src.surfaceStyle)) {
     out.surfaceStyle = src.surfaceStyle as WinterLayerOverrides['surfaceStyle'];
+  } else if (src.surfaceStyle !== undefined) {
+    changed = true;
   }
   if (typeof src.boardPattern === 'string' && WINTER_BOARD_PATTERNS.some((o) => o.id === src.boardPattern)) {
     out.boardPattern = src.boardPattern as WinterLayerOverrides['boardPattern'];
+  } else if (src.boardPattern !== undefined) {
+    changed = true;
   }
   if (typeof src.snowEffect === 'string' && WINTER_SNOW_EFFECTS.some((o) => o.id === src.snowEffect)) {
     out.snowEffect = src.snowEffect as WinterLayerOverrides['snowEffect'];
+  } else if (src.snowEffect !== undefined) {
+    changed = true;
   }
   if (typeof src.revealAnim === 'string' && WINTER_REVEAL_ANIMS.some((o) => o.id === src.revealAnim)) {
     out.revealAnim = src.revealAnim as WinterLayerOverrides['revealAnim'];
+  } else if (src.revealAnim !== undefined) {
+    changed = true;
   }
   if (typeof src.flagAnim === 'string' && WINTER_FLAG_ANIMS.some((o) => o.id === src.flagAnim)) {
     out.flagAnim = src.flagAnim as WinterLayerOverrides['flagAnim'];
+  } else if (src.flagAnim !== undefined) {
+    changed = true;
   }
   if (typeof src.winAnim === 'string' && WINTER_WIN_ANIMS.some((o) => o.id === src.winAnim)) {
     out.winAnim = src.winAnim as WinterLayerOverrides['winAnim'];
+  } else if (src.winAnim !== undefined) {
+    changed = true;
   }
   if (typeof src.failAnim === 'string' && WINTER_FAIL_ANIMS.some((o) => o.id === src.failAnim)) {
     out.failAnim = src.failAnim as WinterLayerOverrides['failAnim'];
+  } else if (src.failAnim !== undefined) {
+    changed = true;
   }
   if (typeof src.hoverGlow === 'boolean') {
     out.hoverGlow = src.hoverGlow;
+  } else if (src.hoverGlow !== undefined) {
+    changed = true;
   }
   if (typeof src.sfxPack === 'string' && WINTER_SFX_PACKS.some((o) => o.id === src.sfxPack)) {
     out.sfxPack = src.sfxPack as WinterLayerOverrides['sfxPack'];
+  } else if (src.sfxPack !== undefined) {
+    changed = true;
   }
   if (typeof src.accentOverlay === 'string' && WINTER_ACCENT_OVERLAYS.some((o) => o.id === src.accentOverlay)) {
     out.accentOverlay = src.accentOverlay as WinterLayerOverrides['accentOverlay'];
+  } else if (src.accentOverlay !== undefined) {
+    changed = true;
   }
-  return out;
+  return { overrides: out, changed };
 }
 
 export function resolveWinterTheme(state: WinterThemeState): ResolvedWinterTheme {
   const preset = getWinterPreset(state.presetId);
   const ov = state.overrides;
-  const palette = getWinterPalette(ov.paletteId ?? preset.paletteId);
+  const hasPaletteOverride =
+    typeof ov.paletteId === 'string' && WINTER_PALETTES.some((p) => p.id === ov.paletteId);
+  const palette = getWinterPalette(hasPaletteOverride ? ov.paletteId! : preset.paletteId);
   const hasOverrides = Object.keys(ov).length > 0;
   return {
     enabled: state.enabled,
@@ -132,6 +162,7 @@ export function resolveWinterTheme(state: WinterThemeState): ResolvedWinterTheme
     sfxPack: ov.sfxPack ?? preset.sfxPack,
     accentOverlay: ov.accentOverlay ?? preset.accentOverlay,
     hasOverrides,
+    hasPaletteOverride,
     intensity: clampWinterIntensity(state.intensity),
   };
 }
@@ -140,10 +171,20 @@ function randomPick<T>(items: readonly T[]): T {
   return items[Math.floor(Math.random() * items.length)]!;
 }
 
+export interface WinterThemeInitOptions {
+  soundEngine?: SoundEngine;
+  onRestoreDefaultTheme?: () => void;
+  allowInitialEnable?: boolean;
+  shouldUseExternalSiteColors?: () => boolean;
+  isExternalSiteLight?: () => boolean;
+}
+
 export class WinterThemeEngine {
   private state: WinterThemeState = defaultWinterState();
   private soundEngine: SoundEngine | null = null;
   private onRestoreDefaultTheme: (() => void) | null = null;
+  private shouldUseExternalSiteColors: (() => boolean) | null = null;
+  private isExternalSiteLight: (() => boolean) | null = null;
   private readonly snowCanvas = new WinterSnowCanvasController();
   private readonly listeners = new Set<(resolved: ResolvedWinterTheme) => void>();
   private backdropEl: HTMLElement | null = null;
@@ -152,30 +193,53 @@ export class WinterThemeEngine {
   private inGameplay = false;
   private initialized = false;
 
-  private loadFromStorage(): WinterThemeState {
+  private loadFromStorage(): { state: WinterThemeState; sanitized: boolean } {
     if (typeof window === 'undefined' || !window.localStorage) {
-      return defaultWinterState();
+      return { state: defaultWinterState(), sanitized: false };
     }
     try {
       const raw = window.localStorage.getItem(WINTER_THEME_STORAGE_KEY);
-      if (!raw) return defaultWinterState();
+      if (!raw) return { state: defaultWinterState(), sanitized: false };
       const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const presetId =
-        typeof parsed.presetId === 'string' && WINTER_PRESET_MAP.has(parsed.presetId)
-          ? parsed.presetId
-          : WINTER_PRESETS[0]!.id;
-      const favorites = Array.isArray(parsed.favorites)
-        ? parsed.favorites.filter((id): id is string => typeof id === 'string' && WINTER_PRESET_MAP.has(id))
-        : [];
+      const rawPresetId = typeof parsed.presetId === 'string' ? parsed.presetId : '';
+      const hasValidPreset = rawPresetId.length > 0 && WINTER_PRESET_MAP.has(rawPresetId);
+      const rawFavorites = Array.isArray(parsed.favorites) ? parsed.favorites : [];
+      const favorites = Array.from(
+        new Set(
+          rawFavorites.filter(
+            (id): id is string => typeof id === 'string' && WINTER_PRESET_MAP.has(id),
+          ),
+        ),
+      );
+      const favoritesSanitized =
+        Array.isArray(parsed.favorites) && favorites.length !== rawFavorites.length;
+
+      if (!hasValidPreset) {
+        return {
+          state: {
+            enabled: false,
+            presetId: WINTER_PRESETS[0]!.id,
+            overrides: {},
+            intensity: clampWinterIntensity(parsed.intensity as Partial<WinterIntensityConfig> | undefined),
+            favorites,
+          },
+          sanitized: Boolean(parsed.enabled) || rawPresetId.length > 0 || favoritesSanitized || Boolean(parsed.overrides),
+        };
+      }
+
+      const { overrides, changed: overridesChanged } = sanitizeOverrides(parsed.overrides);
       return {
-        enabled: Boolean(parsed.enabled),
-        presetId,
-        overrides: sanitizeOverrides(parsed.overrides),
-        intensity: clampWinterIntensity(parsed.intensity as Partial<WinterIntensityConfig> | undefined),
-        favorites: Array.from(new Set(favorites)),
+        state: {
+          enabled: Boolean(parsed.enabled),
+          presetId: rawPresetId,
+          overrides,
+          intensity: clampWinterIntensity(parsed.intensity as Partial<WinterIntensityConfig> | undefined),
+          favorites,
+        },
+        sanitized: overridesChanged || favoritesSanitized,
       };
     } catch {
-      return defaultWinterState();
+      return { state: defaultWinterState(), sanitized: false };
     }
   }
 
@@ -188,16 +252,19 @@ export class WinterThemeEngine {
     }
   }
 
-  init(opts: {
-    soundEngine?: SoundEngine;
-    onRestoreDefaultTheme?: () => void;
-    allowInitialEnable?: boolean;
-  } = {}): void {
+  init(opts: WinterThemeInitOptions = {}): void {
     this.soundEngine = opts.soundEngine ?? null;
     this.onRestoreDefaultTheme = opts.onRestoreDefaultTheme ?? null;
-    this.state = this.loadFromStorage();
-    if (!opts.allowInitialEnable && this.state.enabled) {
+    this.shouldUseExternalSiteColors = opts.shouldUseExternalSiteColors ?? null;
+    this.isExternalSiteLight = opts.isExternalSiteLight ?? null;
+    const loaded = this.loadFromStorage();
+    this.state = loaded.state;
+    const allowInitialEnable = opts.allowInitialEnable ?? true;
+    if (!allowInitialEnable && this.state.enabled) {
       this.state = { ...this.state, enabled: false };
+    }
+    if (loaded.sanitized) {
+      this.persist();
     }
     this.initialized = true;
     if (this.state.enabled) {
@@ -282,50 +349,70 @@ export class WinterThemeEngine {
     if (typeof document === 'undefined' || !document.documentElement) return;
     const rootEl = document.documentElement;
     const p = resolved.palette;
+    const useExternalSite = Boolean(
+      !resolved.hasPaletteOverride && this.shouldUseExternalSiteColors?.(),
+    );
+    const isLightShell = useExternalSite
+      ? Boolean(this.isExternalSiteLight?.())
+      : p.isLight;
+
     rootEl.setAttribute('data-winter-theme', 'active');
     rootEl.setAttribute('data-winter-preset', resolved.preset.id);
     rootEl.setAttribute('data-winter-surface', resolved.surfaceStyle);
     rootEl.setAttribute('data-winter-accent', resolved.accentOverlay);
     rootEl.setAttribute('data-winter-snow', resolved.snowEffect);
-    rootEl.setAttribute('data-winter-light', p.isLight ? 'true' : 'false');
+    rootEl.setAttribute('data-winter-light', isLightShell ? 'true' : 'false');
     rootEl.setAttribute('data-winter-reduced-motion', resolved.intensity.reducedMotion ? 'true' : 'false');
 
-    const map: Record<string, string> = {
-      '--bg': p.bg,
-      '--surface': p.surface,
-      '--surface-hover': p.surfaceHover,
-      '--surface-inset': p.surfaceInset,
-      '--border': p.border,
-      '--border-strong': p.borderStrong,
-      '--text': p.text,
-      '--text-muted': p.textMuted,
-      '--text-dim': p.textDim,
-      '--accent': p.accent,
-      '--accent-hover': p.accentHover,
-      '--accent-active': p.accentActive,
-      '--accent-fg': p.accentFg,
-      '--accent-subtle': p.accentSubtle,
-      '--loss-text': p.lossText,
-      '--danger': p.danger,
-      '--info': p.info,
-      '--warn': p.warn,
-      '--win': p.accentHover,
-      '--win-border': p.accent,
-      '--win-subtle': p.accentSubtle,
-      '--win-solid': p.accent,
-      '--win-fg': p.accentFg,
-      '--result-win': p.accent,
-      '--result-loss': p.danger,
+    const fxVars: Record<string, string> = {
       '--winter-glow': p.glowColor,
       '--winter-glow-2': p.secondaryGlow,
       '--winter-frost-tint': p.frostTint,
       '--winter-glow-strength': String(resolved.intensity.glowStrength),
       '--winter-anim-scale': String(resolved.intensity.animSnappiness),
     };
-    for (const [key, val] of Object.entries(map)) {
+    for (const [key, val] of Object.entries(fxVars)) {
       rootEl.style.setProperty(key, val);
     }
-    syncNativeThemeChrome(p.bg, p.bg, p.isLight);
+
+    if (useExternalSite) {
+      for (const key of WINTER_SEMANTIC_CSS_VARS) {
+        rootEl.style.removeProperty(key);
+      }
+      this.onRestoreDefaultTheme?.();
+    } else {
+      const siteVars: Record<string, string> = {
+        '--bg': p.bg,
+        '--surface': p.surface,
+        '--surface-hover': p.surfaceHover,
+        '--surface-inset': p.surfaceInset,
+        '--border': p.border,
+        '--border-strong': p.borderStrong,
+        '--text': p.text,
+        '--text-muted': p.textMuted,
+        '--text-dim': p.textDim,
+        '--accent': p.accent,
+        '--accent-hover': p.accentHover,
+        '--accent-active': p.accentActive,
+        '--accent-fg': p.accentFg,
+        '--accent-subtle': p.accentSubtle,
+        '--loss-text': p.lossText,
+        '--danger': p.danger,
+        '--info': p.info,
+        '--warn': p.warn,
+        '--win': p.accentHover,
+        '--win-border': p.accent,
+        '--win-subtle': p.accentSubtle,
+        '--win-solid': p.accent,
+        '--win-fg': p.accentFg,
+        '--result-win': p.accent,
+        '--result-loss': p.danger,
+      };
+      for (const [key, val] of Object.entries(siteVars)) {
+        rootEl.style.setProperty(key, val);
+      }
+      syncNativeThemeChrome(p.bg, p.bg, p.isLight);
+    }
 
     this.ensureLayers();
     if (this.fxLayerEl) {
@@ -374,7 +461,10 @@ export class WinterThemeEngine {
       for (const key of SITE_THEME_CSS_VARS) {
         rootEl.style.removeProperty(key);
       }
-      for (const key of EXTRA_WINTER_CSS_VARS) {
+      for (const key of WINTER_FX_CSS_VARS) {
+        rootEl.style.removeProperty(key);
+      }
+      for (const key of WINTER_SEMANTIC_CSS_VARS) {
         rootEl.style.removeProperty(key);
       }
     }

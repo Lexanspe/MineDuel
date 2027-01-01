@@ -1,13 +1,20 @@
 import type { Point, PublicCellState } from '@minesweeper/protocol';
 import {
+  DARK_BG_DIGIT_COLORS,
   getContrastRatio,
   isLightColor,
+  LIGHT_BG_DIGIT_COLORS,
   mixHex,
   parseHexColor,
   type ResolvedBoardPalette,
 } from '../canvas/boardColors';
 import type { BoardFinishOutcome } from '../canvas/boardAnimations';
-import type { NumberColorMode, UiTheme } from '../settings/preferences';
+import {
+  normalizeHexColor,
+  type BoardColors,
+  type NumberColorMode,
+  type UiTheme,
+} from '../settings/preferences';
 import type { ResolvedWinterTheme } from './winterTypes';
 
 let activeWinterBoardTheme: ResolvedWinterTheme | null = null;
@@ -36,10 +43,17 @@ export function resolveWinterBoardPalette(
   _theme: UiTheme,
   numberColorMode: NumberColorMode,
   winter: ResolvedWinterTheme,
+  boardColors?: BoardColors,
 ): ResolvedBoardPalette {
   const p = winter.palette;
-  const unrevealed = p.boardUnrevealed;
-  const revealed = p.boardRevealed;
+  const customUnrev =
+    !winter.hasPaletteOverride && boardColors ? normalizeHexColor(boardColors.unrevealed) : null;
+  const customRev =
+    !winter.hasPaletteOverride && boardColors ? normalizeHexColor(boardColors.revealed) : null;
+  const hasCustomBoardColors = customUnrev !== null || customRev !== null;
+
+  const unrevealed = customUnrev ?? p.boardUnrevealed;
+  const revealed = customRev ?? p.boardRevealed;
   const isLightUnrevealed = isLightColor(unrevealed);
   const isLightRevealed = isLightColor(revealed);
   const contrastText = isLightRevealed ? '#0f172a' : '#f1f5f9';
@@ -48,6 +62,12 @@ export function resolveWinterBoardPalette(
   if (numberColorMode === 'monochrome') {
     for (let i = 1; i <= 8; i++) {
       digitColors[i] = contrastText;
+    }
+  } else if (customRev !== null) {
+    const baseDigits = isLightRevealed ? LIGHT_BG_DIGIT_COLORS : DARK_BG_DIGIT_COLORS;
+    for (let i = 1; i <= 8; i++) {
+      const candidate = baseDigits[i]!;
+      digitColors[i] = getContrastRatio(candidate, revealed) >= 3.2 ? candidate : contrastText;
     }
   } else {
     for (let i = 1; i <= 8; i++) {
@@ -69,10 +89,20 @@ export function resolveWinterBoardPalette(
     isLightRevealed ? 0.15 : 0.11,
   );
   const classicFlagPole = isLightUnrevealed ? '#111827' : '#f1f5f9';
-  const classicFlagCloth = p.flagColor;
+  const classicFlagCloth =
+    getContrastRatio(p.flagColor, unrevealed) >= 2.2
+      ? p.flagColor
+      : isLightUnrevealed
+        ? '#c92a2a'
+        : '#f87171';
   const classicLockedFlagBg = mixHex(classicHiddenBg, '#000000', isLightUnrevealed ? 0.14 : 0.26);
   const classicLockedFlagPole = mixHex(classicFlagPole, classicLockedFlagBg, 0.18);
-  const classicLockedFlagCloth = mixHex(p.flagColor, '#000000', 0.22);
+  const classicLockedFlagCloth = mixHex(classicFlagCloth, '#000000', 0.22);
+  const unrevealedMineColor = hasCustomBoardColors
+    ? isLightUnrevealed
+      ? '#1e293b'
+      : '#dbe7f3'
+    : p.mineColor;
 
   const cleanFlaggedBg = mixHex(unrevealed, isLightUnrevealed ? '#000000' : '#ffffff', 0.16);
   const cleanFlagIcon = isLightColor(cleanFlaggedBg) ? '#111827' : '#f4f8fc';
@@ -113,7 +143,7 @@ export function resolveWinterBoardPalette(
     classicLockedFlagPole,
     classicLockedFlagCloth,
     classicLockedPadlockColor: classicFlagPole,
-    unrevealedMineColor: p.mineColor,
+    unrevealedMineColor,
     cleanBoardBg: p.boardBg,
     cleanHiddenBg: unrevealed,
     cleanHiddenHover: classicHiddenHover,

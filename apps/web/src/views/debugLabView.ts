@@ -667,6 +667,7 @@ export class DebugLabViewController {
     if (modePill) modePill.hidden = this.activeTab !== 'scenarios';
     const localPill = root.querySelector('#debug-local-pill') as HTMLElement | null;
     if (localPill) localPill.hidden = this.activeTab !== 'scenarios';
+    this.winterLab.setActive(this.activeTab === 'winter');
   }
 
   getActiveTab(): 'winter' | 'scenarios' {
