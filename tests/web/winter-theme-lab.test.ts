@@ -7,12 +7,17 @@ import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import { getContrastRatio } from '../../apps/web/src/canvas/boardColors';
 import {
   addCustomColorPreset,
+  applyManualBoardColorEdit,
+  applyManualSiteColorEdit,
   applySiteColorPreset,
   deleteCustomColorPreset,
+  getDefaultBoardColors,
+  loadBoardColorPreset,
   loadBoardColors,
   loadColorsSynced,
   loadCustomColorPresets,
   loadSiteColorPreset,
+  resolveActiveColorPresetId,
   saveBoardColors,
   saveColorsSynced,
   saveSiteColorPreset,
@@ -41,6 +46,7 @@ import {
 } from '../../apps/web/src/winter/winterPalettes';
 import { filterWinterPresets, WINTER_PRESETS } from '../../apps/web/src/winter/winterPresets';
 import {
+  getEffectiveDefaultBoardColors,
   resolveWinterTheme,
   WinterThemeEngine,
 } from '../../apps/web/src/winter/winterThemeEngine';
@@ -631,7 +637,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
     }
 
-    // D. Independent customized user (midnight site + custom board) -> saves UI #1 and Board #1.
+    // D. Independent customized user (midnight site + custom board) -> saves Site UI #1 and Board #1.
     {
       createFakeDomEnvironment();
       saveColorsSynced(false);
@@ -642,7 +648,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       expect(res.savedCustomPresets).toHaveLength(2);
       expect(res.savedCustomPresets[0]).toMatchObject({
         slot: 'site',
-        label: 'UI #1',
+        label: 'Site UI #1',
         unrevealed: '#2f374a',
         revealed: '#1b202b',
       });
@@ -654,6 +660,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       });
       expect(loadColorsSynced()).toBe(true);
       expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColorPreset()).toBe('default');
       expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
       expect(runWinterDefaultMigration('classic').migrated).toBe(false);
     }
@@ -685,7 +692,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
 
     expect(u1?.label).toBe('Custom #1');
     expect(u2?.label).toBe('Custom #2');
-    expect(s1?.label).toBe('UI #1');
+    expect(s1?.label).toBe('Site UI #1');
     expect(b1?.label).toBe('Board #1');
 
     // Applying a custom site preset derives CSS variables and sets data-site-theme.
@@ -694,7 +701,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(env.styles.get('--bg')).toBe('#182430');
 
     deleteCustomColorPreset(u1!.id);
-    expect(loadCustomColorPresets().map((p) => p.label)).toEqual(['Custom #2', 'UI #1', 'Board #1']);
+    expect(loadCustomColorPresets().map((p) => p.label)).toEqual(['Custom #2', 'Site UI #1', 'Board #1']);
   });
 
   it('auto-plays 9x9 boards cleanly through reveals/flags/chords, waits 3s after win, and pauses on hidden/destroy', () => {
@@ -783,7 +790,7 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       getLeftClickChord: () => true,
       getCustomColorPresets: () => [
         { id: 'custom_unified_1', slot: 'unified', label: 'Custom #1', unrevealed: '#455a64', revealed: '#1f2933' },
-        { id: 'custom_site_1', slot: 'site', label: 'UI #1', unrevealed: '#355c7d', revealed: '#182430' },
+        { id: 'custom_site_1', slot: 'site', label: 'Site UI #1', unrevealed: '#355c7d', revealed: '#182430' },
         { id: 'custom_board_1', slot: 'board', label: 'Board #1', unrevealed: '#7b5e3c', revealed: '#291f14' },
       ],
       getActiveWinterPresetId: () => 'frozen_fjord',
@@ -814,9 +821,12 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(appearanceHtml).toContain('data-color-preset="custom_unified_1"');
     expect(appearanceHtml).toContain('>Custom #1</span>');
     expect(appearanceHtml).toContain('data-site-color-preset="custom_site_1"');
-    expect(appearanceHtml).toContain('>UI #1</span>');
+    expect(appearanceHtml).toContain('>Site UI #1</span>');
     expect(appearanceHtml).toContain('data-board-color-preset="custom_board_1"');
     expect(appearanceHtml).toContain('>Board #1</span>');
+    expect(appearanceHtml).toContain('id="settings-site-color-primary"');
+    expect(appearanceHtml).toContain('id="settings-site-color-bg"');
+    expect(appearanceHtml).not.toContain('settings-preset-creator');
 
     // Preview board must NOT use the interactive .board-viewport / .is-live wrapper.
     expect(winterHtml).toContain('id="settings-winter-preview-canvas"');
@@ -865,5 +875,341 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(labHtml).toContain('id="tab-debug-winter"');
     expect(labHtml).toContain('id="tab-debug-scenarios"');
     debugLab.destroy();
+  });
+
+  it('links Default color preset swatches and pickers live to the active Winter Theme and reverts on Off', () => {
+    const polar = getWinterPalette('deep_polar_night');
+    const fjord = getWinterPalette('frozen_fjord');
+    const whiteout = getWinterPalette('alpine_whiteout');
+    const classicDefaults = getDefaultBoardColors('classic');
+
+    expect(getEffectiveDefaultBoardColors('classic', 'deep_polar_night')).toEqual({
+      unrevealed: polar.boardUnrevealed,
+      revealed: polar.boardRevealed,
+    });
+    expect(getEffectiveDefaultBoardColors('classic', 'frozen_fjord')).toEqual({
+      unrevealed: fjord.boardUnrevealed,
+      revealed: fjord.boardRevealed,
+    });
+    expect(getEffectiveDefaultBoardColors('classic', null)).toEqual(classicDefaults);
+
+    let activeWinter: string | null = 'deep_polar_night';
+    const ctrl = new SettingsViewController({
+      sound: new SoundEngine({ preset: 'off', volume: 0, contextFactory: () => null }),
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      isColorsSynced: () => true,
+      getSiteColorPreset: () => 'default',
+      getBoardColors: () => ({ unrevealed: null, revealed: null }),
+      getActiveWinterPresetId: () => activeWinter,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    });
+
+    const polarHtml = ctrl.render(makeSnapshot());
+    expect(polarHtml).toContain(`data-color-preset="default" aria-pressed="true"`);
+    expect(polarHtml).toContain(`style="background-color:${polar.boardUnrevealed}"`);
+    expect(polarHtml).toContain(`style="background-color:${polar.boardRevealed}"`);
+    expect(polarHtml).toContain(`id="settings-color-unrevealed-hex">${polar.boardUnrevealed}</span>`);
+    expect(polarHtml).toContain(`id="settings-color-revealed-hex">${polar.boardRevealed}</span>`);
+    expect(polarHtml).toContain(`id="settings-site-color-primary-hex">${polar.boardUnrevealed}</span>`);
+    expect(polarHtml).toContain(`id="settings-site-color-bg-hex">${polar.boardRevealed}</span>`);
+
+    const makeEl = () => ({
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      disabled: false,
+      hidden: false,
+      style: { backgroundColor: '' },
+      classList: { toggle: vi.fn() },
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: vi.fn(),
+    });
+    const nodes = new Map<string, ReturnType<typeof makeEl>>([
+      ['#settings-color-presets', makeEl()],
+      ['#settings-site-color-presets', makeEl()],
+      ['#settings-board-color-presets', makeEl()],
+      ['#settings-color-unrevealed', makeEl()],
+      ['#swatch-color-unrevealed', makeEl()],
+      ['#settings-color-unrevealed-hex', makeEl()],
+      ['#settings-color-revealed', makeEl()],
+      ['#swatch-color-revealed', makeEl()],
+      ['#settings-color-revealed-hex', makeEl()],
+      ['#settings-site-color-primary', makeEl()],
+      ['#swatch-site-color-primary', makeEl()],
+      ['#settings-site-color-primary-hex', makeEl()],
+      ['#settings-site-color-bg', makeEl()],
+      ['#swatch-site-color-bg', makeEl()],
+      ['#settings-site-color-bg-hex', makeEl()],
+    ]);
+    const fakeRoot = {
+      querySelector: (sel: string) => nodes.get(sel) ?? null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    // Switching Winter Theme updates Default swatch chips & pickers live.
+    activeWinter = 'alpine_whiteout';
+    ctrl.patch(fakeRoot, makeSnapshot());
+    expect(nodes.get('#settings-color-presets')!.innerHTML).toContain(
+      `background-color:${whiteout.boardUnrevealed}`,
+    );
+    expect(nodes.get('#settings-site-color-presets')!.innerHTML).toContain(
+      `background-color:${whiteout.boardRevealed}`,
+    );
+    expect(nodes.get('#settings-board-color-presets')!.innerHTML).toContain(
+      `background-color:${whiteout.boardUnrevealed}`,
+    );
+    expect(nodes.get('#settings-color-unrevealed')!.value).toBe(whiteout.boardUnrevealed);
+    expect(nodes.get('#settings-color-revealed-hex')!.textContent).toBe(whiteout.boardRevealed);
+    expect(nodes.get('#settings-site-color-primary')!.value).toBe(whiteout.boardUnrevealed);
+    expect(nodes.get('#settings-site-color-bg-hex')!.textContent).toBe(whiteout.boardRevealed);
+
+    // Turning Winter Theme Off reverts Default to standard MineDuel palette.
+    activeWinter = null;
+    ctrl.patch(fakeRoot, makeSnapshot());
+    expect(nodes.get('#settings-color-presets')!.innerHTML).toContain(
+      `background-color:${classicDefaults.unrevealed}`,
+    );
+    expect(nodes.get('#settings-color-unrevealed')!.value).toBe(classicDefaults.unrevealed);
+    expect(nodes.get('#settings-color-revealed-hex')!.textContent).toBe(classicDefaults.revealed);
+    expect(nodes.get('#settings-site-color-primary-hex')!.textContent).toBe(classicDefaults.unrevealed);
+    expect(nodes.get('#settings-site-color-bg-hex')!.textContent).toBe(classicDefaults.revealed);
+    ctrl.destroy();
+  });
+
+  it('auto-creates Custom #N / Site UI #N / Board #N on manual edits and updates active custom presets in-place', () => {
+    createFakeDomEnvironment();
+    const polar = getWinterPalette('deep_polar_night');
+    const effDefaults = { unrevealed: polar.boardUnrevealed, revealed: polar.boardRevealed };
+
+    // 1. No-op edit matching effective Winter defaults creates nothing.
+    const noop = applyManualBoardColorEdit(
+      {
+        colorsSynced: true,
+        siteColorPreset: 'default',
+        boardColorPreset: 'default',
+        boardColors: { unrevealed: null, revealed: null },
+        customPresets: [],
+      },
+      effDefaults,
+      effDefaults,
+    );
+    expect(noop.changed).toBe(false);
+    expect(loadCustomColorPresets()).toHaveLength(0);
+
+    // 2. Synced edit from Default auto-creates Custom #1 preserving untouched Winter channel.
+    const first = applyManualBoardColorEdit(
+      {
+        colorsSynced: true,
+        siteColorPreset: 'default',
+        boardColorPreset: 'default',
+        boardColors: { unrevealed: null, revealed: null },
+        customPresets: [],
+      },
+      { unrevealed: '#355c7d', revealed: polar.boardRevealed },
+      effDefaults,
+    );
+    expect(first.changed).toBe(true);
+    expect(first.createdPreset).toMatchObject({
+      slot: 'unified',
+      label: 'Custom #1',
+      unrevealed: '#355c7d',
+      revealed: polar.boardRevealed,
+    });
+    expect(first.siteColorPreset).toBe(first.createdPreset!.id);
+    expect(loadCustomColorPresets()).toHaveLength(1);
+
+    // 3. Subsequent drag updates Custom #1 in-place (no #2 spam).
+    const drag = applyManualBoardColorEdit(
+      {
+        colorsSynced: true,
+        siteColorPreset: first.siteColorPreset,
+        boardColorPreset: first.boardColorPreset,
+        boardColors: first.boardColors,
+        customPresets: first.customPresets,
+      },
+      { unrevealed: '#457096', revealed: polar.boardRevealed },
+      effDefaults,
+    );
+    expect(drag.changed).toBe(true);
+    expect(drag.createdPreset).toBeNull();
+    expect(drag.updatedPreset).toMatchObject({
+      id: first.createdPreset!.id,
+      label: 'Custom #1',
+      unrevealed: '#457096',
+    });
+    expect(loadCustomColorPresets()).toHaveLength(1);
+
+    // 4. Switching to built-in Slate and editing auto-creates Custom #2.
+    const second = applyManualBoardColorEdit(
+      {
+        colorsSynced: true,
+        siteColorPreset: 'slate',
+        boardColorPreset: 'slate',
+        boardColors: { unrevealed: '#3d4652', revealed: '#22272e' },
+        customPresets: drag.customPresets,
+      },
+      { unrevealed: '#4d5866', revealed: '#22272e' },
+      effDefaults,
+    );
+    expect(second.createdPreset?.label).toBe('Custom #2');
+    expect(loadCustomColorPresets()).toHaveLength(2);
+
+    // 5. Independent Site UI edit creates Site UI #1 and updates it in-place.
+    const site1 = applyManualSiteColorEdit(
+      {
+        colorsSynced: false,
+        siteColorPreset: 'midnight',
+        boardColorPreset: 'default',
+        boardColors: { unrevealed: null, revealed: null },
+        customPresets: second.customPresets,
+      },
+      { unrevealed: '#3f51b5', revealed: '#1b202b' },
+      effDefaults,
+    );
+    expect(site1.createdPreset?.label).toBe('Site UI #1');
+    expect(site1.siteColorPreset).toBe(site1.createdPreset!.id);
+    const site1Drag = applyManualSiteColorEdit(
+      {
+        colorsSynced: false,
+        siteColorPreset: site1.siteColorPreset,
+        boardColorPreset: 'default',
+        boardColors: { unrevealed: null, revealed: null },
+        customPresets: site1.customPresets,
+      },
+      { unrevealed: '#5c6bc0', revealed: '#1b202b' },
+      effDefaults,
+    );
+    expect(site1Drag.createdPreset).toBeNull();
+    expect(site1Drag.updatedPreset?.unrevealed).toBe('#5c6bc0');
+
+    // 6. Independent Board edit creates Board #1 and updates it in-place.
+    const board1 = applyManualBoardColorEdit(
+      {
+        colorsSynced: false,
+        siteColorPreset: site1Drag.siteColorPreset,
+        boardColorPreset: 'forest',
+        boardColors: { unrevealed: '#38463a', revealed: '#202821' },
+        customPresets: site1Drag.customPresets,
+      },
+      { unrevealed: '#4c6650', revealed: '#202821' },
+      effDefaults,
+    );
+    expect(board1.createdPreset?.label).toBe('Board #1');
+    expect(board1.boardColorPreset).toBe(board1.createdPreset!.id);
+    const board1Drag = applyManualBoardColorEdit(
+      {
+        colorsSynced: false,
+        siteColorPreset: board1.siteColorPreset,
+        boardColorPreset: board1.boardColorPreset,
+        boardColors: board1.boardColors,
+        customPresets: board1.customPresets,
+      },
+      { unrevealed: '#55755a', revealed: '#202821' },
+      effDefaults,
+    );
+    expect(board1Drag.createdPreset).toBeNull();
+    expect(board1Drag.updatedPreset?.unrevealed).toBe('#55755a');
+  });
+
+  it('clones active colors immediately on Create New and keeps cloned presets highlighted even when matching built-in hexes', () => {
+    const onCreateCustomColorPreset = vi.fn();
+    const fjord = getWinterPalette('frozen_fjord');
+    let activeWinter: string | null = 'frozen_fjord';
+    let sitePreset = 'default';
+    let boardColors = { unrevealed: null as string | null, revealed: null as string | null };
+
+    const ctrl = new SettingsViewController({
+      sound: new SoundEngine({ preset: 'off', volume: 0, contextFactory: () => null }),
+      isAnimationsEnabled: () => true,
+      getLeftClickChord: () => true,
+      getSiteColorPreset: () => sitePreset,
+      getBoardColors: () => boardColors,
+      getActiveWinterPresetId: () => activeWinter,
+      onCreateCustomColorPreset,
+      onChangeSoundPreset: () => {},
+      onChangeSoundVolume: () => {},
+      onToggleAnimations: () => {},
+      onToggleLeftClickChord: () => {},
+      onToggleProfileVisibility: () => {},
+      onBackToLobby: () => {},
+    });
+
+    const clickHandlers = new Map<string, () => void>();
+    const makeCreateBtn = (slot: string) => ({
+      dataset: { createColorPreset: slot },
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'click') clickHandlers.set(slot, fn);
+      },
+    });
+    const fakeRoot = {
+      querySelector: () => null,
+      querySelectorAll: (sel: string) =>
+        sel === '[data-create-color-preset]'
+          ? [makeCreateBtn('unified'), makeCreateBtn('site'), makeCreateBtn('board')]
+          : [],
+    } as unknown as HTMLElement;
+    ctrl.bind(fakeRoot);
+
+    // On Default + Frozen Fjord, all three Create New buttons clone Frozen Fjord's palette.
+    clickHandlers.get('unified')?.();
+    clickHandlers.get('site')?.();
+    clickHandlers.get('board')?.();
+    expect(onCreateCustomColorPreset).toHaveBeenNthCalledWith(1, 'unified', {
+      unrevealed: fjord.boardUnrevealed,
+      revealed: fjord.boardRevealed,
+    });
+    expect(onCreateCustomColorPreset).toHaveBeenNthCalledWith(2, 'site', {
+      unrevealed: fjord.boardUnrevealed,
+      revealed: fjord.boardRevealed,
+    });
+    expect(onCreateCustomColorPreset).toHaveBeenNthCalledWith(3, 'board', {
+      unrevealed: fjord.boardUnrevealed,
+      revealed: fjord.boardRevealed,
+    });
+
+    // When Winter Theme is Off and built-in Slate is selected, Create New clones Slate;
+    // explicit ID resolution highlights the clone even while hexes still match Slate.
+    activeWinter = null;
+    sitePreset = 'slate';
+    boardColors = { unrevealed: '#3d4652', revealed: '#22272e' };
+    clickHandlers.get('unified')?.();
+    expect(onCreateCustomColorPreset).toHaveBeenNthCalledWith(4, 'unified', {
+      unrevealed: '#3d4652',
+      revealed: '#22272e',
+    });
+
+    const customPresets = [
+      { id: 'custom_unified_1', slot: 'unified' as const, label: 'Custom #1', unrevealed: '#3d4652', revealed: '#22272e' },
+      { id: 'custom_board_1', slot: 'board' as const, label: 'Board #1', unrevealed: '#3d4652', revealed: '#22272e' },
+    ];
+    expect(
+      resolveActiveColorPresetId('unified', {
+        colorsSynced: true,
+        siteColorPreset: 'custom_unified_1',
+        boardColorPreset: null,
+        boardColors,
+        customPresets,
+      }),
+    ).toBe('custom_unified_1');
+    expect(
+      resolveActiveColorPresetId('board', {
+        colorsSynced: false,
+        siteColorPreset: 'default',
+        boardColorPreset: 'custom_board_1',
+        boardColors,
+        customPresets,
+      }),
+    ).toBe('custom_board_1');
+
+    ctrl.destroy();
   });
 });

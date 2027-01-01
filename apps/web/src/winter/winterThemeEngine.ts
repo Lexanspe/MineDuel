@@ -1,5 +1,10 @@
 import type { SoundEngine } from '../audio/soundEngine';
-import { SITE_THEME_CSS_VARS, syncNativeThemeChrome } from '../settings/preferences';
+import {
+  getDefaultBoardColors,
+  SITE_THEME_CSS_VARS,
+  syncNativeThemeChrome,
+  type UiTheme,
+} from '../settings/preferences';
 import { setActiveWinterBoardTheme } from './winterBoardFx';
 import { getWinterPalette, WINTER_PALETTES } from './winterPalettes';
 import { getWinterPreset, WINTER_PRESET_MAP, WINTER_PRESETS } from './winterPresets';
@@ -291,6 +296,10 @@ export class WinterThemeEngine {
 
   isEnabled(): boolean {
     return this.state.enabled;
+  }
+
+  isInitialized(): boolean {
+    return this.initialized;
   }
 
   subscribe(listener: (resolved: ResolvedWinterTheme) => void): () => void {
@@ -656,3 +665,22 @@ export class WinterThemeEngine {
 }
 
 export const winterThemeEngine = new WinterThemeEngine();
+
+export function getEffectiveDefaultBoardColors(
+  uiTheme: UiTheme,
+  activeWinterPresetId: string | null,
+): { readonly unrevealed: string; readonly revealed: string } {
+  if (activeWinterPresetId) {
+    const palette =
+      winterThemeEngine.isInitialized() &&
+      winterThemeEngine.isEnabled() &&
+      winterThemeEngine.getState().presetId === activeWinterPresetId
+        ? winterThemeEngine.getResolved().palette
+        : getWinterPalette(getWinterPreset(activeWinterPresetId).paletteId);
+    return {
+      unrevealed: palette.boardUnrevealed,
+      revealed: palette.boardRevealed,
+    };
+  }
+  return getDefaultBoardColors(uiTheme);
+}

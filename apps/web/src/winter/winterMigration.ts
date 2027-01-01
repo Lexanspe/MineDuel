@@ -13,6 +13,7 @@ import {
   normalizeHexColor,
   resolveColorPresetPair,
   saveBoardColors,
+  saveBoardColorPreset,
   saveColorsSynced,
   saveSiteColorPreset,
   WINTER_DEFAULT_MIGRATION_STORAGE_KEY,
@@ -116,6 +117,7 @@ export function runWinterDefaultMigration(uiTheme: UiTheme = loadUiTheme()): Win
   // Reset active color settings to Default so Winter Theme's colors take full effect.
   saveColorsSynced(true);
   saveSiteColorPreset(DEFAULT_SITE_COLOR_PRESET);
+  saveBoardColorPreset('default');
   saveBoardColors(DEFAULT_BOARD_COLORS);
 
   // Enable Winter Theme by default while preserving any already-selected kept preset.

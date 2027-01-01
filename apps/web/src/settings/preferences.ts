@@ -20,6 +20,7 @@ const UI_THEME_STORAGE_KEY = 'ms_comp_ui_theme';
 const BOARD_COLOR_UNREVEALED_STORAGE_KEY = 'ms_comp_board_color_unrevealed';
 const BOARD_COLOR_REVEALED_STORAGE_KEY = 'ms_comp_board_color_revealed';
 const SITE_COLOR_PRESET_STORAGE_KEY = 'ms_comp_site_color_preset';
+const BOARD_COLOR_PRESET_STORAGE_KEY = 'ms_comp_board_color_preset';
 const COLORS_SYNCED_STORAGE_KEY = 'ms_comp_colors_synced';
 const NUMBER_COLOR_MODE_STORAGE_KEY = 'ms_comp_number_color_mode';
 const TOUCH_HOVER_HIGHLIGHT_STORAGE_KEY = 'ms_comp_touch_hover_highlight';
@@ -314,7 +315,7 @@ export function nextCustomColorPresetMeta(
   slot: CustomColorPresetSlot,
   existing: readonly CustomColorPreset[],
 ): { readonly id: string; readonly label: string } {
-  const prefix = slot === 'unified' ? 'Custom' : slot === 'site' ? 'UI' : 'Board';
+  const prefix = slot === 'unified' ? 'Custom' : slot === 'site' ? 'Site UI' : 'Board';
   const slotPresets = existing.filter((p) => p.slot === slot);
   const usedIds = new Set(existing.map((p) => p.id));
   const usedLabels = new Set(slotPresets.map((p) => p.label.toLowerCase()));
@@ -358,10 +359,65 @@ export function addCustomColorPreset(
   return created;
 }
 
+export function updateCustomColorPreset(
+  id: string,
+  colors: { readonly unrevealed: string; readonly revealed: string },
+): CustomColorPreset | null {
+  const unrevealed = normalizeHexColor(colors.unrevealed);
+  const revealed = normalizeHexColor(colors.revealed);
+  if (!unrevealed || !revealed) return null;
+  const existing = loadCustomColorPresets();
+  const idx = existing.findIndex((p) => p.id === id);
+  if (idx === -1) return null;
+  const updated: CustomColorPreset = {
+    ...existing[idx]!,
+    unrevealed,
+    revealed,
+  };
+  const next = [...existing];
+  next[idx] = updated;
+  saveCustomColorPresets(next);
+  return updated;
+}
+
 export function deleteCustomColorPreset(id: string): CustomColorPreset[] {
   const next = loadCustomColorPresets().filter((p) => p.id !== id);
   saveCustomColorPresets(next);
   return next;
+}
+
+export function isBoardColorPresetId(
+  value: unknown,
+  customPresets?: readonly CustomColorPreset[],
+): value is string {
+  if (typeof value !== 'string') return false;
+  if (BOARD_COLOR_PRESETS.some((p) => p.id === value)) return true;
+  const custom = findCustomColorPreset(value, customPresets);
+  return Boolean(custom && custom.slot === 'board');
+}
+
+export function loadBoardColorPreset(customPresets?: readonly CustomColorPreset[]): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const stored = window.localStorage.getItem(BOARD_COLOR_PRESET_STORAGE_KEY);
+    if (isBoardColorPresetId(stored, customPresets)) return stored;
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
+
+export function saveBoardColorPreset(presetId: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (presetId && isBoardColorPresetId(presetId)) {
+      window.localStorage.setItem(BOARD_COLOR_PRESET_STORAGE_KEY, presetId);
+    } else {
+      window.localStorage.removeItem(BOARD_COLOR_PRESET_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage access errors
+  }
 }
 
 export function resolveColorPresetPair(
@@ -393,6 +449,245 @@ export function matchColorPresetInSlot(
     (p) => p.slot === slot && p.unrevealed === unrev && p.revealed === rev,
   );
   return found ? found.id : null;
+}
+
+export function resolveActiveColorPresetId(
+  slot: CustomColorPresetSlot,
+  opts: {
+    readonly colorsSynced: boolean;
+    readonly siteColorPreset: string;
+    readonly boardColorPreset?: string | null;
+    readonly boardColors: BoardColors;
+    readonly customPresets: readonly CustomColorPreset[];
+  },
+): string | null {
+  if (slot === 'site') {
+    if (isBuiltInSiteColorPresetId(opts.siteColorPreset)) return opts.siteColorPreset;
+    return opts.customPresets.some(
+      (p) => p.id === opts.siteColorPreset && p.slot === 'site',
+    )
+      ? opts.siteColorPreset
+      : null;
+  }
+  const unrev = normalizeHexColor(opts.boardColors.unrevealed);
+  const rev = normalizeHexColor(opts.boardColors.revealed);
+  if (slot === 'unified') {
+    if (!opts.colorsSynced) return null;
+    if (unrev && rev) {
+      const explicit = opts.customPresets.find(
+        (p) =>
+          p.id === opts.siteColorPreset &&
+          p.slot === 'unified' &&
+          p.unrevealed === unrev &&
+          p.revealed === rev,
+      );
+      if (explicit) return explicit.id;
+    }
+    return matchColorPresetInSlot(opts.boardColors, 'unified', opts.customPresets);
+  }
+  if (unrev && rev && opts.boardColorPreset) {
+    const explicit = opts.customPresets.find(
+      (p) =>
+        p.id === opts.boardColorPreset &&
+        p.slot === 'board' &&
+        p.unrevealed === unrev &&
+        p.revealed === rev,
+    );
+    if (explicit) return explicit.id;
+  }
+  return matchColorPresetInSlot(opts.boardColors, 'board', opts.customPresets);
+}
+
+export function getActiveSlotColorPair(
+  slot: CustomColorPresetSlot,
+  opts: {
+    readonly siteColorPreset: string;
+    readonly boardColors: BoardColors;
+    readonly customPresets: readonly CustomColorPreset[];
+    readonly effectiveDefaults: { readonly unrevealed: string; readonly revealed: string };
+  },
+): { readonly unrevealed: string; readonly revealed: string } {
+  if (slot === 'site') {
+    if (opts.siteColorPreset === DEFAULT_SITE_COLOR_PRESET) {
+      return {
+        unrevealed: opts.effectiveDefaults.unrevealed,
+        revealed: opts.effectiveDefaults.revealed,
+      };
+    }
+    const pair = resolveColorPresetPair(opts.siteColorPreset, opts.customPresets);
+    return {
+      unrevealed: pair?.unrevealed ?? opts.effectiveDefaults.unrevealed,
+      revealed: pair?.revealed ?? opts.effectiveDefaults.revealed,
+    };
+  }
+  return {
+    unrevealed: normalizeHexColor(opts.boardColors.unrevealed) ?? opts.effectiveDefaults.unrevealed,
+    revealed: normalizeHexColor(opts.boardColors.revealed) ?? opts.effectiveDefaults.revealed,
+  };
+}
+
+export interface ManualBoardColorEditState {
+  readonly colorsSynced: boolean;
+  readonly siteColorPreset: string;
+  readonly boardColorPreset: string | null;
+  readonly boardColors: BoardColors;
+  readonly customPresets: readonly CustomColorPreset[];
+}
+
+export interface ManualBoardColorEditResult {
+  readonly changed: boolean;
+  readonly createdPreset: CustomColorPreset | null;
+  readonly updatedPreset: CustomColorPreset | null;
+  readonly siteColorPreset: string;
+  readonly boardColorPreset: string | null;
+  readonly boardColors: BoardColors;
+  readonly customPresets: readonly CustomColorPreset[];
+}
+
+export function applyManualBoardColorEdit(
+  current: ManualBoardColorEditState,
+  editedColors: { readonly unrevealed: string; readonly revealed: string },
+  effectiveDefaults: { readonly unrevealed: string; readonly revealed: string },
+): ManualBoardColorEditResult {
+  const unrevealed = normalizeHexColor(editedColors.unrevealed);
+  const revealed = normalizeHexColor(editedColors.revealed);
+  if (!unrevealed || !revealed) {
+    return {
+      changed: false,
+      createdPreset: null,
+      updatedPreset: null,
+      siteColorPreset: current.siteColorPreset,
+      boardColorPreset: current.boardColorPreset,
+      boardColors: current.boardColors,
+      customPresets: current.customPresets,
+    };
+  }
+  const slot: 'unified' | 'board' = current.colorsSynced ? 'unified' : 'board';
+  const currentPair = getActiveSlotColorPair(slot, {
+    siteColorPreset: current.siteColorPreset,
+    boardColors: current.boardColors,
+    customPresets: current.customPresets,
+    effectiveDefaults,
+  });
+  if (currentPair.unrevealed === unrevealed && currentPair.revealed === revealed) {
+    return {
+      changed: false,
+      createdPreset: null,
+      updatedPreset: null,
+      siteColorPreset: current.siteColorPreset,
+      boardColorPreset: current.boardColorPreset,
+      boardColors: current.boardColors,
+      customPresets: current.customPresets,
+    };
+  }
+  const activeId = resolveActiveColorPresetId(slot, current);
+  const activeCustom = activeId
+    ? current.customPresets.find((p) => p.id === activeId && p.slot === slot) ?? null
+    : null;
+  if (activeCustom) {
+    const updatedPreset = updateCustomColorPreset(activeCustom.id, { unrevealed, revealed });
+    return {
+      changed: true,
+      createdPreset: null,
+      updatedPreset,
+      siteColorPreset: slot === 'unified' ? activeCustom.id : current.siteColorPreset,
+      boardColorPreset: slot === 'board' ? activeCustom.id : current.boardColorPreset,
+      boardColors: { unrevealed, revealed },
+      customPresets: loadCustomColorPresets(),
+    };
+  }
+  const createdPreset = addCustomColorPreset(slot, { unrevealed, revealed });
+  if (!createdPreset) {
+    return {
+      changed: false,
+      createdPreset: null,
+      updatedPreset: null,
+      siteColorPreset: current.siteColorPreset,
+      boardColorPreset: current.boardColorPreset,
+      boardColors: current.boardColors,
+      customPresets: current.customPresets,
+    };
+  }
+  return {
+    changed: true,
+    createdPreset,
+    updatedPreset: null,
+    siteColorPreset: slot === 'unified' ? createdPreset.id : current.siteColorPreset,
+    boardColorPreset: slot === 'board' ? createdPreset.id : current.boardColorPreset,
+    boardColors: { unrevealed, revealed },
+    customPresets: loadCustomColorPresets(),
+  };
+}
+
+export interface ManualSiteColorEditResult {
+  readonly changed: boolean;
+  readonly createdPreset: CustomColorPreset | null;
+  readonly updatedPreset: CustomColorPreset | null;
+  readonly siteColorPreset: string;
+  readonly customPresets: readonly CustomColorPreset[];
+}
+
+export function applyManualSiteColorEdit(
+  current: ManualBoardColorEditState,
+  editedColors: { readonly unrevealed: string; readonly revealed: string },
+  effectiveDefaults: { readonly unrevealed: string; readonly revealed: string },
+): ManualSiteColorEditResult {
+  const unrevealed = normalizeHexColor(editedColors.unrevealed);
+  const revealed = normalizeHexColor(editedColors.revealed);
+  if (!unrevealed || !revealed) {
+    return {
+      changed: false,
+      createdPreset: null,
+      updatedPreset: null,
+      siteColorPreset: current.siteColorPreset,
+      customPresets: current.customPresets,
+    };
+  }
+  const currentPair = getActiveSlotColorPair('site', {
+    siteColorPreset: current.siteColorPreset,
+    boardColors: current.boardColors,
+    customPresets: current.customPresets,
+    effectiveDefaults,
+  });
+  if (currentPair.unrevealed === unrevealed && currentPair.revealed === revealed) {
+    return {
+      changed: false,
+      createdPreset: null,
+      updatedPreset: null,
+      siteColorPreset: current.siteColorPreset,
+      customPresets: current.customPresets,
+    };
+  }
+  const activeCustom =
+    current.customPresets.find((p) => p.id === current.siteColorPreset && p.slot === 'site') ??
+    null;
+  if (activeCustom) {
+    const updatedPreset = updateCustomColorPreset(activeCustom.id, { unrevealed, revealed });
+    return {
+      changed: true,
+      createdPreset: null,
+      updatedPreset,
+      siteColorPreset: activeCustom.id,
+      customPresets: loadCustomColorPresets(),
+    };
+  }
+  const createdPreset = addCustomColorPreset('site', { unrevealed, revealed });
+  if (!createdPreset) {
+    return {
+      changed: false,
+      createdPreset: null,
+      updatedPreset: null,
+      siteColorPreset: current.siteColorPreset,
+      customPresets: current.customPresets,
+    };
+  }
+  return {
+    changed: true,
+    createdPreset,
+    updatedPreset: null,
+    siteColorPreset: createdPreset.id,
+    customPresets: loadCustomColorPresets(),
+  };
 }
 
 export function isBuiltInSiteColorPresetId(value: unknown): value is string {
@@ -818,7 +1113,25 @@ export function resolveSyncedColorState(
         unrevealed: normalizeHexColor(current.boardColors.unrevealed),
         revealed: normalizeHexColor(current.boardColors.revealed),
       };
-      const matched = current.colorsSynced ? matchBoardColorPreset(normalized) : null;
+      let preserveUnifiedCustom = false;
+      if (
+        current.colorsSynced &&
+        !isBuiltInSiteColorPresetId(validPreset) &&
+        normalized.unrevealed &&
+        normalized.revealed
+      ) {
+        const custom = findCustomColorPreset(validPreset);
+        if (
+          custom &&
+          custom.slot === 'unified' &&
+          custom.unrevealed === normalized.unrevealed &&
+          custom.revealed === normalized.revealed
+        ) {
+          preserveUnifiedCustom = true;
+        }
+      }
+      const matched =
+        current.colorsSynced && !preserveUnifiedCustom ? matchBoardColorPreset(normalized) : null;
       return {
         ...current,
         siteColorPreset: matched ?? validPreset,
