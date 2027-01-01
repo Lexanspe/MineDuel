@@ -3,16 +3,20 @@ import type { UserSettings } from '@minesweeper/protocol';
 import { createBrowserSocket, createBrowserStorage } from './adapters/browserTransport';
 import { SoundEngine } from './audio/soundEngine';
 import {
+  addCustomColorPreset,
   applySyncedColorState,
   clearPendingSettingsSync,
   DEFAULT_MATCH_WIPE_SPEED,
   DEFAULT_SOLO_OPENING_CURVE,
   DEFAULT_SOLO_WIN_CURVE,
+  deleteCustomColorPreset,
   deriveSitePaletteFromBoardColors,
+  findCustomColorPreset,
   hasStoredSoundVolume,
   loadAnimationsEnabled,
   loadBoardColors,
   loadColorsSynced,
+  loadCustomColorPresets,
   loadDangerAlertEnabled,
   loadDebugMode,
   loadLeftClickChord,
@@ -50,6 +54,7 @@ import {
   saveUiTheme,
   type BoardColors,
   type ColorUpdateAction,
+  type CustomColorPreset,
   type MatchProgressDisplay,
   type NumberColorMode,
   type SoloAnimationCurveConfig,
@@ -108,6 +113,7 @@ import {
 import { registerServiceWorker } from './offline/registerSw';
 import { attachGlobalBreadcrumbListeners, BreadcrumbTracker } from './telemetry/breadcrumbs';
 import { SoloViewController } from './views/soloView';
+import { runWinterDefaultMigration } from './winter/winterMigration';
 import { winterThemeEngine } from './winter/winterThemeEngine';
 
 registerServiceWorker();
@@ -460,6 +466,8 @@ const showConnectionToast = (message: string): void => {
 let enableAnimations = loadAnimationsEnabled();
 let leftClickChord = loadLeftClickChord();
 let uiTheme: UiTheme = loadUiTheme();
+runWinterDefaultMigration(uiTheme);
+let customColorPresets: CustomColorPreset[] = loadCustomColorPresets();
 let boardColors: BoardColors = loadBoardColors();
 let colorsSynced = loadColorsSynced();
 let siteColorPreset: string = loadSiteColorPreset();
@@ -507,10 +515,20 @@ const hasCustomSiteColor = (): boolean =>
   colorsSynced
     ? Boolean(normalizeHexColor(boardColors.unrevealed) || normalizeHexColor(boardColors.revealed))
     : siteColorPreset !== 'default';
-const isExternalSiteLight = (): boolean =>
-  colorsSynced
-    ? deriveSitePaletteFromBoardColors(boardColors, uiTheme).isLight
-    : siteColorPreset === 'parchment';
+const isExternalSiteLight = (): boolean => {
+  if (colorsSynced) {
+    return deriveSitePaletteFromBoardColors(boardColors, uiTheme).isLight;
+  }
+  if (siteColorPreset === 'parchment') return true;
+  const custom = findCustomColorPreset(siteColorPreset, customColorPresets);
+  if (custom && (custom.slot === 'site' || custom.slot === 'unified')) {
+    return deriveSitePaletteFromBoardColors(
+      { unrevealed: custom.unrevealed, revealed: custom.revealed },
+      uiTheme,
+    ).isLight;
+  }
+  return false;
+};
 
 winterThemeEngine.init({
   soundEngine,
@@ -2207,6 +2225,40 @@ const settingsView = new SettingsViewController({
   onChangeUnifiedColorPreset: (presetId) => applyColorChange({ source: 'unified', presetId }),
   onToggleColorsSynced: () => applyColorChange({ source: 'sync', synced: !colorsSynced }),
   onChangeSiteColorPreset: (presetId) => applyColorChange({ source: 'ui', presetId }),
+  getCustomColorPresets: () => customColorPresets,
+  onCreateCustomColorPreset: (slot, colors, label) => {
+    const created = addCustomColorPreset(slot, colors, label);
+    if (!created) return;
+    customColorPresets = loadCustomColorPresets();
+    if (slot === 'unified') {
+      applyColorChange({ source: 'unified', presetId: created.id });
+    } else if (slot === 'site') {
+      applyColorChange({ source: 'ui', presetId: created.id });
+    } else {
+      applyColorChange({
+        source: 'board',
+        boardColors: { unrevealed: created.unrevealed, revealed: created.revealed },
+      });
+    }
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
+  onDeleteCustomColorPreset: (id) => {
+    customColorPresets = deleteCustomColorPreset(id);
+    if (siteColorPreset === id) {
+      if (colorsSynced) {
+        applyColorChange({ source: 'unified', presetId: 'default' });
+      } else {
+        applyColorChange({ source: 'ui', presetId: 'default' });
+      }
+    } else if (winterThemeEngine.isEnabled()) {
+      winterThemeEngine.applyToDom();
+    }
+    if (lastRenderedView === 'settings' && mainSlot.querySelector('#settings-root')) {
+      settingsView.patch(mainSlot, client.getSnapshot());
+    }
+  },
   onChangeNumberColorMode: (mode) => setNumberColorMode(mode),
   getActiveWinterPresetId: () =>
     winterThemeEngine.isEnabled() ? winterThemeEngine.getState().presetId : null,

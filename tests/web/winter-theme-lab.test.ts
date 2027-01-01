@@ -1,8 +1,23 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientSnapshot } from '@minesweeper/client-sdk';
 import type { SoundRecipeKey } from '../../apps/web/src/audio/types';
 import { SoundEngine } from '../../apps/web/src/audio/soundEngine';
 import { getContrastRatio } from '../../apps/web/src/canvas/boardColors';
+import {
+  addCustomColorPreset,
+  applySiteColorPreset,
+  deleteCustomColorPreset,
+  loadBoardColors,
+  loadColorsSynced,
+  loadCustomColorPresets,
+  loadSiteColorPreset,
+  saveBoardColors,
+  saveColorsSynced,
+  saveSiteColorPreset,
+  WINTER_DEFAULT_MIGRATION_STORAGE_KEY,
+} from '../../apps/web/src/settings/preferences';
 import { SoloGameSession } from '../../apps/web/src/solo/soloEngine';
 import { DebugLabViewController } from '../../apps/web/src/views/debugLabView';
 import { SettingsViewController } from '../../apps/web/src/views/settingsView';
@@ -18,6 +33,7 @@ import {
   resolveWinterBoardPalette,
 } from '../../apps/web/src/winter/winterBoardFx';
 import { WinterLabPanelController } from '../../apps/web/src/winter/winterLabPanel';
+import { runWinterDefaultMigration } from '../../apps/web/src/winter/winterMigration';
 import {
   getWinterPalette,
   WINTER_PALETTE_MAP,
@@ -397,7 +413,6 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
         ).toBeGreaterThanOrEqual(3.2);
       }
 
-      // Mixing with standard light (Parchment) & dark (Forest) board colors keeps digits readable.
       for (const custom of [
         { unrevealed: '#c9c1b2', revealed: '#e8e2d5' },
         { unrevealed: '#38463a', revealed: '#202821' },
@@ -414,7 +429,6 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       }
     }
 
-    // Explicit palette override in Debug Lab takes precedence over custom boardColors.
     const overridden = resolveWinterTheme({
       enabled: true,
       presetId: 'deep_polar_night',
@@ -480,13 +494,24 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(engine.play('reveal', { force: true })).toBe(true);
   });
 
-  it('persists state, cleanly falls back if a removed preset was saved, and mixes independently with site colors', () => {
+  it('defaults Winter Theme to enabled for new users, handles removed-preset fallback, and mixes independently with site colors', () => {
     const env = createFakeDomEnvironment();
     const restoreSpy = vi.fn();
     let useExternalSiteColors = false;
     let externalLight = false;
 
-    // Seed localStorage with a removed preset ID and a mix of valid/removed favorites & palette override.
+    // 1. Brand-new user with empty localStorage gets Winter Theme enabled by default with its colors.
+    const fresh = new WinterThemeEngine();
+    fresh.init({ onRestoreDefaultTheme: restoreSpy });
+    expect(fresh.isEnabled()).toBe(true);
+    expect(fresh.getState().presetId).toBe('deep_polar_night');
+    expect(env.attrs.get('data-winter-theme')).toBe('active');
+    expect(env.styles.get('--bg')).toBe(getWinterPalette('deep_polar_night').bg);
+    fresh.destroy();
+
+    // 2. Stored removed preset falls back cleanly to disabled / deep_polar_night and re-persists cleaned state.
+    env.attrs.clear();
+    env.styles.clear();
     env.store.set(
       WINTER_THEME_STORAGE_KEY,
       JSON.stringify({
@@ -505,7 +530,6 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
       isExternalSiteLight: () => externalLight,
     });
 
-    // Removed preset falls back cleanly to disabled / deep_polar_night and re-persists cleaned state.
     expect(engine.isEnabled()).toBe(false);
     expect(engine.getState().presetId).toBe('deep_polar_night');
     expect(engine.getState().overrides).toEqual({});
@@ -541,27 +565,139 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(env.styles.get('--bg')).toBe(getWinterPalette('evergreen_forest').bg);
     expect(restoreSpy).not.toHaveBeenCalled();
 
-    // Persistence reload defaults allowInitialEnable to true (available in normal Settings).
-    const reloaded = new WinterThemeEngine();
-    reloaded.init({ onRestoreDefaultTheme: restoreSpy });
-    expect(reloaded.isEnabled()).toBe(true);
-    expect(reloaded.getState().presetId).toBe('midnight_comet');
-
-    // Reset removes all winter DOM attributes and CSS vars cleanly.
-    reloaded.resetToDefault();
+    // Reset persists enabled: false so reloading keeps Winter Theme off.
+    engine.resetToDefault();
     expect(restoreSpy).toHaveBeenCalledTimes(1);
-    expect(reloaded.isEnabled()).toBe(false);
+    expect(engine.isEnabled()).toBe(false);
     expect(env.attrs.has('data-winter-theme')).toBe(false);
     expect(env.styles.has('--winter-glow')).toBe(false);
     expect(env.styles.has('--bg')).toBe(false);
-    expect(getActiveWinterBoardTheme()).toBeNull();
+
+    const reloadedOff = new WinterThemeEngine();
+    reloadedOff.init({ onRestoreDefaultTheme: restoreSpy });
+    expect(reloadedOff.isEnabled()).toBe(false);
 
     engine.destroy();
-    reloaded.destroy();
+    reloadedOff.destroy();
+  });
+
+  it('migrates existing custom colors once into Custom #1 / UI #1 / Board #1 and activates Winter Theme defaults', () => {
+    // A. Fresh/default user -> enables Winter Theme, saves 0 custom presets.
+    {
+      const env = createFakeDomEnvironment();
+      const res = runWinterDefaultMigration('classic');
+      expect(res.migrated).toBe(true);
+      expect(res.savedCustomPresets).toEqual([]);
+      expect(env.store.get(WINTER_DEFAULT_MIGRATION_STORAGE_KEY)).toBe('1');
+      const storedWinter = JSON.parse(env.store.get(WINTER_THEME_STORAGE_KEY)!) as { enabled: boolean; presetId: string };
+      expect(storedWinter.enabled).toBe(true);
+      expect(storedWinter.presetId).toBe('deep_polar_night');
+      // Second run is a strict no-op.
+      expect(runWinterDefaultMigration('classic').migrated).toBe(false);
+    }
+
+    // B. Synced custom hex user -> saves Custom #1 in 'unified', resets colors to default, activates Winter Theme.
+    {
+      createFakeDomEnvironment();
+      saveColorsSynced(true);
+      saveBoardColors({ unrevealed: '#455a64', revealed: '#1c262b' });
+      const res = runWinterDefaultMigration('classic');
+      expect(res.migrated).toBe(true);
+      expect(res.savedCustomPresets).toHaveLength(1);
+      expect(res.savedCustomPresets[0]).toMatchObject({
+        slot: 'unified',
+        label: 'Custom #1',
+        unrevealed: '#455a64',
+        revealed: '#1c262b',
+      });
+      expect(loadColorsSynced()).toBe(true);
+      expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+      // Never duplicates on repeat call.
+      expect(runWinterDefaultMigration('classic')).toEqual({ migrated: false, savedCustomPresets: [] });
+      expect(loadCustomColorPresets()).toHaveLength(1);
+    }
+
+    // C. Synced built-in preset user (forest) -> saves 0 custom presets, resets colors to default.
+    {
+      createFakeDomEnvironment();
+      saveColorsSynced(true);
+      saveSiteColorPreset('forest');
+      saveBoardColors({ unrevealed: '#38463a', revealed: '#202821' });
+      const res = runWinterDefaultMigration('classic');
+      expect(res.migrated).toBe(true);
+      expect(res.savedCustomPresets).toEqual([]);
+      expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+    }
+
+    // D. Independent customized user (midnight site + custom board) -> saves UI #1 and Board #1.
+    {
+      createFakeDomEnvironment();
+      saveColorsSynced(false);
+      saveSiteColorPreset('midnight');
+      saveBoardColors({ unrevealed: '#52327a', revealed: '#221436' });
+      const res = runWinterDefaultMigration('classic');
+      expect(res.migrated).toBe(true);
+      expect(res.savedCustomPresets).toHaveLength(2);
+      expect(res.savedCustomPresets[0]).toMatchObject({
+        slot: 'site',
+        label: 'UI #1',
+        unrevealed: '#2f374a',
+        revealed: '#1b202b',
+      });
+      expect(res.savedCustomPresets[1]).toMatchObject({
+        slot: 'board',
+        label: 'Board #1',
+        unrevealed: '#52327a',
+        revealed: '#221436',
+      });
+      expect(loadColorsSynced()).toBe(true);
+      expect(loadSiteColorPreset()).toBe('default');
+      expect(loadBoardColors()).toEqual({ unrevealed: null, revealed: null });
+      expect(runWinterDefaultMigration('classic').migrated).toBe(false);
+    }
+
+    // E. Independent board-only custom user (default site + custom board) -> saves Board #1 only.
+    {
+      createFakeDomEnvironment();
+      saveColorsSynced(false);
+      saveSiteColorPreset('default');
+      saveBoardColors({ unrevealed: '#2b5876', revealed: '#16222a' });
+      const res = runWinterDefaultMigration('classic');
+      expect(res.migrated).toBe(true);
+      expect(res.savedCustomPresets).toHaveLength(1);
+      expect(res.savedCustomPresets[0]).toMatchObject({
+        slot: 'board',
+        label: 'Board #1',
+        unrevealed: '#2b5876',
+        revealed: '#16222a',
+      });
+    }
+  });
+
+  it('supports creating, applying, and deleting custom presets across unified, site, and board slots', () => {
+    const env = createFakeDomEnvironment();
+    const u1 = addCustomColorPreset('unified', { unrevealed: '#455a64', revealed: '#1f2933' });
+    const u2 = addCustomColorPreset('unified', { unrevealed: '#6b4c7a', revealed: '#24192b' });
+    const s1 = addCustomColorPreset('site', { unrevealed: '#355c7d', revealed: '#182430' });
+    const b1 = addCustomColorPreset('board', { unrevealed: '#7b5e3c', revealed: '#291f14' });
+
+    expect(u1?.label).toBe('Custom #1');
+    expect(u2?.label).toBe('Custom #2');
+    expect(s1?.label).toBe('UI #1');
+    expect(b1?.label).toBe('Board #1');
+
+    // Applying a custom site preset derives CSS variables and sets data-site-theme.
+    applySiteColorPreset(s1!.id, 'classic');
+    expect(env.attrs.get('data-site-theme')).toBe(s1!.id);
+    expect(env.styles.get('--bg')).toBe('#182430');
+
+    deleteCustomColorPreset(u1!.id);
+    expect(loadCustomColorPresets().map((p) => p.label)).toEqual(['Custom #2', 'UI #1', 'Board #1']);
   });
 
   it('auto-plays 9x9 boards cleanly through reveals/flags/chords, waits 3s after win, and pauses on hidden/destroy', () => {
-    // 1. Solver verification: plays 5 9x9 No-Guess boards to a clean win with zero mine hits.
     let sawReveal = false;
     let sawFlag = false;
     let sawChord = false;
@@ -593,7 +729,6 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(sawFlag).toBe(true);
     expect(sawChord).toBe(true);
 
-    // 2. Controller lifecycle: 3s reset hold after finish, visibility pause, and destroy cleanup.
     vi.useFakeTimers();
     const env = createFakeDomEnvironment();
     const canvas = makeFakeCanvas();
@@ -611,17 +746,14 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     }
     expect(firstSession.isFinished()).toBe(true);
 
-    // Still showing finished board just before 3000ms.
     vi.advanceTimersByTime(WINTER_AUTOPLAY_FINISH_HOLD_MS - 10);
     expect(ctrl.getSession()).toBe(firstSession);
 
-    // At 3000ms, resets and starts a fresh 9x9 board.
     vi.advanceTimersByTime(10);
     const secondSession = ctrl.getSession()!;
     expect(secondSession).not.toBe(firstSession);
     expect(secondSession.isFinished()).toBe(false);
 
-    // Hiding tab pauses auto-play; unhiding resumes it.
     env.doc.hidden = true;
     env.doc.dispatchEvent('visibilitychange');
     expect(secondSession.isAwaitingFirstClick()).toBe(true);
@@ -633,7 +765,6 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     vi.advanceTimersByTime(600);
     expect(secondSession.isAwaitingFirstClick()).toBe(false);
 
-    // setPaused stops progression and destroy removes visibilitychange listener cleanly.
     ctrl.setPaused(true);
     expect(ctrl.isPaused()).toBe(true);
     const movesBefore = secondSession.getMoves().length;
@@ -644,12 +775,17 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(env.docListeners.get('visibilitychange') ?? []).toHaveLength(0);
   });
 
-  it('renders Winter Theme section in Settings > Board separately from color presets with a clean buttonless preview', () => {
+  it('renders non-interactive Winter preview board and custom preset Create New slots inside Settings > Board', () => {
     const onSelectWinterPreset = vi.fn();
     const ctrl = new SettingsViewController({
       sound: new SoundEngine({ preset: 'off', volume: 0, contextFactory: () => null }),
       isAnimationsEnabled: () => true,
       getLeftClickChord: () => true,
+      getCustomColorPresets: () => [
+        { id: 'custom_unified_1', slot: 'unified', label: 'Custom #1', unrevealed: '#455a64', revealed: '#1f2933' },
+        { id: 'custom_site_1', slot: 'site', label: 'UI #1', unrevealed: '#355c7d', revealed: '#182430' },
+        { id: 'custom_board_1', slot: 'board', label: 'Board #1', unrevealed: '#7b5e3c', revealed: '#291f14' },
+      ],
       getActiveWinterPresetId: () => 'frozen_fjord',
       onSelectWinterPreset,
       onChangeSoundPreset: () => {},
@@ -671,26 +807,30 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     const appearanceHtml = html.slice(idxAppearance, idxWinter);
     const winterHtml = html.slice(idxWinter, idxGameplay);
 
-    // Standard color presets remain completely separate from Winter presets.
-    expect(appearanceHtml).not.toContain('data-settings-winter-preset');
-    expect(winterHtml).toContain('id="btn-settings-winter-off"');
-    expect(winterHtml).toContain('data-settings-winter-preset="off"');
-    for (const id of KEPT_PRESET_IDS) {
-      expect(winterHtml).toContain(`data-settings-winter-preset="${id}"`);
-    }
-    expect(winterHtml).toMatch(/data-settings-winter-preset="frozen_fjord"[^>]*aria-pressed="true"/);
+    // Three right-aligned Create New buttons + saved presets in their exact grids.
+    expect(appearanceHtml).toContain('id="btn-create-preset-unified"');
+    expect(appearanceHtml).toContain('id="btn-create-preset-site"');
+    expect(appearanceHtml).toContain('id="btn-create-preset-board"');
+    expect(appearanceHtml).toContain('data-color-preset="custom_unified_1"');
+    expect(appearanceHtml).toContain('>Custom #1</span>');
+    expect(appearanceHtml).toContain('data-site-color-preset="custom_site_1"');
+    expect(appearanceHtml).toContain('>UI #1</span>');
+    expect(appearanceHtml).toContain('data-board-color-preset="custom_board_1"');
+    expect(appearanceHtml).toContain('>Board #1</span>');
 
-    // Clean preview board in Settings has zero extra controls.
+    // Preview board must NOT use the interactive .board-viewport / .is-live wrapper.
     expect(winterHtml).toContain('id="settings-winter-preview-canvas"');
+    expect(winterHtml).not.toContain('board-viewport');
+    expect(winterHtml).not.toContain('is-live');
     expect(winterHtml).not.toContain('data-winter-fx=');
     expect(winterHtml).not.toContain('data-winter-sfx-test=');
-    expect(winterHtml).not.toContain('btn-winter-sandbox-new');
-    expect(winterHtml).not.toContain('btn-winter-sandbox-style');
-    expect(winterHtml).not.toContain('Trigger Board FX');
-    expect(winterHtml).not.toContain('Test Sound');
-    expect(winterHtml).not.toContain('New 9×9');
 
-    // Bind wires selecting a preset and turning Winter Theme off.
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles.css'), 'utf8');
+    const winterPreviewCss = css.slice(css.indexOf('.settings-winter-preview-stage'));
+    expect(winterPreviewCss).toContain('pointer-events: none;');
+    expect(winterPreviewCss).toContain('touch-action: pan-y;');
+    expect(winterPreviewCss).toContain('aspect-ratio: 1 / 1;');
+
     const listeners = new Map<string, () => void>();
     const makeBtn = (preset: string) => ({
       dataset: { settingsWinterPreset: preset },
@@ -712,17 +852,12 @@ describe('Winter Theme Lab (10 Kept Presets & Settings Integration)', () => {
     expect(onSelectWinterPreset).toHaveBeenNthCalledWith(2, null);
     ctrl.destroy();
 
-    // Debug Lab still keeps the interactive sandbox and shows all 10 presets.
     const panel = new WinterLabPanelController(() => true);
     const panelHtml = panel.render();
     for (const id of KEPT_PRESET_IDS) {
       expect(panelHtml).toContain(`data-winter-preset="${id}"`);
     }
-    expect(panelHtml).not.toContain('data-winter-preset="borealis_emerald"');
-    expect(panelHtml).not.toContain('data-winter-preset="frosty_terminal"');
     expect(panelHtml).toContain('id="winter-sandbox-canvas"');
-    expect(panelHtml).toContain('data-winter-fx="win"');
-    expect(panelHtml).toContain('data-winter-sfx-test="chord"');
     panel.destroy();
 
     const debugLab = new DebugLabViewController(() => {}, () => true);

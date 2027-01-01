@@ -67,7 +67,7 @@ const ICICLE_BORDER_SVG = `
 
 function defaultWinterState(): WinterThemeState {
   return {
-    enabled: false,
+    enabled: true,
     presetId: WINTER_PRESETS[0]!.id,
     overrides: {},
     intensity: { ...DEFAULT_WINTER_INTENSITY },

@@ -33,6 +33,18 @@ const LOBBY_MODE_STORAGE_KEY = 'ms_comp_lobby_mode';
 const LOBBY_RANKED_STORAGE_KEY = 'ms_comp_lobby_ranked';
 const SOLO_PREFS_STORAGE_KEY = 'ms_comp_solo_prefs';
 export const PENDING_SETTINGS_SYNC_KEY = 'ms_comp_pending_settings_sync';
+export const CUSTOM_COLOR_PRESETS_STORAGE_KEY = 'ms_comp_custom_color_presets_v1';
+export const WINTER_DEFAULT_MIGRATION_STORAGE_KEY = 'ms_comp_winter_default_migrated_v1';
+
+export type CustomColorPresetSlot = 'unified' | 'site' | 'board';
+
+export interface CustomColorPreset {
+  readonly id: string;
+  readonly slot: CustomColorPresetSlot;
+  readonly label: string;
+  readonly unrevealed: string;
+  readonly revealed: string;
+}
 
 export interface SoloSelectionPrefs {
   readonly mode: GameMode;
@@ -256,8 +268,145 @@ export const SITE_THEME_CSS_VARS: readonly (keyof SiteThemePalette)[] = Object.f
   '--loss-text',
 ]);
 
-export function isSiteColorPresetId(value: unknown): value is string {
+function isCustomColorPresetSlot(value: unknown): value is CustomColorPresetSlot {
+  return value === 'unified' || value === 'site' || value === 'board';
+}
+
+export function loadCustomColorPresets(): CustomColorPreset[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_COLOR_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: CustomColorPreset[] = [];
+    const seenIds = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+      const slot = rec.slot;
+      const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 24) : '';
+      const unrevealed = normalizeHexColor(rec.unrevealed);
+      const revealed = normalizeHexColor(rec.revealed);
+      if (!id || seenIds.has(id) || !isCustomColorPresetSlot(slot) || !label || !unrevealed || !revealed) {
+        continue;
+      }
+      seenIds.add(id);
+      out.push({ id, slot, label, unrevealed, revealed });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomColorPresets(presets: readonly CustomColorPreset[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(CUSTOM_COLOR_PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function nextCustomColorPresetMeta(
+  slot: CustomColorPresetSlot,
+  existing: readonly CustomColorPreset[],
+): { readonly id: string; readonly label: string } {
+  const prefix = slot === 'unified' ? 'Custom' : slot === 'site' ? 'UI' : 'Board';
+  const slotPresets = existing.filter((p) => p.slot === slot);
+  const usedIds = new Set(existing.map((p) => p.id));
+  const usedLabels = new Set(slotPresets.map((p) => p.label.toLowerCase()));
+  let n = 1;
+  while (
+    usedIds.has(`custom_${slot}_${n}`) ||
+    usedLabels.has(`${prefix} #${n}`.toLowerCase())
+  ) {
+    n++;
+  }
+  return { id: `custom_${slot}_${n}`, label: `${prefix} #${n}` };
+}
+
+export function findCustomColorPreset(
+  presetId: string,
+  presets?: readonly CustomColorPreset[],
+): CustomColorPreset | null {
+  const list = presets ?? loadCustomColorPresets();
+  return list.find((p) => p.id === presetId) ?? null;
+}
+
+export function addCustomColorPreset(
+  slot: CustomColorPresetSlot,
+  colors: { readonly unrevealed: string; readonly revealed: string },
+  customLabel?: string,
+): CustomColorPreset | null {
+  const unrevealed = normalizeHexColor(colors.unrevealed);
+  const revealed = normalizeHexColor(colors.revealed);
+  if (!unrevealed || !revealed) return null;
+  const existing = loadCustomColorPresets();
+  const meta = nextCustomColorPresetMeta(slot, existing);
+  const trimmedLabel = (customLabel ?? '').trim().slice(0, 24);
+  const created: CustomColorPreset = {
+    id: meta.id,
+    slot,
+    label: trimmedLabel || meta.label,
+    unrevealed,
+    revealed,
+  };
+  saveCustomColorPresets([...existing, created]);
+  return created;
+}
+
+export function deleteCustomColorPreset(id: string): CustomColorPreset[] {
+  const next = loadCustomColorPresets().filter((p) => p.id !== id);
+  saveCustomColorPresets(next);
+  return next;
+}
+
+export function resolveColorPresetPair(
+  presetId: string,
+  customPresets?: readonly CustomColorPreset[],
+): { readonly unrevealed: string | null; readonly revealed: string | null } | null {
+  const builtIn = BOARD_COLOR_PRESETS.find((p) => p.id === presetId);
+  if (builtIn) {
+    return { unrevealed: builtIn.unrevealed, revealed: builtIn.revealed };
+  }
+  const custom = findCustomColorPreset(presetId, customPresets);
+  if (custom) {
+    return { unrevealed: custom.unrevealed, revealed: custom.revealed };
+  }
+  return null;
+}
+
+export function matchColorPresetInSlot(
+  colors: BoardColors,
+  slot: 'unified' | 'board',
+  customPresets: readonly CustomColorPreset[],
+): string | null {
+  const builtIn = matchBoardColorPreset(colors);
+  if (builtIn) return builtIn;
+  const unrev = normalizeHexColor(colors.unrevealed);
+  const rev = normalizeHexColor(colors.revealed);
+  if (!unrev || !rev) return null;
+  const found = customPresets.find(
+    (p) => p.slot === slot && p.unrevealed === unrev && p.revealed === rev,
+  );
+  return found ? found.id : null;
+}
+
+export function isBuiltInSiteColorPresetId(value: unknown): value is string {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SITE_THEME_PALETTES, value);
+}
+
+export function isSiteColorPresetId(
+  value: unknown,
+  customPresets?: readonly CustomColorPreset[],
+): value is string {
+  if (isBuiltInSiteColorPresetId(value)) return true;
+  if (typeof value !== 'string') return false;
+  const custom = findCustomColorPreset(value, customPresets);
+  return Boolean(custom && (custom.slot === 'site' || custom.slot === 'unified'));
 }
 
 export function getSiteThemePalette(presetId: string): SiteThemePalette {
@@ -324,22 +473,47 @@ export function syncNativeThemeChrome(bgHex: string, navHex: string, isLight: bo
   }
 }
 
-export function applySiteColorPreset(presetId: string): void {
+export function applySiteColorPreset(
+  presetId: string,
+  uiTheme: UiTheme = DEFAULT_UI_THEME,
+  customPresets?: readonly CustomColorPreset[],
+): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const rootEl = document.documentElement;
-  const valid = isSiteColorPresetId(presetId) ? presetId : DEFAULT_SITE_COLOR_PRESET;
-  const palette = getSiteThemePalette(valid);
-  rootEl.setAttribute('data-site-theme', valid);
-  if (valid === 'default') {
-    for (const key of SITE_THEME_CSS_VARS) {
-      rootEl.style.removeProperty(key);
+  if (isBuiltInSiteColorPresetId(presetId)) {
+    const palette = getSiteThemePalette(presetId);
+    rootEl.setAttribute('data-site-theme', presetId);
+    if (presetId === 'default') {
+      for (const key of SITE_THEME_CSS_VARS) {
+        rootEl.style.removeProperty(key);
+      }
+    } else {
+      for (const key of SITE_THEME_CSS_VARS) {
+        rootEl.style.setProperty(key, palette[key]);
+      }
     }
-  } else {
+    syncNativeThemeChrome(palette['--bg'], palette['--bg'], presetId === 'parchment');
+    return;
+  }
+  const custom = findCustomColorPreset(presetId, customPresets);
+  if (custom && (custom.slot === 'site' || custom.slot === 'unified')) {
+    const { palette, isLight } = deriveSitePaletteFromBoardColors(
+      { unrevealed: custom.unrevealed, revealed: custom.revealed },
+      uiTheme,
+    );
+    rootEl.setAttribute('data-site-theme', custom.id);
     for (const key of SITE_THEME_CSS_VARS) {
       rootEl.style.setProperty(key, palette[key]);
     }
+    syncNativeThemeChrome(palette['--bg'], palette['--bg'], isLight);
+    return;
   }
-  syncNativeThemeChrome(palette['--bg'], palette['--bg'], valid === 'parchment');
+  const fallback = getSiteThemePalette(DEFAULT_SITE_COLOR_PRESET);
+  rootEl.setAttribute('data-site-theme', DEFAULT_SITE_COLOR_PRESET);
+  for (const key of SITE_THEME_CSS_VARS) {
+    rootEl.style.removeProperty(key);
+  }
+  syncNativeThemeChrome(fallback['--bg'], fallback['--bg'], false);
 }
 
 export function matchBoardColorPreset(colors: BoardColors): string | null {
@@ -564,11 +738,14 @@ export function resolveSyncedColorState(
       if (!current.colorsSynced) {
         return { ...current, siteColorPreset: validPreset };
       }
-      const preset = BOARD_COLOR_PRESETS.find((p) => p.id === validPreset) ?? BOARD_COLOR_PRESETS[0]!;
+      const pair = resolveColorPresetPair(validPreset) ?? {
+        unrevealed: BOARD_COLOR_PRESETS[0]!.unrevealed,
+        revealed: BOARD_COLOR_PRESETS[0]!.revealed,
+      };
       return {
         ...current,
-        siteColorPreset: preset.id,
-        boardColors: { unrevealed: preset.unrevealed, revealed: preset.revealed },
+        siteColorPreset: validPreset,
+        boardColors: { unrevealed: pair.unrevealed, revealed: pair.revealed },
       };
     }
     case 'board': {
@@ -587,12 +764,27 @@ export function resolveSyncedColorState(
       };
     }
     case 'unified': {
-      const preset =
-        BOARD_COLOR_PRESETS.find((p) => p.id === action.presetId) ?? BOARD_COLOR_PRESETS[0]!;
+      const builtIn = BOARD_COLOR_PRESETS.find((p) => p.id === action.presetId);
+      if (builtIn) {
+        return {
+          ...current,
+          siteColorPreset: builtIn.id,
+          boardColors: { unrevealed: builtIn.unrevealed, revealed: builtIn.revealed },
+        };
+      }
+      const custom = findCustomColorPreset(action.presetId);
+      if (custom && custom.slot === 'unified') {
+        return {
+          ...current,
+          siteColorPreset: custom.id,
+          boardColors: { unrevealed: custom.unrevealed, revealed: custom.revealed },
+        };
+      }
+      const fallback = BOARD_COLOR_PRESETS[0]!;
       return {
         ...current,
-        siteColorPreset: preset.id,
-        boardColors: { unrevealed: preset.unrevealed, revealed: preset.revealed },
+        siteColorPreset: fallback.id,
+        boardColors: { unrevealed: fallback.unrevealed, revealed: fallback.revealed },
       };
     }
     case 'sync': {
@@ -604,14 +796,18 @@ export function resolveSyncedColorState(
           siteColorPreset: matched ?? current.siteColorPreset,
         };
       }
-      const preset =
-        BOARD_COLOR_PRESETS.find((p) => p.id === current.siteColorPreset) ??
-        BOARD_COLOR_PRESETS[0]!;
+      const validSiteId = isSiteColorPresetId(current.siteColorPreset)
+        ? current.siteColorPreset
+        : DEFAULT_SITE_COLOR_PRESET;
+      const pair = resolveColorPresetPair(validSiteId) ?? {
+        unrevealed: BOARD_COLOR_PRESETS[0]!.unrevealed,
+        revealed: BOARD_COLOR_PRESETS[0]!.revealed,
+      };
       return {
         ...current,
         colorsSynced: true,
-        siteColorPreset: preset.id,
-        boardColors: { unrevealed: preset.unrevealed, revealed: preset.revealed },
+        siteColorPreset: validSiteId,
+        boardColors: { unrevealed: pair.unrevealed, revealed: pair.revealed },
       };
     }
     case 'init': {
@@ -644,7 +840,7 @@ export function applySyncedColorState(
   if (state.colorsSynced) {
     applyCustomSiteTheme(state.boardColors, state.uiTheme);
   } else {
-    applySiteColorPreset(state.siteColorPreset);
+    applySiteColorPreset(state.siteColorPreset, state.uiTheme);
   }
   return state;
 }

@@ -30,13 +30,20 @@ import {
   SOLO_WIN_CURVE_MAX_PEAK_PCT,
   SOLO_WIN_CURVE_MIN_AGGRESSIVENESS,
   SOLO_WIN_CURVE_MIN_PEAK_PCT,
+  addCustomColorPreset,
+  deleteCustomColorPreset,
   getDefaultBoardColors,
-  matchBoardColorPreset,
+  loadCustomColorPresets,
+  matchColorPresetInSlot,
+  nextCustomColorPresetMeta,
   normalizeHexColor,
   normalizeMatchWipeSpeed,
   normalizeSoloOpeningCurve,
   normalizeSoloWinCurve,
+  resolveColorPresetPair,
   type BoardColors,
+  type CustomColorPreset,
+  type CustomColorPresetSlot,
   type MatchProgressDisplay,
   type NumberColorMode,
   type SoloAnimationCurveConfig,
@@ -253,6 +260,13 @@ export interface SettingsViewOptions {
   readonly onChangeUnifiedColorPreset?: (presetId: string) => void;
   readonly onToggleColorsSynced?: () => void;
   readonly onChangeSiteColorPreset?: (presetId: string) => void;
+  readonly getCustomColorPresets?: () => readonly CustomColorPreset[];
+  readonly onCreateCustomColorPreset?: (
+    slot: CustomColorPresetSlot,
+    colors: { readonly unrevealed: string; readonly revealed: string },
+    label?: string,
+  ) => void;
+  readonly onDeleteCustomColorPreset?: (id: string) => void;
   readonly onChangeNumberColorMode?: (mode: NumberColorMode) => void;
   readonly getActiveWinterPresetId?: () => string | null;
   readonly onSelectWinterPreset?: (presetId: string | null) => void;
@@ -305,6 +319,7 @@ export class SettingsViewController {
   private winterPreviewCanvas: HTMLCanvasElement | null = null;
   private winPreviewRafId: number | null = null;
   private openingPreviewRafId: number | null = null;
+  private openPresetCreator: CustomColorPresetSlot | null = null;
 
   constructor(private readonly opts: SettingsViewOptions) {}
 
@@ -344,6 +359,186 @@ export class SettingsViewController {
     this.winterPreviewBoard?.destroy();
     this.winterPreviewBoard = null;
     this.winterPreviewCanvas = null;
+  }
+
+  private getCustomColorPresets(): readonly CustomColorPreset[] {
+    return this.opts.getCustomColorPresets ? this.opts.getCustomColorPresets() : loadCustomColorPresets();
+  }
+
+  private getSlotSeedColors(
+    slot: CustomColorPresetSlot,
+    uiTheme: UiTheme,
+    boardColors: BoardColors,
+    sitePresetId: string,
+    customPresets: readonly CustomColorPreset[],
+  ): { readonly unrevealed: string; readonly revealed: string } {
+    const defaults = getDefaultBoardColors(uiTheme);
+    if (slot === 'site') {
+      const pair = resolveColorPresetPair(sitePresetId, customPresets);
+      return {
+        unrevealed: pair?.unrevealed ?? defaults.unrevealed,
+        revealed: pair?.revealed ?? defaults.revealed,
+      };
+    }
+    return {
+      unrevealed: normalizeHexColor(boardColors.unrevealed) ?? defaults.unrevealed,
+      revealed: normalizeHexColor(boardColors.revealed) ?? defaults.revealed,
+    };
+  }
+
+  private renderColorPresetButtons(
+    slot: CustomColorPresetSlot,
+    activeId: string | null,
+    defaultColors: { readonly unrevealed: string; readonly revealed: string },
+    customPresets: readonly CustomColorPreset[],
+  ): string {
+    const dataAttr =
+      slot === 'unified'
+        ? 'data-color-preset'
+        : slot === 'site'
+          ? 'data-site-color-preset'
+          : 'data-board-color-preset';
+    const builtInHtml = BOARD_COLOR_PRESETS.map((preset) => {
+      const pUnrev = preset.unrevealed ?? defaultColors.unrevealed;
+      const pRev = preset.revealed ?? defaultColors.revealed;
+      const isActive = activeId === preset.id;
+      return `<button type="button" class="color-preset-btn${isActive ? ' is-active' : ''}" ${dataAttr}="${preset.id}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="color-preset-chip" aria-hidden="true"><span data-chip-half="unrevealed" style="background-color:${escapeHtml(pUnrev)}"></span><span data-chip-half="revealed" style="background-color:${escapeHtml(pRev)}"></span></span><span>${escapeHtml(preset.label)}</span></button>`;
+    }).join('');
+    const customHtml = customPresets
+      .filter((preset) => preset.slot === slot)
+      .map((preset) => {
+        const isActive = activeId === preset.id;
+        return `<div class="color-preset-custom-wrap"><button type="button" class="color-preset-btn${isActive ? ' is-active' : ''}" ${dataAttr}="${escapeHtml(preset.id)}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="color-preset-chip" aria-hidden="true"><span data-chip-half="unrevealed" style="background-color:${escapeHtml(preset.unrevealed)}"></span><span data-chip-half="revealed" style="background-color:${escapeHtml(preset.revealed)}"></span></span><span>${escapeHtml(preset.label)}</span></button><button type="button" class="color-preset-del" data-delete-color-preset="${escapeHtml(preset.id)}" aria-label="Delete ${escapeHtml(preset.label)}" title="Delete preset">×</button></div>`;
+      })
+      .join('');
+    return `${builtInHtml}${customHtml}`;
+  }
+
+  private renderPresetCreator(
+    slot: CustomColorPresetSlot,
+    seed: { readonly unrevealed: string; readonly revealed: string },
+    customPresets: readonly CustomColorPreset[],
+  ): string {
+    const meta = nextCustomColorPresetMeta(slot, customPresets);
+    const isOpen = this.openPresetCreator === slot;
+    const primaryLabel = slot === 'site' ? 'Primary' : 'Unrevealed';
+    const secondaryLabel = slot === 'site' ? 'Background' : 'Revealed';
+    return `
+      <div class="settings-preset-creator" id="settings-preset-creator-${slot}" data-preset-creator="${slot}"${isOpen ? '' : ' hidden'}>
+        <input
+          type="text"
+          class="settings-preset-creator-name"
+          id="input-preset-name-${slot}"
+          maxlength="24"
+          placeholder="${escapeHtml(meta.label)}"
+          aria-label="Preset name"
+        />
+        <div class="settings-preset-creator-colors">
+          <label class="settings-preset-creator-swatch">
+            <span>${primaryLabel}</span>
+            <input type="color" id="input-preset-unrev-${slot}" value="${escapeHtml(seed.unrevealed)}" aria-label="${primaryLabel} color" />
+          </label>
+          <label class="settings-preset-creator-swatch">
+            <span>${secondaryLabel}</span>
+            <input type="color" id="input-preset-rev-${slot}" value="${escapeHtml(seed.revealed)}" aria-label="${secondaryLabel} color" />
+          </label>
+        </div>
+        <div class="settings-preset-creator-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-save-color-preset="${slot}">Save</button>
+          <button type="button" class="btn btn-sm" data-cancel-color-preset="${slot}">Cancel</button>
+        </div>
+      </div>`;
+  }
+
+  private syncPresetCreatorUi(root: HTMLElement): void {
+    const uiTheme: UiTheme = this.opts.getUiTheme?.() ?? 'classic';
+    const boardColors = this.getBoardColors();
+    const sitePresetId = this.opts.getSiteColorPreset?.() ?? DEFAULT_SITE_COLOR_PRESET;
+    const customPresets = this.getCustomColorPresets();
+    for (const slot of ['unified', 'site', 'board'] as const) {
+      const box = root.querySelector(`#settings-preset-creator-${slot}`) as HTMLElement | null;
+      if (!box) continue;
+      const open = this.openPresetCreator === slot;
+      box.hidden = !open;
+      const nameInput = root.querySelector(`#input-preset-name-${slot}`) as HTMLInputElement | null;
+      if (nameInput) {
+        nameInput.placeholder = nextCustomColorPresetMeta(slot, customPresets).label;
+        if (!open) nameInput.value = '';
+      }
+      if (open) {
+        const seed = this.getSlotSeedColors(slot, uiTheme, boardColors, sitePresetId, customPresets);
+        const uIn = root.querySelector(`#input-preset-unrev-${slot}`) as HTMLInputElement | null;
+        const rIn = root.querySelector(`#input-preset-rev-${slot}`) as HTMLInputElement | null;
+        if (uIn) uIn.value = seed.unrevealed;
+        if (rIn) rIn.value = seed.revealed;
+      }
+    }
+  }
+
+  private bindColorPresetLists(root: HTMLElement): void {
+    root.querySelectorAll<HTMLButtonElement>('[data-color-preset]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const presetId = btn.dataset.colorPreset;
+        if (!presetId) return;
+        const builtIn = BOARD_COLOR_PRESETS.find((p) => p.id === presetId);
+        const custom = builtIn
+          ? null
+          : this.getCustomColorPresets().find((p) => p.id === presetId && p.slot === 'unified') ?? null;
+        const preset = builtIn ?? custom;
+        if (!preset) return;
+        if (this.opts.onChangeUnifiedColorPreset) {
+          this.opts.onChangeUnifiedColorPreset(preset.id);
+        } else {
+          this.opts.onChangeBoardColors?.({
+            unrevealed: preset.unrevealed,
+            revealed: preset.revealed,
+          });
+        }
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-site-color-preset]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const presetId = btn.dataset.siteColorPreset;
+        if (!presetId) return;
+        const isBuiltIn = BOARD_COLOR_PRESETS.some((p) => p.id === presetId);
+        const isCustom = this.getCustomColorPresets().some(
+          (p) => p.id === presetId && (p.slot === 'site' || p.slot === 'unified'),
+        );
+        if (!isBuiltIn && !isCustom) return;
+        this.opts.onChangeSiteColorPreset?.(presetId);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-board-color-preset]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const presetId = btn.dataset.boardColorPreset;
+        if (!presetId) return;
+        const builtIn = BOARD_COLOR_PRESETS.find((p) => p.id === presetId);
+        const custom = builtIn
+          ? null
+          : this.getCustomColorPresets().find((p) => p.id === presetId && p.slot === 'board') ?? null;
+        const preset = builtIn ?? custom;
+        if (!preset) return;
+        this.opts.onChangeBoardColors?.({
+          unrevealed: preset.unrevealed,
+          revealed: preset.revealed,
+        });
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-delete-color-preset]')?.forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const id = btn.dataset.deleteColorPreset;
+        if (!id) return;
+        if (this.opts.onDeleteCustomColorPreset) {
+          this.opts.onDeleteCustomColorPreset(id);
+        } else {
+          deleteCustomColorPreset(id);
+        }
+      });
+    });
   }
 
   private getActiveWinterPresetId(): string | null {
@@ -440,10 +635,8 @@ export class SettingsViewController {
                 ${presetItems}
               </div>
               <div class="settings-winter-preview-col">
-                <div class="settings-winter-preview-stage">
-                  <div class="board-viewport is-live settings-winter-preview-viewport">
-                    <canvas id="settings-winter-preview-canvas" aria-label="Auto-playing Winter theme board preview"></canvas>
-                  </div>
+                <div class="settings-winter-preview-stage" aria-hidden="true">
+                  <canvas id="settings-winter-preview-canvas" aria-label="Auto-playing Winter theme board preview"></canvas>
                 </div>
               </div>
             </div>
@@ -787,8 +980,14 @@ export class SettingsViewController {
     const defaultColors = getDefaultBoardColors(uiTheme);
     const colorsSynced = this.opts.isColorsSynced?.() ?? DEFAULT_COLORS_SYNCED;
     const sitePresetId = this.opts.getSiteColorPreset?.() ?? DEFAULT_SITE_COLOR_PRESET;
-    const boardPresetId = matchBoardColorPreset(boardColors);
-    const unifiedPresetId = colorsSynced ? boardPresetId : null;
+    const customPresets = this.getCustomColorPresets();
+    const boardPresetId = matchColorPresetInSlot(boardColors, 'board', customPresets);
+    const unifiedPresetId = colorsSynced
+      ? matchColorPresetInSlot(boardColors, 'unified', customPresets)
+      : null;
+    const unifiedSeed = this.getSlotSeedColors('unified', uiTheme, boardColors, sitePresetId, customPresets);
+    const siteSeed = this.getSlotSeedColors('site', uiTheme, boardColors, sitePresetId, customPresets);
+    const boardSeed = this.getSlotSeedColors('board', uiTheme, boardColors, sitePresetId, customPresets);
     const effectiveUnrevealed = normalizeHexColor(boardColors.unrevealed) ?? defaultColors.unrevealed;
     const effectiveRevealed = normalizeHexColor(boardColors.revealed) ?? defaultColors.revealed;
     const hasCustomUnrevealed = normalizeHexColor(boardColors.unrevealed) !== null;
@@ -858,15 +1057,14 @@ export class SettingsViewController {
             </div>
 
             <div class="settings-group settings-divider-top">
-              <div class="settings-group-label">Color Preset</div>
-              <div class="settings-color-presets" id="settings-color-presets" role="group" aria-label="Color presets">
-                ${BOARD_COLOR_PRESETS.map((preset) => {
-                  const pUnrev = preset.unrevealed ?? defaultColors.unrevealed;
-                  const pRev = preset.revealed ?? defaultColors.revealed;
-                  const isActive = unifiedPresetId === preset.id;
-                  return `<button type="button" class="color-preset-btn${isActive ? ' is-active' : ''}" data-color-preset="${preset.id}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="color-preset-chip" aria-hidden="true"><span data-chip-half="unrevealed" style="background-color:${escapeHtml(pUnrev)}"></span><span data-chip-half="revealed" style="background-color:${escapeHtml(pRev)}"></span></span><span>${escapeHtml(preset.label)}</span></button>`;
-                }).join('')}
+              <div class="settings-group-head">
+                <div class="settings-group-label">Color Preset</div>
+                <button type="button" class="btn btn-sm settings-create-preset-btn" id="btn-create-preset-unified" data-create-color-preset="unified">Create New</button>
               </div>
+              <div class="settings-color-presets" id="settings-color-presets" role="group" aria-label="Color presets">
+                ${this.renderColorPresetButtons('unified', unifiedPresetId, defaultColors, customPresets)}
+              </div>
+              ${this.renderPresetCreator('unified', unifiedSeed, customPresets)}
 
               <div class="settings-toggle-row settings-sync-colors-row">
                 <div class="settings-toggle-meta">
@@ -879,26 +1077,24 @@ export class SettingsViewController {
               <div class="settings-split-colors-wrap${colorsSynced ? '' : ' is-open'}" id="settings-split-colors" aria-hidden="${colorsSynced ? 'true' : 'false'}">
                 <div class="settings-split-colors-inner">
                   <div class="settings-split-group">
-                    <div class="settings-group-label">Site UI Color</div>
-                    <div class="settings-color-presets" id="settings-site-color-presets" role="group" aria-label="Site UI color presets">
-                      ${BOARD_COLOR_PRESETS.map((preset) => {
-                        const pUnrev = preset.unrevealed ?? defaultColors.unrevealed;
-                        const pRev = preset.revealed ?? defaultColors.revealed;
-                        const isActive = sitePresetId === preset.id;
-                        return `<button type="button" class="color-preset-btn${isActive ? ' is-active' : ''}" data-site-color-preset="${preset.id}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="color-preset-chip" aria-hidden="true"><span data-chip-half="unrevealed" style="background-color:${escapeHtml(pUnrev)}"></span><span data-chip-half="revealed" style="background-color:${escapeHtml(pRev)}"></span></span><span>${escapeHtml(preset.label)}</span></button>`;
-                      }).join('')}
+                    <div class="settings-group-head">
+                      <div class="settings-group-label">Site UI Color</div>
+                      <button type="button" class="btn btn-sm settings-create-preset-btn" id="btn-create-preset-site" data-create-color-preset="site">Create New</button>
                     </div>
+                    <div class="settings-color-presets" id="settings-site-color-presets" role="group" aria-label="Site UI color presets">
+                      ${this.renderColorPresetButtons('site', sitePresetId, defaultColors, customPresets)}
+                    </div>
+                    ${this.renderPresetCreator('site', siteSeed, customPresets)}
                   </div>
                   <div class="settings-split-group">
-                    <div class="settings-group-label">Board UI Color</div>
-                    <div class="settings-color-presets" id="settings-board-color-presets" role="group" aria-label="Board UI color presets">
-                      ${BOARD_COLOR_PRESETS.map((preset) => {
-                        const pUnrev = preset.unrevealed ?? defaultColors.unrevealed;
-                        const pRev = preset.revealed ?? defaultColors.revealed;
-                        const isActive = boardPresetId === preset.id;
-                        return `<button type="button" class="color-preset-btn${isActive ? ' is-active' : ''}" data-board-color-preset="${preset.id}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="color-preset-chip" aria-hidden="true"><span data-chip-half="unrevealed" style="background-color:${escapeHtml(pUnrev)}"></span><span data-chip-half="revealed" style="background-color:${escapeHtml(pRev)}"></span></span><span>${escapeHtml(preset.label)}</span></button>`;
-                      }).join('')}
+                    <div class="settings-group-head">
+                      <div class="settings-group-label">Board UI Color</div>
+                      <button type="button" class="btn btn-sm settings-create-preset-btn" id="btn-create-preset-board" data-create-color-preset="board">Create New</button>
                     </div>
+                    <div class="settings-color-presets" id="settings-board-color-presets" role="group" aria-label="Board UI color presets">
+                      ${this.renderColorPresetButtons('board', boardPresetId, defaultColors, customPresets)}
+                    </div>
+                    ${this.renderPresetCreator('board', boardSeed, customPresets)}
                   </div>
                 </div>
               </div>
@@ -1416,25 +1612,28 @@ export class SettingsViewController {
 
     const colorsSynced = this.opts.isColorsSynced?.() ?? DEFAULT_COLORS_SYNCED;
     const sitePresetId = this.opts.getSiteColorPreset?.() ?? DEFAULT_SITE_COLOR_PRESET;
-    const activePresetId = matchBoardColorPreset(boardColors);
-    const unifiedActiveId = colorsSynced ? activePresetId : null;
-    const syncPresetChips = (selector: string, dataKey: string, targetActive: string | null) => {
-      root.querySelectorAll<HTMLButtonElement>(selector).forEach((btn) => {
-        const id = btn.dataset[dataKey];
-        const active = id === targetActive;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        if (id === 'default') {
-          const unrevHalf = btn.querySelector('[data-chip-half="unrevealed"]') as HTMLElement | null;
-          if (unrevHalf) unrevHalf.style.backgroundColor = defaultColors.unrevealed;
-          const revHalf = btn.querySelector('[data-chip-half="revealed"]') as HTMLElement | null;
-          if (revHalf) revHalf.style.backgroundColor = defaultColors.revealed;
-        }
-      });
-    };
-    syncPresetChips('[data-color-preset]', 'colorPreset', unifiedActiveId);
-    syncPresetChips('[data-site-color-preset]', 'siteColorPreset', sitePresetId);
-    syncPresetChips('[data-board-color-preset]', 'boardColorPreset', activePresetId);
+    const customPresets = this.getCustomColorPresets();
+    const activeBoardId = matchColorPresetInSlot(boardColors, 'board', customPresets);
+    const unifiedActiveId = colorsSynced
+      ? matchColorPresetInSlot(boardColors, 'unified', customPresets)
+      : null;
+
+    const unifiedWrap = root.querySelector('#settings-color-presets');
+    if (unifiedWrap) {
+      unifiedWrap.innerHTML = this.renderColorPresetButtons('unified', unifiedActiveId, defaultColors, customPresets);
+      this.bindColorPresetLists(unifiedWrap as unknown as HTMLElement);
+    }
+    const siteWrap = root.querySelector('#settings-site-color-presets');
+    if (siteWrap) {
+      siteWrap.innerHTML = this.renderColorPresetButtons('site', sitePresetId, defaultColors, customPresets);
+      this.bindColorPresetLists(siteWrap as unknown as HTMLElement);
+    }
+    const boardWrap = root.querySelector('#settings-board-color-presets');
+    if (boardWrap) {
+      boardWrap.innerHTML = this.renderColorPresetButtons('board', activeBoardId, defaultColors, customPresets);
+      this.bindColorPresetLists(boardWrap as unknown as HTMLElement);
+    }
+    this.syncPresetCreatorUi(root);
 
     const syncedSwitch = root.querySelector('#btn-settings-colors-synced');
     if (syncedSwitch) {
@@ -1671,42 +1870,50 @@ export class SettingsViewController {
       });
     });
 
-    root.querySelectorAll<HTMLButtonElement>('[data-color-preset]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const presetId = btn.dataset.colorPreset;
-        const preset = BOARD_COLOR_PRESETS.find((p) => p.id === presetId);
-        if (!preset) return;
-        if (this.opts.onChangeUnifiedColorPreset) {
-          this.opts.onChangeUnifiedColorPreset(preset.id);
-        } else {
-          this.opts.onChangeBoardColors?.({
-            unrevealed: preset.unrevealed,
-            revealed: preset.revealed,
-          });
-        }
-      });
-    });
+    this.bindColorPresetLists(root);
 
     root.querySelector('#btn-settings-colors-synced')?.addEventListener('click', () => {
       this.opts.onToggleColorsSynced?.();
     });
 
-    root.querySelectorAll<HTMLButtonElement>('[data-site-color-preset]').forEach((btn) => {
+    root.querySelectorAll<HTMLButtonElement>('[data-create-color-preset]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
-        const presetId = btn.dataset.siteColorPreset;
-        if (!presetId || !BOARD_COLOR_PRESETS.some((p) => p.id === presetId)) return;
-        this.opts.onChangeSiteColorPreset?.(presetId);
+        const slot = btn.dataset.createColorPreset as CustomColorPresetSlot | undefined;
+        if (slot !== 'unified' && slot !== 'site' && slot !== 'board') return;
+        this.openPresetCreator = this.openPresetCreator === slot ? null : slot;
+        this.syncPresetCreatorUi(root);
+        if (this.openPresetCreator === slot) {
+          const nameInput = root.querySelector(`#input-preset-name-${slot}`) as HTMLInputElement | null;
+          nameInput?.focus?.();
+        }
       });
     });
 
-    root.querySelectorAll<HTMLButtonElement>('[data-board-color-preset]').forEach((btn) => {
+    root.querySelectorAll<HTMLButtonElement>('[data-cancel-color-preset]')?.forEach((btn) => {
       btn.addEventListener('click', () => {
-        const preset = BOARD_COLOR_PRESETS.find((p) => p.id === btn.dataset.boardColorPreset);
-        if (!preset) return;
-        this.opts.onChangeBoardColors?.({
-          unrevealed: preset.unrevealed,
-          revealed: preset.revealed,
-        });
+        this.openPresetCreator = null;
+        this.syncPresetCreatorUi(root);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-save-color-preset]')?.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.saveColorPreset as CustomColorPresetSlot | undefined;
+        if (slot !== 'unified' && slot !== 'site' && slot !== 'board') return;
+        const nameInput = root.querySelector(`#input-preset-name-${slot}`) as HTMLInputElement | null;
+        const unrevEl = root.querySelector(`#input-preset-unrev-${slot}`) as HTMLInputElement | null;
+        const revEl = root.querySelector(`#input-preset-rev-${slot}`) as HTMLInputElement | null;
+        const defaults = getDefaultBoardColors(this.opts.getUiTheme?.() ?? 'classic');
+        const unrevealed = normalizeHexColor(unrevEl?.value) ?? defaults.unrevealed;
+        const revealed = normalizeHexColor(revEl?.value) ?? defaults.revealed;
+        const label = (nameInput?.value ?? '').trim() || undefined;
+        this.openPresetCreator = null;
+        if (this.opts.onCreateCustomColorPreset) {
+          this.opts.onCreateCustomColorPreset(slot, { unrevealed, revealed }, label);
+        } else {
+          addCustomColorPreset(slot, { unrevealed, revealed }, label);
+        }
+        this.syncPresetCreatorUi(root);
       });
     });
 
